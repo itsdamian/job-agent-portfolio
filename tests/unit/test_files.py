@@ -15,6 +15,11 @@ from jobagent.storage.files import (
     validate_key,
 )
 
+# chmod-based permission errors do not occur for root (e.g. inside some CI containers).
+needs_non_root = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file permissions"
+)
+
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
@@ -113,8 +118,10 @@ def test_failed_write_keeps_old_content_and_leaves_no_temp_file(store, root, mon
         raise OSError("disk full")
 
     monkeypatch.setattr(files.os, "replace", boom)
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(FileStoreError) as exc_info:
         store.put("k.txt", b"new")
+
+    assert str(exc_info.value) == "cannot write key 'k.txt': OSError"
 
     assert store.get("k.txt") == b"old"
     assert os.listdir(root) == ["k.txt"]
@@ -224,6 +231,17 @@ UNSAFE_KEYS = {
     "double_slash": "alerts//a.eml",
     "trailing_slash": "alerts/",
     "temp_name": "alerts/.jobagent-tmp-x",
+    "uppercase": "cases/Report.pdf",
+    "uppercase_dir": "Alerts/a.eml",
+    "non_ascii_nfc": "caf\u00e9.txt",
+    "non_ascii_nfd": "cafe\u0301.txt",
+    "cjk": "pdf/履歷.pdf",
+    "space": "alerts/a b.eml",
+    "colon": "alerts/a:b.eml",
+    "tab": "alerts/a\tb.eml",
+    "newline": "alerts/a\nb.eml",
+    "segment_too_long": "a" * 201,
+    "key_too_long": "/".join(["a" * 200] * 5) + "/" + "b" * 20,  # 1025 characters
 }
 
 
@@ -242,7 +260,17 @@ def test_non_string_key_rejected():
 
 
 @pytest.mark.parametrize(
-    "key", ["a", "alerts/msg-1.eml", "pdf/2026/履歷.pdf", "a.b/c..d", "...", ".hidden"]
+    "key",
+    [
+        "a",
+        "alerts/18f2c0a9b1d3e4f5.eml",
+        "pdf/2026/resume_42-v2.pdf",
+        "a.b/c..d",
+        "...",
+        ".hidden",
+        "a" * 200,
+        "/".join(["a" * 200] * 5) + "/" + "b" * 19,  # exactly 1024 characters
+    ],
 )
 def test_safe_keys_accepted(key):
     assert validate_key(key) == key
@@ -316,3 +344,109 @@ def test_interface_does_not_expose_paths():
     public = [name for name in vars(FileStore) if not name.startswith("_")]
 
     assert sorted(public) == ["delete", "exists", "get", "list", "put"]
+
+
+def test_case_variants_cannot_overwrite_each_other(store):
+    # On case-insensitive file systems these would be the same file; only one is a valid key.
+    store.put("cases/report.pdf", b"lower")
+
+    with pytest.raises(InvalidKeyError):
+        store.put("cases/Report.pdf", b"upper")
+    assert store.get("cases/report.pdf") == b"lower"
+
+
+def test_long_key_error_does_not_echo_the_key():
+    with pytest.raises(InvalidKeyError) as exc_info:
+        validate_key("x" * 5000)
+
+    assert "x" * 50 not in str(exc_info.value)
+    assert "5000" in str(exc_info.value)
+
+
+def test_list_skips_files_whose_names_are_not_valid_keys(store, root):
+    store.put("alerts/a.eml", b"x")
+    (root / "alerts" / "Upper.eml").write_bytes(b"x")
+    (root / "alerts" / "caf\u00e9.eml").write_bytes(b"x")
+    (root / "notes with space.txt").write_bytes(b"x")
+
+    assert store.list() == ["alerts/a.eml"]
+
+
+@needs_non_root
+def test_read_error_is_wrapped_without_host_path(store, root):
+    store.put("alerts/a.eml", b"x")
+    (root / "alerts" / "a.eml").chmod(0)
+    try:
+        with pytest.raises(FileStoreError) as exc_info:
+            store.get("alerts/a.eml")
+    finally:
+        (root / "alerts" / "a.eml").chmod(0o600)
+
+    message = str(exc_info.value)
+    assert message == "cannot read key 'alerts/a.eml': Permission denied"
+    assert str(root) not in message
+    assert exc_info.value.__cause__ is None
+
+
+@needs_non_root
+def test_directory_creation_error_is_wrapped_without_host_path(store, root):
+    store.put("locked/a.eml", b"x")
+    (root / "locked").chmod(0o500)
+    try:
+        with pytest.raises(FileStoreError) as exc_info:
+            store.put("locked/sub/b.eml", b"y")
+    finally:
+        (root / "locked").chmod(0o700)
+
+    assert str(exc_info.value) == "cannot write key 'locked/sub/b.eml': Permission denied"
+
+
+@needs_non_root
+def test_temp_file_creation_error_is_wrapped(store, root):
+    store.put("locked/a.eml", b"x")
+    (root / "locked").chmod(0o500)
+    try:
+        with pytest.raises(FileStoreError) as exc_info:
+            store.put("locked/b.eml", b"y")
+    finally:
+        (root / "locked").chmod(0o700)
+
+    assert str(exc_info.value) == "cannot write key 'locked/b.eml': Permission denied"
+    assert str(root) not in str(exc_info.value)
+
+
+@needs_non_root
+def test_delete_error_is_wrapped_without_host_path(store, root):
+    store.put("locked/a.eml", b"x")
+    (root / "locked").chmod(0o500)
+    try:
+        with pytest.raises(FileStoreError) as exc_info:
+            store.delete("locked/a.eml")
+    finally:
+        (root / "locked").chmod(0o700)
+
+    assert str(exc_info.value) == "cannot delete key 'locked/a.eml': Permission denied"
+    assert store.exists("locked/a.eml")
+
+
+def test_write_error_during_fsync_is_wrapped(store, root, monkeypatch):
+    def full(fd):
+        raise OSError(28, "No space left on device", str(root / "k.txt"))
+
+    monkeypatch.setattr(files.os, "fsync", full)
+    with pytest.raises(FileStoreError) as exc_info:
+        store.put("k.txt", b"x")
+
+    assert str(exc_info.value) == "cannot write key 'k.txt': No space left on device"
+    assert str(root) not in str(exc_info.value)
+    assert store.list() == []
+    assert os.listdir(root) == []
+
+
+def test_symlink_loop_is_a_file_store_error(store, root):
+    (root / "loop").symlink_to(root / "loop")
+
+    with pytest.raises(FileStoreError) as exc_info:
+        store.get("loop/a.txt")
+
+    assert str(root) not in str(exc_info.value)
