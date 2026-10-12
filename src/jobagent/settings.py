@@ -10,8 +10,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import StringConstraints, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 ENV_PREFIX = "JOBAGENT_"
+_DB_SCHEMES = ("postgresql", "postgres", "postgresql+psycopg")
+_ENCODE_HINT = "special characters in the password (@ / : # %) must be percent-encoded"
 
 # Empty or blank values count as unset: docker compose turns an unset ${VAR} into "".
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -28,6 +32,25 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
+
+    @field_validator("database_url")
+    @classmethod
+    def _database_url_parses(cls, value: str) -> str:
+        # Messages must never include the URL: it carries the password.
+        try:
+            url = make_url(value)
+        except (ValueError, ArgumentError):
+            raise ValueError(f"cannot be parsed ({_ENCODE_HINT})") from None
+        if url.drivername not in _DB_SCHEMES:
+            raise ValueError("must start with postgresql:// or postgresql+psycopg://")
+        if not url.host:
+            raise ValueError("has no host")
+        # An unencoded '@' or '/' in the password shifts parts into host or database.
+        if "@" in url.host or "@" in (url.database or "") or "/" in (url.database or ""):
+            raise ValueError(f"looks mis-parsed ({_ENCODE_HINT})")
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError("has a port outside 1-65535")
+        return value
 
     @field_validator("data_dir", mode="before")
     @classmethod

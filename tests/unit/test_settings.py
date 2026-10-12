@@ -161,3 +161,53 @@ def test_error_does_not_echo_secret_values(monkeypatch):
 
     assert "s3cret-token" not in str(exc_info.value)
     assert "pw@" not in str(exc_info.value)
+
+
+SECRET = "s3cr3t"
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        # unencoded '@' and '/' : host would become 'ss', database 'w:rd@db:5432/x'
+        (f"postgresql://user:{SECRET}@ss/w:rd@db:5432/x", "looks mis-parsed"),
+        # unencoded '@' : host would become 'ss@db'
+        (f"postgresql://user:{SECRET}@ss@db:5432/x", "looks mis-parsed"),
+        # unencoded ':' after the host part leaves a non-numeric port
+        (f"postgresql://user:pw@db:{SECRET}/x", "cannot be parsed"),
+        (f"postgresql://user:{SECRET}@db:/x", "cannot be parsed"),
+        (f"postgresql://user:{SECRET}@/x", "has no host"),
+        (f"postgresql:///x?password={SECRET}", "has no host"),
+        (f"postgresql://user:{SECRET}@db:0/x", "port outside 1-65535"),
+        (f"postgresql://user:{SECRET}@db:70000/x", "port outside 1-65535"),
+        (f"mysql://user:{SECRET}@db:3306/x", "must start with postgresql://"),
+        (f"user:{SECRET}@db:5432/x", "cannot be parsed"),
+    ],
+)
+def test_unusable_database_url_rejected_without_leaking_password(monkeypatch, url, reason):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", url)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert message.startswith("Invalid configuration: JOBAGENT_DATABASE_URL")
+    assert reason in message
+    assert SECRET not in message
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://user:p%40ss%2Fw%3Ard@db:5432/jobagent",  # encoded @ / :
+        "postgresql+psycopg://user:p%23ss@db/jobagent",  # encoded '#', no port
+        "postgres://user@db:1/jobagent",
+        "postgresql://user:pw@db:65535/jobagent",
+        "postgresql://user:pw@db",
+    ],
+)
+def test_well_formed_database_urls_accepted(monkeypatch, url):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", url)
+
+    assert load_settings().database_url == url
