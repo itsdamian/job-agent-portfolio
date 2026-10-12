@@ -10,7 +10,7 @@ runner = CliRunner()
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("DATABASE_URL", "DATA_DIR", "TIMEZONE", "AUTH_MODE"):
+    for name in ("DATABASE_URL", "DATA_DIR", "TIMEZONE", "AUTH_MODE", "EMBEDDER_URL"):
         monkeypatch.delenv(f"JOBAGENT_{name}", raising=False)
 
 
