@@ -450,3 +450,13 @@ def test_symlink_loop_is_a_file_store_error(store, root):
         store.get("loop/a.txt")
 
     assert str(root) not in str(exc_info.value)
+
+
+def test_list_skips_self_referencing_symlink(store, root):
+    store.put("alerts/a.eml", b"x")
+    (root / "alerts" / "loop.eml").symlink_to(root / "alerts" / "loop.eml")
+    (root / "pair-a").symlink_to(root / "pair-b")
+    (root / "pair-b").symlink_to(root / "pair-a")
+
+    assert store.list() == ["alerts/a.eml"]
+    assert store.list("alerts/") == ["alerts/a.eml"]
