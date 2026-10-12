@@ -37,17 +37,25 @@ run_checks() {
 # neither depends on nor disturbs a local dev stack. The embedder is not started (model ~2.3 GB).
 # Globals (not locals): the EXIT trap runs after run_compose has returned.
 COMPOSE_CMD=()
+CI_DATA_DIR=""
 
+# Leaves nothing behind: containers, volumes, the locally built app image, the temp data dir.
 cleanup_compose() {
-  [ "${#COMPOSE_CMD[@]}" -gt 0 ] || return 0
-  step "compose down -v"
-  "${COMPOSE_CMD[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  if [ "${#COMPOSE_CMD[@]}" -gt 0 ]; then
+    step "compose down -v --rmi local"
+    "${COMPOSE_CMD[@]}" down -v --remove-orphans --rmi local >/dev/null 2>&1 || true
+  fi
+  if [ -n "$CI_DATA_DIR" ]; then
+    rm -rf "$CI_DATA_DIR"
+  fi
 }
 
 run_compose() {
   local project="jobagent-ci-$$"
   local password
   password="$(openssl rand -hex 24)"
+  CI_DATA_DIR="$(mktemp -d)"
+  trap cleanup_compose EXIT
   local -a clean_env=(
     env -i
     "PATH=$PATH"
@@ -56,13 +64,12 @@ run_compose() {
     ${DOCKER_CONFIG:+"DOCKER_CONFIG=$DOCKER_CONFIG"}
     "POSTGRES_PASSWORD=$password"
     "POSTGRES_HOST_PORT=0"
-    "JOBAGENT_HOST_DATA_DIR=$(mktemp -d)"
+    "JOBAGENT_HOST_DATA_DIR=$CI_DATA_DIR"
     "JOBAGENT_UID=$(id -u)"
     "JOBAGENT_GID=$(id -g)"
   )
   COMPOSE_CMD=("${clean_env[@]}" docker compose --env-file /dev/null -p "$project")
   local -a compose=("${COMPOSE_CMD[@]}")
-  trap cleanup_compose EXIT
 
   step "compose up postgres app ($project, env vars only)"
   "${compose[@]}" up -d --build --wait postgres app
@@ -72,6 +79,11 @@ run_compose() {
   "${compose[@]}" exec -T app jobagent db upgrade
   step "jobagent db upgrade (idempotent)"
   "${compose[@]}" exec -T app jobagent db upgrade
+  # CI runners have no typst on the host, so this is where the pinned binary gets exercised.
+  # COMPOSE_PROJECT_NAME / COMPOSE_ENV_FILES are the env-var forms of -p / --env-file.
+  step "typst smoke test in the app container"
+  "${clean_env[@]}" "COMPOSE_PROJECT_NAME=$project" "COMPOSE_ENV_FILES=/dev/null" \
+    scripts/smoke-typst.sh
 }
 
 run_lint_ci() {

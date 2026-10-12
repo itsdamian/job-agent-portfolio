@@ -3,7 +3,9 @@
 name: ci
 
 on:
+  # Pushes to main only; branches are covered by their pull_request run.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
