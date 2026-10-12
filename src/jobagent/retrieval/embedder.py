@@ -66,6 +66,11 @@ def _check_texts(texts: Sequence[str]) -> list[str]:
             raise TypeError(f"texts[{i}] is not a string")
         if not text.strip():
             raise ValueError(f"texts[{i}] is empty or whitespace only")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            # e.g. a lone surrogate such as "\ud800"; the message must not echo the text.
+            raise ValueError(f"texts[{i}] is not valid Unicode text") from None
     return items
 
 
@@ -159,12 +164,33 @@ class HttpEmbedder(Embedder):
 
 
 def _detail(response: httpx.Response) -> str:
+    """The server's error detail, keeping only fields that cannot echo the input texts.
+
+    FastAPI validation errors are a list of objects whose ``input`` (and ``ctx``) can hold
+    the submitted text, so only ``loc`` and ``msg`` survive. Other JSON shapes are dropped.
+    """
     try:
         body = response.json()
-        detail = body.get("detail", body) if isinstance(body, dict) else body
     except ValueError:
-        detail = response.text
-    text = " ".join(str(detail).split())
+        return _clip(response.text)
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, str):
+        return _clip(detail)
+    if isinstance(detail, list):
+        parts = []
+        for item in detail:
+            if not isinstance(item, dict):
+                continue
+            loc = ".".join(str(p) for p in item.get("loc", []) if isinstance(p, str | int))
+            msg = item.get("msg")
+            if isinstance(msg, str):
+                parts.append(f"{loc}: {msg}" if loc else msg)
+        return _clip("; ".join(parts))
+    return "no detail"
+
+
+def _clip(text: str) -> str:
+    text = " ".join(text.split())
     return text[:_MAX_DETAIL] or "no detail"
 
 

@@ -277,8 +277,8 @@ def test_embedder_url_rejected(monkeypatch, value):
         ("EMBEDDER_TIMEOUT", "soon", False),
         ("EMBEDDER_BATCH_SIZE", "0", False),
         ("EMBEDDER_BATCH_SIZE", "1", True),
-        ("EMBEDDER_BATCH_SIZE", "256", True),
-        ("EMBEDDER_BATCH_SIZE", "257", False),
+        ("EMBEDDER_BATCH_SIZE", "64", True),
+        ("EMBEDDER_BATCH_SIZE", "65", False),
     ],
 )
 def test_embedder_numeric_bounds(monkeypatch, name, value, ok):

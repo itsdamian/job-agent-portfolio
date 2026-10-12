@@ -374,3 +374,69 @@ def test_from_settings_uses_url_timeout_and_batch_size(stub):
 
     assert isinstance(embedder, HttpEmbedder)
     assert [len(r["body"]["texts"]) for r in stub.requests] == [2, 1]
+
+
+def test_validation_error_detail_keeps_only_loc_and_msg(stub):
+    # FastAPI's default 422 body echoes the submitted text in "input" (and "ctx").
+    stub.respond = lambda texts: (
+        422,
+        {
+            "detail": [
+                {
+                    "type": "string_too_long",
+                    "loc": ["body", "texts", 0],
+                    "msg": "String should have at most 8000 characters",
+                    "input": texts[0],
+                    "ctx": {"max_length": 8000, "echo": texts[0]},
+                    "url": "https://errors.pydantic.dev/2/v/string_too_long",
+                }
+            ]
+        },
+    )
+
+    with pytest.raises(EmbedderRequestError) as exc_info:
+        HttpEmbedder(stub.url).embed([SECRET_TEXT])
+
+    message = str(exc_info.value)
+    assert SECRET_TEXT not in message
+    assert message == (
+        "embedder rejected the request (422): "
+        "body.texts.0: String should have at most 8000 characters"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"detail": {"input": SECRET_TEXT}},
+        {"error": SECRET_TEXT},
+        [SECRET_TEXT],
+        {"detail": [SECRET_TEXT, {"input": SECRET_TEXT}]},
+        {"detail": [{"loc": [{"x": SECRET_TEXT}], "msg": {"text": SECRET_TEXT}}]},
+    ],
+    ids=["detail_dict", "no_detail_key", "top_level_list", "list_of_odd_items", "odd_fields"],
+)
+def test_unexpected_detail_shapes_are_not_echoed(stub, body):
+    stub.respond = lambda texts: (500, body)
+
+    with pytest.raises(EmbedderServerError) as exc_info:
+        HttpEmbedder(stub.url).embed(["a"])
+
+    assert SECRET_TEXT not in str(exc_info.value)
+    assert str(exc_info.value).endswith("no detail")
+
+
+@pytest.mark.parametrize("bad", ["\ud800", "ok \udfff tail", "\udc80" + SECRET_TEXT])
+def test_lone_surrogate_rejected_before_request_without_echo(stub, bad):
+    with pytest.raises(ValueError) as exc_info:
+        HttpEmbedder(stub.url).embed(["fine", bad])
+
+    assert str(exc_info.value) == "texts[1] is not valid Unicode text"
+    assert SECRET_TEXT not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert stub.requests == []
+
+
+def test_fake_rejects_lone_surrogate_too():
+    with pytest.raises(ValueError, match="not valid Unicode"):
+        FakeEmbedder().embed(["\ud800"])

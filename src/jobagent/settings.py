@@ -37,7 +37,8 @@ class Settings(BaseSettings):
     # because not every command needs it; retrieval raises a clear error when it is unset.
     embedder_url: str | None = None
     embedder_timeout: float = Field(default=60.0, gt=0, le=600)
-    embedder_batch_size: int = Field(default=32, ge=1, le=256)
+    # Must not exceed the embedder service's JOBAGENT_EMBEDDER_MAX_BATCH (64 by default).
+    embedder_batch_size: int = Field(default=32, ge=1, le=64)
 
     @field_validator("database_url")
     @classmethod
