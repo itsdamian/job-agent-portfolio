@@ -2,16 +2,24 @@
 
 PostgreSQL's parser does not segment Chinese, so text is cut with jieba first and stored
 space-separated in ``search_text``; ``to_tsvector('simple', search_text)`` then indexes the
-tokens. Queries must go through the same function.
+tokens. Queries must go through the same functions.
+
+jieba runs on its "big" dictionary (packaged, SHA-256 pinned), which covers Traditional
+Chinese far better than the default Simplified one, plus the technical-term lexicon.
 """
 
+import hashlib
 import logging
 import re
 from functools import cache
+from importlib.resources import as_file, files
 
 import jieba
 
 from jobagent.core.lexicon.terms import tech_terms
+
+DICTIONARY = "jieba_dict.txt.big"
+DICTIONARY_SHA256 = "b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad"
 
 # jieba keeps runs of these characters together and consults its dictionary inside them;
 # terms containing anything else (spaces, '/') cannot be kept whole and are skipped.
@@ -19,14 +27,47 @@ _JIEBA_BLOCK = re.compile(r"[一-鿕a-z0-9+#&._%\-]+")
 # Plain ASCII words already stay whole. Adding them to the dictionary would make jieba split
 # ordinary words around them ("analysts" -> "analys" + "ts"), so they are left out.
 _PLAIN_ASCII = re.compile(r"[a-z0-9]+")
+# Characters that PostgreSQL's parser treats as word breaks inside a token ("c#" -> "c").
+_PG_UNSAFE = re.compile(r"[#+./&%]")
 # Tokens that are only punctuation or symbols carry no meaning for search.
 _WORDLIKE = re.compile(r"[\w+#]", re.UNICODE)
+
+
+class DictionaryError(RuntimeError):
+    """The packaged jieba dictionary is missing or does not match its pinned hash."""
+
+
+@cache
+def _safe_spellings() -> dict[str, str]:
+    """Lexicon spellings PostgreSQL would split, mapped to the term's plain ASCII alias.
+
+    "c#" -> "csharp", "c++" -> "cpp", "node.js" -> "nodejs", so C# no longer matches C++.
+    """
+    mapping: dict[str, str] = {}
+    for term in tech_terms():
+        plain = next((s.lower() for s in term.spellings if _PLAIN_ASCII.fullmatch(s.lower())), None)
+        for spelling in term.spellings:
+            word = spelling.lower()
+            if _PG_UNSAFE.search(word):
+                if plain is None:
+                    raise ValueError(f"tech term {term.name!r} needs a plain [a-z0-9] alias")
+                mapping[word] = plain
+    return mapping
 
 
 @cache
 def _tokenizer() -> jieba.Tokenizer:
     jieba.setLogLevel(logging.WARNING)
-    tokenizer = jieba.Tokenizer()
+    resource = files("jobagent.retrieval.resources").joinpath(DICTIONARY)
+    try:
+        digest = hashlib.sha256(resource.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise DictionaryError(f"cannot read the jieba dictionary {DICTIONARY}") from exc
+    if digest != DICTIONARY_SHA256:
+        raise DictionaryError(f"{DICTIONARY} does not match its pinned SHA-256")
+    with as_file(resource) as path:
+        tokenizer = jieba.Tokenizer(dictionary=str(path))
+        tokenizer.initialize()
     for term in tech_terms():
         for spelling in term.spellings:
             word = spelling.lower()
@@ -36,11 +77,18 @@ def _tokenizer() -> jieba.Tokenizer:
 
 
 def _clean(tokens: list[str]) -> list[str]:
-    return [t for t in (token.strip() for token in tokens) if t and _WORDLIKE.search(t)]
+    safe = _safe_spellings()
+    cleaned = []
+    for token in tokens:
+        token = token.strip()
+        if token and _WORDLIKE.search(token):
+            cleaned.append(safe.get(token, token))
+    return cleaned
 
 
 def tokenize(text: str) -> list[str]:
-    """Query tokens: lowercased, precise segmentation, punctuation dropped."""
+    """Query tokens: lowercased, precise segmentation, punctuation dropped, PostgreSQL-unsafe
+    technical spellings replaced by their plain alias."""
     return _clean(_tokenizer().lcut(text.lower(), HMM=True))
 
 

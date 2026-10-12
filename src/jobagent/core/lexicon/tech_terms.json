@@ -1,5 +1,5 @@
 {
-  "_comment": "Technical terms that must stay whole when tokenizing (search_text) and, later, the vocabulary for the tech_grounded validator. name is the canonical spelling; aliases are other spellings of the same thing.",
+  "_comment": "Technical terms that must stay whole when tokenizing (search_text) and, later, the vocabulary for the tech_grounded validator. name is the canonical spelling; aliases are other spellings of the same thing. A spelling with characters PostgreSQL's parser splits (# + . /) must have a plain [a-z0-9] alias: search text stores that alias instead.",
   "terms": [
     {"name": "Python", "aliases": []},
     {"name": "PHP", "aliases": []},
@@ -65,6 +65,33 @@
     {"name": "向量檢索", "aliases": []},
     {"name": "語意搜尋", "aliases": []},
     {"name": "可觀測性", "aliases": []},
-    {"name": "持續整合", "aliases": []}
+    {"name": "持續整合", "aliases": []},
+    {"name": ".NET", "aliases": ["dotnet"]},
+    {"name": "ASP.NET", "aliases": ["aspnet"]},
+    {"name": "排程", "aliases": []},
+    {"name": "後端", "aliases": []},
+    {"name": "前端", "aliases": []},
+    {"name": "全端", "aliases": []},
+    {"name": "訊息佇列", "aliases": []},
+    {"name": "權限", "aliases": []},
+    {"name": "驗證", "aliases": []},
+    {"name": "授權", "aliases": []},
+    {"name": "報表", "aliases": []},
+    {"name": "雲端", "aliases": []},
+    {"name": "容器", "aliases": []},
+    {"name": "容器化", "aliases": []},
+    {"name": "監控", "aliases": []},
+    {"name": "告警", "aliases": []},
+    {"name": "日誌", "aliases": []},
+    {"name": "部署", "aliases": []},
+    {"name": "持續部署", "aliases": []},
+    {"name": "單元測試", "aliases": []},
+    {"name": "整合測試", "aliases": []},
+    {"name": "負載平衡", "aliases": []},
+    {"name": "快取", "aliases": []},
+    {"name": "爬蟲", "aliases": []},
+    {"name": "資料管線", "aliases": []},
+    {"name": "機器學習", "aliases": []},
+    {"name": "大型語言模型", "aliases": []}
   ]
 }

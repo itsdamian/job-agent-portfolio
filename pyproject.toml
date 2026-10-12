@@ -57,6 +57,7 @@ packages = ["src/jobagent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/fixtures"]  # shared test data modules
 addopts = "-ra -m \"not eval\""
 markers = [
     "eval: calls real models; excluded from the default offline run",

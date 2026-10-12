@@ -1,7 +1,21 @@
+import hashlib
+import re
+from importlib.resources import files
+
 import pytest
+from zh_tokenize_cases import CASES
 
 from jobagent.core.lexicon.terms import TechTerm, tech_terms
-from jobagent.retrieval.tokenize import index_tokens, search_text, tokenize
+from jobagent.retrieval import tokenize as tokenize_module
+from jobagent.retrieval.tokenize import (
+    DICTIONARY,
+    DICTIONARY_SHA256,
+    DictionaryError,
+    _safe_spellings,
+    index_tokens,
+    search_text,
+    tokenize,
+)
 
 
 @pytest.mark.parametrize(
@@ -10,7 +24,7 @@ from jobagent.retrieval.tokenize import index_tokens, search_text, tokenize
         ("使用FastAPI與pgvector建立語意搜尋", ["fastapi", "pgvector"]),
         ("Built with FastAPI, pgvector and PostgreSQL.", ["fastapi", "pgvector", "postgresql"]),
         ("以 Celery 與 RabbitMQ 建立", ["celery", "rabbitmq"]),
-        ("Node.js and C++ services", ["node.js", "c++"]),
+        ("Node.js and C++ services", ["nodejs", "cpp"]),
         ("Models trained with scikit-learn", ["scikit-learn"]),
         ("k8s 與 OAuth2 與 p95", ["k8s", "oauth2", "p95"]),
     ],
@@ -81,3 +95,86 @@ def test_lexicon_spellings_include_aliases():
     kubernetes = next(t for t in tech_terms() if t.name == "Kubernetes")
 
     assert kubernetes.spellings == ("Kubernetes", "k8s")
+
+
+# --- Task 10b: Traditional Chinese quality and PostgreSQL-safe spellings ---------------------
+
+_SINGLE_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _hits(sentence: str, term: str) -> bool:
+    tokens = tokenize(term)
+    indexed = set(index_tokens(sentence))
+    return (
+        bool(tokens)
+        and not any(_SINGLE_CJK.fullmatch(t) for t in tokens)
+        and all(t in indexed for t in tokens)
+    )
+
+
+def test_traditional_chinese_hit_rate_meets_threshold():
+    results = [(term, _hits(sentence, term)) for sentence, terms in CASES for term in terms]
+    misses = [term for term, hit in results if not hit]
+
+    assert len(results) == 28
+    assert len(results) - len(misses) >= 26, misses
+
+
+@pytest.mark.parametrize(
+    "term", ["排程", "後端", "前端", "微服務", "訊息佇列", "權限", "驗證", "報表", "雲端"]
+)
+def test_core_traditional_terms_stay_whole(term):
+    assert tokenize(f"負責{term}相關工作")[1] == term
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("C#", ["csharp"]),
+        ("C++", ["cpp"]),
+        ("C", ["c"]),
+        (".NET", ["dotnet"]),
+        ("ASP.NET Core", ["aspnet", "core"]),
+        ("Node.js", ["nodejs"]),
+        ("Next.js", ["nextjs"]),
+    ],
+)
+def test_postgres_unsafe_spellings_become_plain_aliases(text, expected):
+    assert tokenize(text) == expected
+    assert search_text(text) == " ".join(expected)
+
+
+def test_csharp_and_cpp_do_not_share_tokens():
+    assert set(tokenize("C#")).isdisjoint(index_tokens("C++ and C services"))
+    assert set(tokenize("C++")).isdisjoint(index_tokens("C# services"))
+
+
+def test_every_unsafe_spelling_in_the_lexicon_has_a_plain_alias():
+    mapping = _safe_spellings()
+
+    assert mapping["c#"] == "csharp"
+    assert all(re.fullmatch(r"[a-z0-9]+", alias) for alias in mapping.values())
+
+
+def test_packaged_dictionary_matches_pinned_hash():
+    data = files("jobagent.retrieval.resources").joinpath(DICTIONARY).read_bytes()
+
+    assert hashlib.sha256(data).hexdigest() == DICTIONARY_SHA256
+    assert len(data.splitlines()) > 500_000
+
+
+def test_dictionary_hash_mismatch_is_refused(monkeypatch):
+    monkeypatch.setattr(tokenize_module, "DICTIONARY_SHA256", "0" * 64)
+    tokenize_module._tokenizer.cache_clear()
+    try:
+        with pytest.raises(DictionaryError, match="pinned SHA-256"):
+            tokenize("排程")
+    finally:
+        monkeypatch.undo()
+        tokenize_module._tokenizer.cache_clear()
+
+
+def test_licence_ships_with_the_dictionary():
+    licence = files("jobagent.retrieval.resources").joinpath("JIEBA_LICENSE.txt").read_text()
+
+    assert "MIT License" in licence
