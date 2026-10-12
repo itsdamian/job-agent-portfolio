@@ -410,36 +410,17 @@ def test_year_contexts_and_idioms_are_not_quantities(text):
     assert problems(text=text, metrics={}) == []
 
 
-def test_year_inside_the_item_period_is_not_a_quantity():
-    found = problems(text="The 2020 migration finished early.", metrics={})
-
-    assert found == []  # item period is 2020-10..2021-06
-
-
-def test_year_outside_the_period_without_context_is_a_quantity():
-    found = problems(text="The 2015 migration finished early.", metrics={})
-
-    assert found == ["text mentions '2015' but metrics has no matching value"]
-
-
-def test_ongoing_item_period_covers_its_start_year_only():
-    ongoing = {"status": "in_progress", "period_end": ..., "metrics": {}}
-
-    assert problems(text="Planned the 2020 rollout.", **ongoing) == []
-    assert problems(text="Planned the 2021 rollout.", **ongoing) == [
-        "text mentions '2021' but metrics has no matching value"
-    ]
-
-
 @pytest.mark.parametrize(
     ("text", "tags"),
     [
         ("Upgraded services to Python 3.12.", ["python"]),
-        ("Migrated the frontend to Vue 3.", ["vue", "frontend"]),
-        ("Ran PostgreSQL 17 with pgvector.", ["PostgreSQL", "pgvector"]),
+        ("Ran PostgreSQL 17.4 with pgvector.", ["PostgreSQL", "pgvector"]),
+        ("Ran PostgreSQL v17 with pgvector.", ["postgresql"]),
+        ("Ran PostgreSQL 17.x with pgvector.", ["postgresql"]),
+        ("Migrated the frontend to Vue v3.", ["vue"]),
     ],
 )
-def test_version_after_a_tagged_technology_is_not_a_quantity(text, tags):
+def test_dotted_or_prefixed_version_after_a_tag_is_not_a_quantity(text, tags):
     assert problems(text=text, tags=tags, metrics={}) == []
 
 
@@ -476,3 +457,70 @@ def test_numbers_in_text_values_with_fraction_and_context():
     assert numbers_in_text(
         "Since 2019, 3/4 of 2000 calls ran Python 3.12 24/7", tags=["python"]
     ) == [("3/4", [0.75, 75.0]), ("2000", [2000.0])]
+
+
+# --- Task 9b review: integers after tags and years by context only ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "tags", "written"),
+    [
+        ("Ran Kafka 1000 topics in production.", ["kafka"], "1000"),
+        ("Operated Redis 50 nodes.", ["redis"], "50"),
+        ("Python 3000 jobs per day.", ["python"], "3000"),
+        ("Ran PostgreSQL 17 with pgvector.", ["postgresql"], "17"),
+        ("Migrated the frontend to Vue 3.", ["vue"], "3"),
+    ],
+)
+def test_integer_after_a_tag_is_a_quantity_with_version_hint(text, tags, written):
+    found = problems(text=text, tags=tags, metrics={})
+
+    assert found == [
+        f"text mentions {written!r} but metrics has no matching value (a version number "
+        "after a technology: write it as v17 or 17.x, or put it in metrics)"
+    ]
+
+
+def test_integer_after_a_tag_is_fine_when_in_metrics():
+    assert problems(text="Ran Kafka 1000 topics.", tags=["kafka"], metrics={"topics": 1000}) == []
+
+
+def test_unit_value_after_a_tag_has_no_version_hint():
+    assert problems(text="Kafka 300ms end-to-end latency.", tags=["kafka"], metrics={}) == [
+        "text mentions '300ms' but metrics has no matching value"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Served 2020 users in the first month.",
+        "The 2020 migration finished early.",
+        "處理 2020 筆訂單。",
+    ],
+)
+def test_year_number_followed_by_a_word_is_a_quantity_even_inside_the_period(text):
+    # The item's period is 2020-10..2021-06; that no longer exempts the number.
+    assert problems(text=text, metrics={}) == [
+        "text mentions '2020' but metrics has no matching value"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Moved the dispatch system to PostgreSQL in 2020.",
+        "Finished the migration, 2020.",
+        "2020: moved the dispatch system to PostgreSQL.",
+        "Moved to PostgreSQL. 2020 was the year of the move.",
+        "Shipped the rewrite (2020) ahead of schedule.",
+        "Shipped it 2020",
+    ],
+)
+def test_year_in_year_context_is_not_a_quantity(text):
+    assert problems(text=text, metrics={}) == []
+
+
+def test_preposition_before_a_count_is_accepted_as_a_year():
+    # Known trade-off agreed in review: "in 2000 batches" reads as a year.
+    assert problems(text="Processed records in 2000 batches.", metrics={}) == []

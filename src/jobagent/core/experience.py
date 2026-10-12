@@ -123,32 +123,44 @@ def _previous_word(text: str, start: int) -> str:
     return match.group(1).lower() if match else ""
 
 
-def _looks_like_year(text: str, match: re.Match[str], years: Collection[int]) -> bool:
+_SENTENCE_END = tuple(".!?。！？;；:：\n")
+_AFTER_YEAR = tuple(",.;:!?，。；：！？)）、")
+
+
+def _looks_like_year(text: str, match: re.Match[str]) -> bool:
+    """A 1950-2099 integer whose context reads as a year, not as a count.
+
+    Year context: after in / since / from ..., at the start of a sentence, followed by
+    punctuation, the end of the text or 年, or either end of a year range. "served 2020
+    users" is a count even if the item's period covers 2020.
+    """
     raw = match.group("num")
     if match.group("frac") or match.group("unit") or match.group("den") or len(raw) != 4:
         return False
-    value = int(raw)
-    if not 1950 <= value <= 2099:
+    if not 1950 <= int(raw) <= 2099:
         return False
-    after = text[match.end() :].lstrip()
+    before = text[: match.start()].rstrip()
+    after = text[match.end() :]
     return (
-        value in years
-        or after.startswith("年")
+        not before
+        or before.endswith(_SENTENCE_END)
+        or not after.strip()
+        or after.startswith(_AFTER_YEAR)
+        or after.lstrip().startswith("年")
         or _previous_word(text, match.start()) in _YEAR_WORDS
         or bool(_YEAR_RANGE_START.search(text[max(0, match.start() - 12) : match.start()]))
         or bool(_YEAR_RANGE_END.match(text, match.end()))
     )
 
 
-def numbers_in_text(
-    text: str, *, tags: Collection[str] = (), years: Collection[int] = ()
-) -> list[tuple[str, list[float]]]:
+def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str, list[float]]]:
     """Quantities in ``text`` as (as written, candidate values).
 
-    Skipped: ordinals (1st), the 24/7 idiom, years in a year-like context (after in / since /
-    from ..., followed by 年, or one of ``years``), and versions right after one of ``tags``
-    (``Python 3.12`` when tags include python). ``10k`` / ``5M`` / ``2B`` match either the
-    written or the scaled value; ``3/4`` matches 0.75 or 75 (percent).
+    Skipped: ordinals (1st), the 24/7 idiom, years in a year-like context, and dotted
+    versions right after one of ``tags`` (``Python 3.12`` when tags include python). An
+    integer after a tag is still a quantity ("Kafka 1000 topics"); write versions as v17 or
+    17.x. ``10k`` / ``5M`` / ``2B`` match either the written or the scaled value; ``3/4``
+    matches 0.75 or 75 (percent).
     """
     tag_words = {t.casefold() for t in tags}
     found = []
@@ -157,9 +169,12 @@ def numbers_in_text(
         unit = (match.group("unit") or "").lower()
         if unit in _ORDINALS or written in _IDIOMS:
             continue
-        if _looks_like_year(text, match, years):
+        if not unit and text[match.end() : match.end() + 2].lower() == ".x":
+            continue  # a version range such as 17.x
+        if _looks_like_year(text, match):
             continue
-        if not unit and _previous_word(text, match.start()) in tag_words:
+        is_version = bool(match.group("frac")) and not unit and not match.group("den")
+        if is_version and _previous_word(text, match.start()) in tag_words:
             continue
         value = float(match.group("num").replace(",", "") + (match.group("frac") or ""))
         if match.group("den"):
@@ -188,17 +203,13 @@ def metric_numbers(metrics: Mapping[str, Any]) -> list[float]:
 
 
 def numbers_missing_from_metrics(
-    text: str,
-    metrics: Mapping[str, Any],
-    *,
-    tags: Collection[str] = (),
-    years: Collection[int] = (),
+    text: str, metrics: Mapping[str, Any], *, tags: Collection[str] = ()
 ) -> list[str]:
     """Numbers written in ``text`` that no value in ``metrics`` accounts for."""
     known = metric_numbers(metrics)
     return [
         written
-        for written, candidates in numbers_in_text(text, tags=tags, years=years)
+        for written, candidates in numbers_in_text(text, tags=tags)
         if not any(
             math.isclose(c, k, rel_tol=1e-9, abs_tol=1e-9) for c in candidates for k in known
         )
@@ -261,15 +272,11 @@ def _raw_tags(raw: Mapping[str, Any]) -> list[str]:
     return [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
 
 
-def _raw_years(raw: Mapping[str, Any]) -> range:
-    """Years covered by the item's period (start..end, or start alone while ongoing)."""
-    bounds = []
-    for key in ("period_start", "period_end"):
-        try:
-            bounds.append(parse_year_month(raw.get(key)).year)
-        except ValueError:
-            pass
-    return range(min(bounds), max(bounds) + 1) if bounds else range(0)
+def _after_a_tag(text: str, written: str, tags: Sequence[str]) -> bool:
+    return any(
+        re.search(rf"(?i)(?<![\w.]){re.escape(tag)}\s+{re.escape(written)}(?!\d|\.\d)", text)
+        for tag in tags
+    )
 
 
 def lint_item(raw: Any, max_text_chars: int) -> list[str]:
@@ -292,14 +299,19 @@ def lint_item(raw: Any, max_text_chars: int) -> list[str]:
             )
         metrics = raw.get("metrics") or {}
         if isinstance(metrics, Mapping):
-            missing = numbers_missing_from_metrics(
-                text, metrics, tags=_raw_tags(raw), years=_raw_years(raw)
-            )
+            tags = _raw_tags(raw)
+            missing = numbers_missing_from_metrics(text, metrics, tags=tags)
             if missing:
-                problems.append(
+                message = (
                     "text mentions " + ", ".join(repr(m) for m in missing) + " but metrics "
                     "has no matching value"
                 )
+                if any(m.isdigit() and _after_a_tag(text, m, tags) for m in missing):
+                    message += (
+                        " (a version number after a technology: write it as v17 or 17.x, "
+                        "or put it in metrics)"
+                    )
+                problems.append(message)
     return problems
 
 
