@@ -36,6 +36,9 @@ def config_check() -> None:
     typer.echo("Configuration OK")
 
 
+_DB_ERRORS = (SettingsError, database.InvalidDatabaseURLError, database.DatabaseCommandError)
+
+
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"Error: {message}", err=True)
     return typer.Exit(code=1)
@@ -46,9 +49,10 @@ def db_upgrade(revision: str = typer.Argument("head", help="Target revision.")) 
     """Apply migrations up to REVISION (default: head)."""
     try:
         database.upgrade(revision)
-    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+        now = database.current_revision()
+    except _DB_ERRORS as exc:
         raise _fail(str(exc)) from None
-    typer.echo(f"Database at revision {database.current_revision()}")
+    typer.echo(f"Database at revision {now}")
 
 
 @db_app.command("downgrade")
@@ -56,9 +60,10 @@ def db_downgrade(revision: str = typer.Argument(..., help="Target revision, e.g.
     """Revert migrations down to REVISION."""
     try:
         database.downgrade(revision)
-    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+        now = database.current_revision()
+    except _DB_ERRORS as exc:
         raise _fail(str(exc)) from None
-    typer.echo(f"Database at revision {database.current_revision() or 'base'}")
+    typer.echo(f"Database at revision {now or 'base'}")
 
 
 @db_app.command("current")
@@ -66,6 +71,6 @@ def db_current() -> None:
     """Print the database's current revision."""
     try:
         revision = database.current_revision()
-    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+    except _DB_ERRORS as exc:
         raise _fail(str(exc)) from None
     typer.echo(revision or "base")
