@@ -3,8 +3,15 @@
 from jobagent.settings import load_settings
 from jobagent.storage import migrate
 from jobagent.storage.db import InvalidDatabaseURLError
+from jobagent.storage.migrate import DatabaseCommandError
 
-__all__ = ["InvalidDatabaseURLError", "current_revision", "downgrade", "upgrade"]
+__all__ = [
+    "DatabaseCommandError",
+    "InvalidDatabaseURLError",
+    "current_revision",
+    "downgrade",
+    "upgrade",
+]
 
 
 def upgrade(revision: str = "head", url: str | None = None) -> None:
