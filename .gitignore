@@ -1,0 +1,22 @@
+# 真實經歷、聯絡方式、招募者與薪資資料一律不進版控（見 spec 第 7 節）
+/data/
+
+# env
+.env
+.venv/
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# node
+node_modules/
+
+# os
+.DS_Store
