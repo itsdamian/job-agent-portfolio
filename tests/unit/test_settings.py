@@ -227,8 +227,8 @@ def test_embedder_settings_defaults(monkeypatch):
     settings = load_settings()
 
     assert settings.embedder_url is None
-    assert settings.embedder_timeout == 60.0
-    assert settings.embedder_batch_size == 32
+    assert settings.embedder_timeout == 180.0
+    assert settings.embedder_batch_size == 16
 
 
 @pytest.mark.parametrize("value", ["", "   "])
