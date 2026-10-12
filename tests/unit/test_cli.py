@@ -53,3 +53,14 @@ def test_config_check_missing_required_is_one_clear_line():
         "Error: Invalid configuration: JOBAGENT_DATABASE_URL is required but not set"
     )
     assert "Traceback" not in result.output
+
+
+def test_config_check_rejects_empty_database_url(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", "")
+
+    result = runner.invoke(app, ["config", "check"])
+
+    assert result.exit_code == 1
+    assert result.stderr.strip() == (
+        "Error: Invalid configuration: JOBAGENT_DATABASE_URL is set but empty"
+    )
