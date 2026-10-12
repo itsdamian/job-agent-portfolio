@@ -6,6 +6,9 @@ library would slip through unnoticed. This contract is an allowlist over *direct
 - ``source_modules``: packages under check (their descendants included).
 - ``allowed_modules``: internal modules (and their descendants) the sources may import.
   A source may always import its own descendants.
+- ``as_packages``: optional, default true. When false, only the source module itself is
+  checked and it gets no implicit permission to import its descendants (used for the
+  root ``jobagent/__init__.py``, which would otherwise contain every package).
 - ``allowed_external``: optional. When given, third-party imports are restricted to these
   top-level packages plus the standard library. When omitted, third-party imports are not
   checked by this contract.
@@ -32,6 +35,7 @@ class AllowlistContract(Contract):
     source_modules = fields.ListField(subfield=fields.StringField())
     allowed_modules = fields.ListField(subfield=fields.StringField(), required=False, default=[])
     allowed_external = fields.ListField(subfield=fields.StringField(), required=False)
+    as_packages = fields.BooleanField(required=False, default=True)
 
     def check(self, graph: grimp.ImportGraph, verbose: bool) -> ContractCheck:
         root_packages = self.session_options["root_packages"]
@@ -42,8 +46,12 @@ class AllowlistContract(Contract):
         for source in self.source_modules:
             if source not in graph.modules:
                 raise ValueError(f"Module '{source}' does not exist.")
-            importers = {source} | graph.find_descendants(source)
-            allowed = [source, *self.allowed_modules]
+            if self.as_packages:
+                importers = {source} | graph.find_descendants(source)
+                allowed = [source, *self.allowed_modules]
+            else:
+                importers = {source}
+                allowed = list(self.allowed_modules)
             for importer in sorted(importers):
                 for imported in sorted(graph.find_modules_directly_imported_by(importer)):
                     if any(_within(imported, root) for root in root_packages):

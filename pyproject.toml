@@ -53,6 +53,14 @@ contract_types = [
 ]
 
 [[tool.importlinter.contracts]]
+id = "root"
+name = "jobagent/__init__.py imports only the standard library, no subpackages"
+type = "allowlist"
+source_modules = ["jobagent"]
+as_packages = false
+allowed_external = []
+
+[[tool.importlinter.contracts]]
 id = "core"
 name = "core imports only the standard library and pydantic"
 type = "allowlist"
