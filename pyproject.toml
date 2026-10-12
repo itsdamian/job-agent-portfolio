@@ -15,6 +15,7 @@ jobagent = "jobagent.cli.main:app"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.15",
     "pytest>=8",
     "pytest-randomly>=3.15",
     "ruff>=0.6",
@@ -40,3 +41,139 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+# Architecture rules (plan D1), enforced by tests/architecture/. Layer contracts are
+# allowlists over direct imports; see tests/architecture/allowlist_contract.py.
+[tool.importlinter]
+root_package = "jobagent"
+include_external_packages = true
+contract_types = [
+    "allowlist: tests.architecture.allowlist_contract.AllowlistContract",
+    "restricted_external: tests.architecture.allowlist_contract.RestrictedExternalContract",
+]
+
+[[tool.importlinter.contracts]]
+id = "core"
+name = "core imports only the standard library and pydantic"
+type = "allowlist"
+source_modules = ["jobagent.core"]
+allowed_external = ["pydantic"]
+
+[[tool.importlinter.contracts]]
+id = "settings"
+name = "settings imports no other jobagent module"
+type = "allowlist"
+source_modules = ["jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "llm"
+name = "llm depends only on core"
+type = "allowlist"
+source_modules = ["jobagent.llm"]
+allowed_modules = ["jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "storage"
+name = "storage depends only on core"
+type = "allowlist"
+source_modules = ["jobagent.storage"]
+allowed_modules = ["jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "render"
+name = "render depends only on core"
+type = "allowlist"
+source_modules = ["jobagent.render"]
+allowed_modules = ["jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "retrieval"
+name = "retrieval depends only on core and storage"
+type = "allowlist"
+source_modules = ["jobagent.retrieval"]
+allowed_modules = ["jobagent.core", "jobagent.storage", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "ingest"
+name = "ingest depends only on core, llm and storage"
+type = "allowlist"
+source_modules = ["jobagent.ingest"]
+allowed_modules = ["jobagent.core", "jobagent.llm", "jobagent.storage", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "agents"
+name = "agents depend only on core, llm, retrieval, storage and render"
+type = "allowlist"
+source_modules = ["jobagent.agents"]
+allowed_modules = [
+    "jobagent.core",
+    "jobagent.llm",
+    "jobagent.retrieval",
+    "jobagent.storage",
+    "jobagent.render",
+    "jobagent.settings",
+]
+
+[[tool.importlinter.contracts]]
+id = "services"
+name = "services depend only on library layers, never on entry points"
+type = "allowlist"
+source_modules = ["jobagent.services"]
+allowed_modules = [
+    "jobagent.core",
+    "jobagent.llm",
+    "jobagent.retrieval",
+    "jobagent.ingest",
+    "jobagent.agents",
+    "jobagent.render",
+    "jobagent.storage",
+    "jobagent.settings",
+]
+
+[[tool.importlinter.contracts]]
+id = "entrypoints"
+name = "api, worker and mcp depend only on services and core"
+type = "allowlist"
+source_modules = ["jobagent.api", "jobagent.worker", "jobagent.mcp"]
+allowed_modules = ["jobagent.services", "jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "cli"
+name = "cli depends only on services and core, plus the mcp and eval commands it launches"
+type = "allowlist"
+source_modules = ["jobagent.cli"]
+allowed_modules = [
+    "jobagent.services",
+    "jobagent.core",
+    "jobagent.settings",
+    "jobagent.mcp",
+    "jobagent.eval",
+]
+
+[[tool.importlinter.contracts]]
+id = "eval"
+name = "eval runners depend only on services and core"
+type = "allowlist"
+source_modules = ["jobagent.eval"]
+allowed_modules = ["jobagent.services", "jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "embedder-service"
+name = "embedder_service is standalone: depends only on core"
+type = "allowlist"
+source_modules = ["jobagent.embedder_service"]
+allowed_modules = ["jobagent.core", "jobagent.settings"]
+
+[[tool.importlinter.contracts]]
+id = "langgraph"
+name = "langgraph is imported only in agents"
+type = "restricted_external"
+external_packages = ["langgraph"]
+allowed_importers = ["jobagent.agents"]
+
+[[tool.importlinter.contracts]]
+id = "llm-sdks"
+name = "anthropic and openai are imported only in llm"
+type = "restricted_external"
+external_packages = ["anthropic", "openai"]
+allowed_importers = ["jobagent.llm"]
