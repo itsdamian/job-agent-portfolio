@@ -12,6 +12,16 @@ dependencies = [
     "pydantic-settings>=2.6",
     "sqlalchemy>=2.0",
     "typer>=0.12",
+    "fastapi>=0.143",
+    "uvicorn>=0.54",
+]
+
+[project.optional-dependencies]
+# Only the embedder image installs these (Dockerfile.embedder); torch comes from the
+# CPU-only index below, so no CUDA wheels are pulled.
+embedder = [
+    "sentence-transformers>=6.1",
+    "torch>=2.14",
 ]
 
 [project.scripts]
@@ -19,12 +29,21 @@ jobagent = "jobagent.cli.main:app"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28",
     "import-linter>=2.15",
     "pytest>=8",
     "pytest-randomly>=3.15",
     "ruff>=0.6",
     "testcontainers[postgres]>=4.9",
 ]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]
