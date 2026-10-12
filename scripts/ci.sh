@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# CI entry point, shared by GitHub Actions and local runs (plan D13, R15).
+#
+#   scripts/ci.sh            # checks + compose
+#   scripts/ci.sh checks     # uv sync, ruff, import-linter, pytest
+#   scripts/ci.sh compose    # postgres + app from environment variables only
+#   scripts/ci.sh lint-ci    # actionlint (workflows) + shellcheck (scripts), in containers
+#
+# CI defaults to true, so integration tests FAIL (not skip) when Docker is unavailable.
+# Set CI=false to let them skip on a machine without Docker.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+export CI="${CI:-true}"
+
+step() { printf '\n==> %s\n' "$*"; }
+
+# Linters run from pinned images, so no host install is needed.
+ACTIONLINT_IMAGE="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+SHELLCHECK_IMAGE="koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+
+run_checks() {
+  step "uv sync --frozen"
+  uv sync --frozen
+  step "ruff check"
+  uv run ruff check .
+  step "ruff format --check"
+  uv run ruff format --check .
+  step "import-linter"
+  uv run lint-imports
+  step "pytest (CI=$CI)"
+  uv run pytest
+}
+
+# Start postgres + app in a clean environment: no .env file (--env-file /dev/null), no
+# inherited shell variables (env -i), its own project name and a random host port, so it
+# neither depends on nor disturbs a local dev stack. The embedder is not started (model ~2.3 GB).
+# Globals (not locals): the EXIT trap runs after run_compose has returned.
+COMPOSE_CMD=()
+
+cleanup_compose() {
+  [ "${#COMPOSE_CMD[@]}" -gt 0 ] || return 0
+  step "compose down -v"
+  "${COMPOSE_CMD[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+}
+
+run_compose() {
+  local project="jobagent-ci-$$"
+  local password
+  password="$(openssl rand -hex 24)"
+  local -a clean_env=(
+    env -i
+    "PATH=$PATH"
+    "HOME=$HOME"
+    ${DOCKER_HOST:+"DOCKER_HOST=$DOCKER_HOST"}
+    ${DOCKER_CONFIG:+"DOCKER_CONFIG=$DOCKER_CONFIG"}
+    "POSTGRES_PASSWORD=$password"
+    "POSTGRES_HOST_PORT=0"
+    "JOBAGENT_HOST_DATA_DIR=$(mktemp -d)"
+    "JOBAGENT_UID=$(id -u)"
+    "JOBAGENT_GID=$(id -g)"
+  )
+  COMPOSE_CMD=("${clean_env[@]}" docker compose --env-file /dev/null -p "$project")
+  local -a compose=("${COMPOSE_CMD[@]}")
+  trap cleanup_compose EXIT
+
+  step "compose up postgres app ($project, env vars only)"
+  "${compose[@]}" up -d --build --wait postgres app
+  step "jobagent config check"
+  "${compose[@]}" exec -T app jobagent config check
+  step "jobagent db upgrade"
+  "${compose[@]}" exec -T app jobagent db upgrade
+  step "jobagent db upgrade (idempotent)"
+  "${compose[@]}" exec -T app jobagent db upgrade
+}
+
+run_lint_ci() {
+  step "actionlint"
+  docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -no-color
+  step "shellcheck scripts/*.sh"
+  docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" scripts/*.sh
+}
+
+case "${1:-all}" in
+  checks) run_checks ;;
+  compose) run_compose ;;
+  lint-ci) run_lint_ci ;;
+  all) run_checks; run_lint_ci; run_compose ;;
+  *) echo "usage: $0 [checks|compose|lint-ci|all]" >&2; exit 2 ;;
+esac
+
+step "OK"
