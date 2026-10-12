@@ -290,3 +290,21 @@ def test_embedder_numeric_bounds(monkeypatch, name, value, ok):
     else:
         with pytest.raises(SettingsError, match=f"JOBAGENT_{name}"):
             load_settings()
+
+
+def test_preference_file_default_and_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.delenv("JOBAGENT_PREFERENCE_FILE", raising=False)
+    assert load_settings().preference_file == Path("data/preference.yaml")
+
+    monkeypatch.setenv("JOBAGENT_PREFERENCE_FILE", str(tmp_path / "p.yaml"))
+    assert load_settings().preference_file == tmp_path / "p.yaml"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_preference_file_rejected(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_PREFERENCE_FILE", value)
+
+    with pytest.raises(SettingsError, match="JOBAGENT_PREFERENCE_FILE"):
+        load_settings()

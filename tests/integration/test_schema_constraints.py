@@ -23,6 +23,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("experience_item", "status"): ("done", "in_progress"),
     ("experience_item", "visibility"): ("public", "private"),
     ("job_preference", "remote_preference"): ("any", "remote", "hybrid", "onsite"),
+    ("job_preference", "salary_period"): ("hour", "month", "year"),
     ("alert_email", "parse_status"): ("parsed", "partial", "failed"),
     ("job_posting", "jd_status"): ("snippet_only", "full"),
     ("job_posting", "triage_status"): ("new", "seen", "shortlisted", "dismissed"),
@@ -141,6 +142,8 @@ ENUM_VALUE_CASES = [(t, c, v) for (t, c), values in ENUMS.items() for v in value
 @pytest.mark.parametrize(("table", "column", "value"), ENUM_VALUE_CASES)
 def test_every_allowed_enum_value_is_accepted(conn, table, column, value):
     extra = {"jd_text": "Full JD."} if (column, value) == ("jd_status", "full") else {}
+    if column == "salary_period":
+        extra = {"min_salary": 60000, "salary_currency": "TWD"}
     assert_accepted(conn, table, **{column: value}, **extra)
 
 
@@ -148,7 +151,8 @@ def test_every_allowed_enum_value_is_accepted(conn, table, column, value):
 @pytest.mark.parametrize("bad", ["bogus", "", "UPPER"])
 def test_invalid_enum_value_is_rejected_by_check(conn, table, column, bad):
     value = ENUMS[(table, column)][0].upper() if bad == "UPPER" else bad
-    assert_rejected(conn, f"ck_{table}_{column}", table, **{column: value})
+    extra = {"min_salary": 60000, "salary_currency": "TWD"} if column == "salary_period" else {}
+    assert_rejected(conn, f"ck_{table}_{column}", table, **{column: value}, **extra)
 
 
 def test_every_enum_check_in_the_database_is_tested(conn):
@@ -346,3 +350,34 @@ def test_full_text_and_vector_queries_run(conn):
 
     assert [r[0] for r in fts] == ["kafka-01"]
     assert nearest[0] == "kafka-01"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"min_salary": 60000},
+        {"min_salary": 60000, "salary_currency": "TWD"},
+        {"salary_currency": "TWD", "salary_period": "month"},
+        {"salary_period": "year"},
+    ],
+)
+def test_salary_fields_are_set_together(conn, values):
+    assert_rejected(conn, "ck_job_preference_salary_complete", "job_preference", **values)
+
+
+def test_complete_salary_accepted(conn):
+    assert_accepted(
+        conn, "job_preference", min_salary=60000, salary_currency="TWD", salary_period="month"
+    )
+
+
+@pytest.mark.parametrize("currency", ["twd", "TW", "TWDX", "NT$"])
+def test_salary_currency_must_be_iso_code(conn, currency):
+    assert_rejected(
+        conn,
+        "ck_job_preference_salary_currency_code",
+        "job_preference",
+        min_salary=1,
+        salary_currency=currency,
+        salary_period="month",
+    )

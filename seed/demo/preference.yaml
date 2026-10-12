@@ -1,0 +1,46 @@
+# Demo job-search preferences for the fictional engineer in seed/demo/experience.yaml.
+# Companies named here are invented. Real preferences live in data/preference.yaml.
+#
+# Fields (all optional):
+#   title_keywords     job titles to look for
+#   exclude_keywords   skip postings whose title or summary contains these
+#   locations          acceptable locations
+#   remote_preference  any | remote | hybrid | onsite
+#   min_salary         {amount, currency (ISO 4217), period: hour | month | year}
+#   exclude_companies  never show these companies
+#   preferred_domains  domains that rank higher (never a hard filter)
+#   hard_filters       which of the fields above exclude postings instead of only ranking:
+#                      title_keywords, exclude_keywords, locations, remote_preference,
+#                      min_salary, exclude_companies
+#
+# The database is the source of truth: this file only initializes an empty database
+# (`jobagent preference init`); `--force` overwrites after showing the differences.
+
+title_keywords:
+  - Backend Engineer
+  - Platform Engineer
+  - Software Engineer
+  - DevOps Engineer
+  - 後端工程師
+exclude_keywords:
+  - Intern
+  - Sales
+  - 業務
+locations:
+  - Taipei
+  - New Taipei
+  - Remote
+remote_preference: hybrid
+min_salary:
+  amount: 90000
+  currency: TWD
+  period: month
+exclude_companies:
+  - Example Staffing Agency
+preferred_domains:
+  - logistics
+  - healthcare
+  - developer tools
+hard_filters:
+  - exclude_keywords
+  - exclude_companies

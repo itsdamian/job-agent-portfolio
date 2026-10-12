@@ -9,6 +9,8 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
+HEAD = "0002"
+
 TABLES = {
     "experience_item",
     "job_preference",
@@ -42,7 +44,7 @@ def test_upgrade_downgrade_upgrade(empty_db_url):
     assert database.current_revision(empty_db_url) is None
 
     database.upgrade(url=empty_db_url)
-    assert database.current_revision(empty_db_url) == "0001"
+    assert database.current_revision(empty_db_url) == HEAD
     assert public_tables(empty_db_url) == TABLES
     assert has_vector_extension(empty_db_url)
 
@@ -51,7 +53,7 @@ def test_upgrade_downgrade_upgrade(empty_db_url):
     assert public_tables(empty_db_url) == set()
 
     database.upgrade(url=empty_db_url)
-    assert database.current_revision(empty_db_url) == "0001"
+    assert database.current_revision(empty_db_url) == HEAD
     assert public_tables(empty_db_url) == TABLES
 
 
@@ -59,7 +61,7 @@ def test_upgrade_is_idempotent(empty_db_url):
     database.upgrade(url=empty_db_url)
     database.upgrade(url=empty_db_url)
 
-    assert database.current_revision(empty_db_url) == "0001"
+    assert database.current_revision(empty_db_url) == HEAD
 
 
 def test_lg_schema_is_not_created_here(empty_db_url):
@@ -76,9 +78,9 @@ def test_cli_round_trip(empty_db_url, monkeypatch):
 
     up = runner.invoke(app, ["db", "upgrade"])
     assert up.exit_code == 0, up.output
-    assert "Database at revision 0001" in up.output
+    assert f"Database at revision {HEAD}" in up.output
 
-    assert runner.invoke(app, ["db", "current"]).output.strip() == "0001"
+    assert runner.invoke(app, ["db", "current"]).output.strip() == HEAD
 
     down = runner.invoke(app, ["db", "downgrade", "base"])
     assert down.exit_code == 0, down.output
@@ -104,4 +106,70 @@ def test_percent_encoded_password_survives_alembic_config(postgres_admin_url):
 
     database.upgrade(url=url_str)
 
-    assert database.current_revision(url_str) == "0001"
+    assert database.current_revision(url_str) == HEAD
+
+
+def test_step_down_to_0001_and_back(empty_db_url):
+    database.upgrade(url=empty_db_url)
+
+    database.downgrade("0001", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        columns = {
+            r[0]
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'job_preference'"
+            )
+        }
+    assert "salary_period" not in columns
+    assert database.current_revision(empty_db_url) == "0001"
+
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == HEAD
+
+
+def _salary_row(url: str):
+    with psycopg.connect(url) as conn:
+        return conn.execute(
+            "SELECT min_salary, salary_currency, salary_period FROM job_preference WHERE id = 1"
+        ).fetchone()
+
+
+def test_round_trip_with_salary_data(empty_db_url):
+    database.upgrade(url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_preference (id, min_salary, salary_currency, salary_period) "
+            "VALUES (1, 90000, 'TWD', 'month')"
+        )
+
+    database.downgrade("0001", url=empty_db_url)
+    database.upgrade(url=empty_db_url)
+
+    assert database.current_revision(empty_db_url) == HEAD
+    assert _salary_row(empty_db_url) == (90000, "TWD", "month")
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected"),
+    [
+        (90000, None, (90000, "TWD", "month")),
+        (90000, "twd", (90000, "TWD", "month")),
+        (90000, " usd ", (90000, "USD", "month")),
+        (90000, "NT$", (90000, "TWD", "month")),
+        (None, "TWD", (None, None, None)),
+        (None, None, (None, None, None)),
+    ],
+)
+def test_upgrade_repairs_incomplete_0001_salary_rows(empty_db_url, amount, currency, expected):
+    database.upgrade("0001", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_preference (id, min_salary, salary_currency) VALUES (1, %s, %s)",
+            (amount, currency),
+        )
+
+    database.upgrade(url=empty_db_url)
+
+    assert database.current_revision(empty_db_url) == HEAD
+    assert _salary_row(empty_db_url) == expected
