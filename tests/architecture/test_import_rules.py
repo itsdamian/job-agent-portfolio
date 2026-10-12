@@ -52,8 +52,11 @@ def project_copy(tmp_path: Path) -> Path:
 
 
 def inject(project: Path, module: str, line: str) -> Path:
-    """Append an import to jobagent.<module> (a package's __init__ or a plain module)."""
-    base = project / "src" / "jobagent" / Path(*module.split("."))
+    """Append an import to jobagent.<module> (a package's __init__ or a plain module).
+
+    An empty module name means the root package, jobagent/__init__.py.
+    """
+    base = project / "src" / "jobagent" / Path(*module.split(".") if module else ())
     target = base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
     original = target.read_text()
     target.write_text(original + f"\n{line}\n")
@@ -69,6 +72,10 @@ def test_repository_satisfies_all_contracts():
 
 VIOLATIONS = [
     # (contract id, module that imports, offending import)
+    ("root", "", "import jobagent.storage"),
+    ("root", "", "from jobagent import core"),
+    ("root", "", "from . import settings"),
+    ("root", "", "import pydantic"),
     ("core", "core", "import jobagent.settings"),
     ("core", "core", "from jobagent.storage import x"),
     ("core", "core", "import sqlalchemy"),
@@ -120,6 +127,7 @@ def test_each_violation_breaks_its_contract_and_removal_fixes_it(
 
 
 ALLOWED = [
+    ("", "import importlib.metadata\nfrom typing import Final"),
     ("core", "import json\nfrom pydantic import BaseModel"),
     ("llm", "import anthropic\nimport openai\nimport jobagent.core"),
     ("agents", "import langgraph.graph\nimport jobagent.render\nimport jobagent.retrieval"),
@@ -129,7 +137,7 @@ ALLOWED = [
 ]
 
 
-@pytest.mark.parametrize(("module", "lines"), ALLOWED, ids=[m for m, _ in ALLOWED])
+@pytest.mark.parametrize(("module", "lines"), ALLOWED, ids=[m or "root" for m, _ in ALLOWED])
 def test_allowed_imports_keep_all_contracts(project_copy, module, lines):
     inject(project_copy, module, lines)
 
@@ -149,5 +157,6 @@ def test_every_top_level_module_is_covered_by_a_layer_contract():
     top_level = {
         f"jobagent.{p.name}" for p in package.iterdir() if (p / "__init__.py").is_file()
     } | {f"jobagent.{p.stem}" for p in package.glob("*.py") if p.name != "__init__.py"}
+    top_level.add("jobagent")
 
     assert top_level - covered == set()
