@@ -51,6 +51,8 @@ class Settings(ExperienceSettings):
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
+    # Demo mode hides private experience items everywhere (plan D3), whatever callers ask.
+    demo_mode: bool = False
     # Embedder service base URL, e.g. http://embedder:8000 inside compose. Optional here
     # because not every command needs it; retrieval raises a clear error when it is unset.
     embedder_url: str | None = None
@@ -95,6 +97,13 @@ class Settings(ExperienceSettings):
     def _preference_file_not_blank(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             raise ValueError("must not be empty")
+        return value
+
+    @field_validator("demo_mode", mode="before")
+    @classmethod
+    def _blank_demo_mode_is_false(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return False  # compose passes an unset ${VAR} as ""
         return value
 
     @field_validator("data_dir", mode="before")

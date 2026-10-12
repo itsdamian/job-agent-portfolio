@@ -1,0 +1,145 @@
+"""Hybrid experience search (plan D3): full-text + vector, fused with RRF.
+
+Lexical route: the query is tokenized like ``search_text`` (jieba + lexicon) and each token
+becomes its own ``plainto_tsquery``; the tokens are OR-ed, because ``plainto_tsquery`` over
+the whole string ANDs every word and a long query would then match almost nothing.
+``ts_rank_cd`` still ranks items that match more tokens (and closer together) higher.
+
+Vector route: cosine distance on the HNSW index. Both routes apply the same filters (active
+items only, public unless ``include_private``, optional tag overlap) and return 30 ids; RRF
+fuses them by rank.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import Connection, text
+
+from jobagent.core.rrf import rrf
+from jobagent.retrieval.embedder import Embedder
+from jobagent.retrieval.tokenize import tokenize
+
+PER_ROUTE = 30
+MAX_K = 100
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    id: str
+    kind: str
+    org: str | None
+    text: str
+    tags: tuple[str, ...]
+    status: str
+    visibility: str
+    score: float
+    lexical_rank: int | None
+    vector_rank: int | None
+
+
+def _filters(tags: Sequence[str] | None, include_private: bool) -> tuple[str, dict[str, Any]]:
+    clauses = ["active"]
+    params: dict[str, Any] = {}
+    if not include_private:
+        clauses.append("visibility = 'public'")
+    if tags:
+        clauses.append("EXISTS (SELECT 1 FROM unnest(tags) AS t WHERE lower(t) = ANY(:tags))")
+        params["tags"] = sorted({t.strip().lower() for t in tags if t.strip()})
+    return " AND ".join(clauses), params
+
+
+def lexical_ids(
+    conn: Connection, query: str, *, tags: Sequence[str] | None, include_private: bool
+) -> list[str]:
+    tokens = list(dict.fromkeys(tokenize(query)))  # unique, in order
+    if not tokens:
+        return []
+    where, params = _filters(tags, include_private)
+    tsquery = " || ".join(f"plainto_tsquery('simple', :tok{i})" for i in range(len(tokens)))
+    params.update({f"tok{i}": token for i, token in enumerate(tokens)})
+    rows = conn.execute(
+        text(
+            f"WITH q AS (SELECT {tsquery} AS query) "
+            "SELECT id FROM experience_item, q "
+            f"WHERE {where} AND to_tsvector('simple', search_text) @@ q.query "
+            "ORDER BY ts_rank_cd(to_tsvector('simple', search_text), q.query) DESC, id "
+            f"LIMIT {PER_ROUTE}"
+        ),
+        params,
+    )
+    return [row[0] for row in rows]
+
+
+def vector_ids(
+    conn: Connection,
+    query_vector: Sequence[float],
+    *,
+    tags: Sequence[str] | None,
+    include_private: bool,
+) -> list[str]:
+    where, params = _filters(tags, include_private)
+    params["qvec"] = "[" + ",".join(repr(float(v)) for v in query_vector) + "]"
+    # pgvector >= 0.8: keep scanning the HNSW graph until LIMIT rows pass the filters,
+    # returning them in exact distance order.
+    conn.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    rows = conn.execute(
+        text(
+            "SELECT id FROM experience_item "
+            f"WHERE {where} AND embedding IS NOT NULL "
+            "ORDER BY embedding <=> CAST(:qvec AS vector), id "
+            f"LIMIT {PER_ROUTE}"
+        ),
+        params,
+    )
+    return [row[0] for row in rows]
+
+
+def search_experience(
+    conn: Connection,
+    embedder: Embedder,
+    query: str,
+    *,
+    tags: Sequence[str] | None = None,
+    k: int = 10,
+    include_private: bool = False,
+) -> list[SearchHit]:
+    """Top ``k`` active items for ``query``, best first, with each route's rank.
+
+    Run inside a transaction (``SET LOCAL`` applies to it).
+    """
+    if not query.strip():
+        raise ValueError("query must not be empty")
+    if not 1 <= k <= MAX_K:
+        raise ValueError(f"k must be between 1 and {MAX_K}")
+    [query_vector] = embedder.embed([query])
+    rankings = {
+        "lexical": lexical_ids(conn, query, tags=tags, include_private=include_private),
+        "vector": vector_ids(conn, query_vector, tags=tags, include_private=include_private),
+    }
+    fused = rrf(rankings, k=k)
+    if not fused:
+        return []
+    rows = conn.execute(
+        text(
+            "SELECT id, kind, org, text, tags, status, visibility FROM experience_item "
+            "WHERE id = ANY(:ids)"
+        ),
+        {"ids": [f.id for f in fused]},
+    )
+    by_id = {row.id: row for row in rows}
+    return [
+        SearchHit(
+            id=f.id,
+            kind=by_id[f.id].kind,
+            org=by_id[f.id].org,
+            text=by_id[f.id].text,
+            tags=tuple(by_id[f.id].tags),
+            status=by_id[f.id].status,
+            visibility=by_id[f.id].visibility,
+            score=f.score,
+            lexical_rank=f.ranks.get("lexical"),
+            vector_rank=f.ranks.get("vector"),
+        )
+        for f in fused
+    ]
