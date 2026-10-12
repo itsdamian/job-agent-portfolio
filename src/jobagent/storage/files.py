@@ -209,7 +209,11 @@ class LocalFileStore(FileStore):
                 key = path.relative_to(self._root).as_posix()
                 if not key.startswith(prefix) or not _is_valid_key(key):
                     continue
-                if not path.resolve().is_relative_to(self._root) or not path.is_file():
+                try:
+                    inside = path.resolve().is_relative_to(self._root)
+                except (OSError, RuntimeError):  # e.g. a symlink loop: not a stored file
+                    continue
+                if not inside or not path.is_file():
                     continue
                 keys.append(key)
         return sorted(keys)

@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from typer.testing import CliRunner
 
 from jobagent.cli.main import app
-from jobagent.storage.migrate import DatabaseCommandError, _database_errors
+from jobagent.storage.migrate import DatabaseCommandError, _database_errors, _scrub
 
 SECRET = "s3cr3t%pw"
 URL = "postgresql://user:s3cr3t%25pw@127.0.0.1:1/jobagent"  # port 1: connection refused
@@ -79,3 +79,32 @@ def test_unrelated_exceptions_pass_through():
     with pytest.raises(KeyError):
         with _database_errors(URL):
             raise KeyError("bug")
+
+
+@pytest.mark.parametrize(
+    ("url", "echoed"),
+    [
+        # lowercase hex as typed in the URL
+        ("postgresql://user:p%40ss%2fw@db/x", "p%40ss%2fw"),
+        ("postgresql://user:p%40ss%2fw@db/x", "p%40ss%2Fw"),  # uppercase variant
+        ("postgresql://user:p%40ss%2fw@db/x", "p@ss/w"),  # decoded
+        # partially encoded: only '@' encoded, '!' left as is
+        ("postgresql://user:pa%40ss!x@db/x", "pa%40ss!x"),
+        ("postgresql://user:pa%40ss!x@db/x", "pa%40ss%21x"),  # fully encoded form
+        ("postgresql://user:pa%40ss!x@db/x", "pa@ss!x"),
+        # unparseable URL (bad port): the raw text is still scrubbed
+        ("postgresql://user:s3cr3t@db:notaport/x", "s3cr3t"),
+    ],
+)
+def test_every_spelling_of_the_password_is_scrubbed(url, echoed):
+    message = _scrub(f'auth failed: password "{echoed}" for user "user"', url)
+
+    assert echoed not in message
+    assert message == 'auth failed: password "***" for user "user"'
+
+
+def test_scrub_without_password_leaves_message_alone():
+    message = "connection refused"
+
+    assert _scrub(message, "postgresql://user@db/x") == message
+    assert _scrub(message, "postgresql://db/x") == message
