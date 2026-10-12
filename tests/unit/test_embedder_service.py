@@ -61,15 +61,31 @@ def test_healthz_is_503_until_model_loaded_then_200():
         assert resp.json()["dim"] == EMBEDDING_DIM
 
 
-def test_healthz_reports_load_failure_as_500():
-    def broken_loader(_settings):
-        raise RuntimeError("download failed")
+SECRET_MESSAGE = "401 for https://huggingface.co/x?token=hf_SECRET at /models/hub/blobs/abc"
 
-    with TestClient(create_app(EmbedderSettings(), loader=broken_loader)) as c:
+
+def _broken_loader(_settings):
+    raise OSError(SECRET_MESSAGE)
+
+
+def test_healthz_reports_load_failure_as_500_without_exception_message():
+    with TestClient(create_app(EmbedderSettings(), loader=_broken_loader)) as c:
         _wait_ready(c)
         resp = c.get("/healthz")
         assert resp.status_code == 500
-        assert "download failed" in resp.json()["detail"]
+        assert "OSError" in resp.json()["detail"]
+        assert "hf_SECRET" not in resp.text
+        assert "/models" not in resp.text
+
+
+def test_embed_after_load_failure_is_500_not_503():
+    with TestClient(create_app(EmbedderSettings(), loader=_broken_loader)) as c:
+        _wait_ready(c)
+        resp = c.post("/embed", json={"texts": ["hello"]})
+        assert resp.status_code == 500  # permanent: clients must not retry
+        assert "model load failed (OSError)" in resp.json()["detail"]
+        assert "hf_SECRET" not in resp.text
+        assert "/models" not in resp.text
 
 
 def test_embed_returns_normalised_1024_dim_vectors_in_order(client):
@@ -99,6 +115,27 @@ def test_embed_returns_normalised_1024_dim_vectors_in_order(client):
 )
 def test_embed_rejects_invalid_input_with_422(client, payload):
     assert client.post("/embed", json=payload).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"texts": ["ok", 12345, {"secret": "PRIVATE-BODY-VALUE"}]},
+        {"other": "PRIVATE-BODY-VALUE"},
+        "PRIVATE-BODY-VALUE",
+    ],
+)
+def test_422_body_keeps_only_loc_and_msg(client, payload):
+    resp = client.post("/embed", json=payload)
+    assert resp.status_code == 422
+    assert "PRIVATE-BODY-VALUE" not in resp.text
+    assert "12345" not in resp.text
+    errors = resp.json()["detail"]
+    assert errors
+    for err in errors:
+        assert set(err) == {"loc", "msg"}
+        assert isinstance(err["loc"], list)
+        assert err["msg"]
 
 
 def test_embed_enforces_batch_and_length_limits():
