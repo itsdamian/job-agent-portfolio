@@ -185,8 +185,9 @@ def import_experience(
     """Lint, then upsert every item in one transaction (spec section 3, plan D4).
 
     Items whose embedding input changed (or that have no vector yet) are embedded in
-    batches; items removed from the YAML are deactivated when a resume cites them and
-    deleted otherwise. Any failure rolls the whole import back.
+    batches before the write transaction opens; items removed from the YAML are deactivated
+    when a resume, requirement match or screening cites them, and deleted otherwise. Any
+    failure leaves the database as it was.
     """
     documents, issues = _lint(path, settings.experience_max_text_chars)
     if any(i.severity == "error" for i in issues):
@@ -197,8 +198,21 @@ def import_experience(
     own_engine = engine is None
     engine = engine or make_engine(settings.database_url)
     try:
+        # 1. Read what is stored (short read; no transaction stays open).
+        with engine.connect() as conn:
+            stored = repo.load_stored(conn)
+        plan = _plan(stored, items)
+        # 2. Embed outside any transaction: the embedder may take minutes.
+        to_embed = [p.item for p in plan.rows if p.needs_vector]
+        vectors = embedder.embed([embedding_input(i) for i in to_embed]) if to_embed else []
+        vector_by_id = {i.id: v for i, v in zip(to_embed, vectors, strict=True)}
+        # 3. Write everything in one transaction, provided nothing changed meanwhile.
         with engine.begin() as conn:
-            result = _import_items(conn, items, embedder)
+            if repo.load_stored(conn) != stored:
+                raise ExperienceImportError(
+                    "experience items changed during the import; nothing was imported, run it again"
+                )
+            result = _write(conn, plan, vector_by_id, stored, items)
     except (SQLAlchemyError, psycopg.Error) as exc:
         orig = exc.orig if isinstance(exc, DBAPIError) else exc
         detail = scrub_password(first_line(str(orig)), settings.database_url)
@@ -209,12 +223,24 @@ def import_experience(
     return replace(result, warnings=tuple(issues))
 
 
-def _import_items(
-    conn: Connection, items: list[ExperienceItem], embedder: Embedder
-) -> ImportResult:
-    stored = repo.load_stored(conn)
-    prepared = []
-    to_embed: list[ExperienceItem] = []
+@dataclass(frozen=True)
+class _PlannedRow:
+    item: ExperienceItem
+    search_text: str
+    content_hash: str
+    needs_vector: bool
+
+
+@dataclass(frozen=True)
+class _Plan:
+    rows: list[_PlannedRow]
+    added: int
+    updated: int
+    unchanged: int
+
+
+def _plan(stored: dict[str, repo.StoredItem], items: list[ExperienceItem]) -> _Plan:
+    rows = []
     counts = {"added": 0, "updated": 0, "unchanged": 0}
     for item in items:
         text = search_text(item.org, item.text, " ".join(item.tags))
@@ -225,29 +251,35 @@ def _import_items(
             continue
         counts["updated" if old else "added"] += 1
         needs_vector = old is None or not old.has_embedding or old.text != embedding_input(item)
-        if needs_vector:
-            to_embed.append(item)
-        prepared.append((item, text, digest))
+        rows.append(_PlannedRow(item, text, digest, needs_vector))
+    return _Plan(rows, **counts)
 
-    vectors = embedder.embed([embedding_input(i) for i in to_embed]) if to_embed else []
-    vector_by_id = {item.id: vector for item, vector in zip(to_embed, vectors, strict=True)}
-    for item, text, digest in prepared:
+
+def _write(
+    conn: Connection,
+    plan: _Plan,
+    vector_by_id: dict[str, list[float]],
+    stored: dict[str, repo.StoredItem],
+    items: list[ExperienceItem],
+) -> ImportResult:
+    for row in plan.rows:
         repo.upsert(
             conn,
-            item,
-            search_text=text,
-            content_hash=digest,
-            embedding=vector_by_id.get(item.id),
+            row.item,
+            search_text=row.search_text,
+            content_hash=row.content_hash,
+            embedding=vector_by_id.get(row.item.id),
         )
-
     removed = set(stored) - {item.id for item in items}
-    cited = repo.referenced_by_resumes(conn, removed)
+    cited = repo.referenced_ids(conn, removed)
     newly_inactive = {i for i in cited if stored[i].active}
     repo.deactivate(conn, newly_inactive)
     repo.delete_items(conn, removed - cited)
     return ImportResult(
-        **counts,
+        added=plan.added,
+        updated=plan.updated,
+        unchanged=plan.unchanged,
         deactivated=len(newly_inactive),
         deleted=len(removed - cited),
-        embedded=len(to_embed),
+        embedded=len(vector_by_id),
     )

@@ -67,23 +67,35 @@ def upsert(
     conn.execute(statement.on_conflict_do_update(index_elements=["id"], set_=updates))
 
 
-def referenced_by_resumes(conn: Connection, ids: Collection[str]) -> set[str]:
-    """IDs cited in any resume_version bullet's ``source_item_ids``."""
+def referenced_ids(conn: Connection, ids: Collection[str]) -> set[str]:
+    """IDs that other records cite, so they must not be deleted (only deactivated).
+
+    Sources: resume_version bullets' ``source_item_ids``, requirement_match
+    ``evidence_item_ids`` and job_screening ``matched_item_ids``.
+    """
     if not ids:
         return set()
     rows = conn.execute(
         text(
-            "SELECT DISTINCT src.id FROM resume_version rv "
-            "CROSS JOIN LATERAL jsonb_array_elements(rv.bullets) AS b(bullet) "
+            "SELECT src.id FROM resume_version rv "
+            "CROSS JOIN LATERAL jsonb_array_elements("
+            "  CASE WHEN jsonb_typeof(rv.bullets) = 'array' THEN rv.bullets ELSE '[]'::jsonb END"
+            ") AS b(bullet) "
             "CROSS JOIN LATERAL jsonb_array_elements_text("
             "  CASE WHEN jsonb_typeof(b.bullet -> 'source_item_ids') = 'array' "
             "       THEN b.bullet -> 'source_item_ids' ELSE '[]'::jsonb END"
             ") AS src(id) "
-            "WHERE src.id = ANY(:ids)"
+            "WHERE src.id = ANY(:ids) "
+            "UNION "
+            "SELECT unnest(evidence_item_ids) FROM requirement_match "
+            "WHERE evidence_item_ids && CAST(:ids AS text[]) "
+            "UNION "
+            "SELECT unnest(matched_item_ids) FROM job_screening "
+            "WHERE matched_item_ids && CAST(:ids AS text[])"
         ),
         {"ids": list(ids)},
     )
-    return {row[0] for row in rows}
+    return {row[0] for row in rows} & set(ids)
 
 
 def deactivate(conn: Connection, ids: Collection[str]) -> None:

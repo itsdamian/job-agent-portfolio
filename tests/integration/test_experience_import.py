@@ -354,3 +354,144 @@ def test_cli_import_without_embedder_url_fails_clearly(db_url, exp_dir, monkeypa
 
     assert result.exit_code == 1
     assert "JOBAGENT_EMBEDDER_URL is not set" in result.stderr
+
+
+# --- Task 10b ----------------------------------------------------------------------------------
+
+
+def test_embedding_runs_outside_any_transaction(db_url, exp_dir):
+    run_import(db_url, exp_dir, FakeEmbedder())
+    edit_items(exp_dir, lambda items: items[0].update(text="Changed role description."))
+    observed = []
+
+    class LockProbe(FakeEmbedder):
+        def embed(self, texts):
+            # Any open import transaction would hold a lock on the table and block this.
+            with psycopg.connect(db_url) as other:
+                other.execute("SET lock_timeout = '500ms'")
+                other.execute("LOCK TABLE experience_item IN ACCESS EXCLUSIVE MODE")
+                observed.append("locked")
+            return super().embed(texts)
+
+    result = run_import(db_url, exp_dir, LockProbe())
+
+    assert observed == ["locked"]
+    assert result.embedded == 1
+
+
+def test_concurrent_change_during_embedding_aborts_the_import(db_url, exp_dir):
+    run_import(db_url, exp_dir, FakeEmbedder())
+    edit_items(exp_dir, lambda items: items[0].update(text="Changed role description."))
+
+    class Meddler(FakeEmbedder):
+        def embed(self, texts):
+            with psycopg.connect(db_url) as other:
+                other.execute(
+                    "UPDATE experience_item SET content_hash = 'meddled' WHERE id = 'skill-sql'"
+                )
+            return super().embed(texts)
+
+    with pytest.raises(svc.ExperienceImportError, match="changed during the import"):
+        run_import(db_url, exp_dir, Meddler())
+    rows = snapshot(db_url)
+    assert rows["skill-sql"][12] == "meddled"  # only the concurrent change is there
+    assert rows["dfc-role-backend"][5] != "Changed role description."
+
+
+def _cite_from_assessment(db_url: str, item_id: str) -> None:
+    with psycopg.connect(db_url) as conn:
+        posting = conn.execute(
+            "INSERT INTO job_posting (source, company, title, dedupe_key) "
+            "VALUES ('manual', 'Acme', 'Engineer', 'acme|engineer') RETURNING id"
+        ).fetchone()[0]
+        requirement = conn.execute(
+            "INSERT INTO job_requirement (posting_id, text, source_span, type, category) "
+            "VALUES (%s, 'Kafka', 'Kafka', 'hard', 'framework') RETURNING id",
+            (posting,),
+        ).fetchone()[0]
+        assessment = conn.execute(
+            "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+            "recruiter_summary, career_window, recent_years, total_years, model, "
+            "prompt_version) VALUES (%s, 70, 'apply', 's', 'recent_only', 2, 5, 'm', 'p') "
+            "RETURNING id",
+            (posting,),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO requirement_match (assessment_id, requirement_id, verdict, "
+            "evidence_item_ids, reason) VALUES (%s, %s, 'met', %s, 'r')",
+            (assessment, requirement, [item_id]),
+        )
+
+
+def _cite_from_screening(db_url: str, item_id: str) -> None:
+    with psycopg.connect(db_url) as conn:
+        posting = conn.execute(
+            "INSERT INTO job_posting (source, company, title, dedupe_key) "
+            "VALUES ('manual', 'Beta', 'Engineer', 'beta|engineer') RETURNING id"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO job_screening (posting_id, score, hard_filter_passed, "
+            "matched_item_ids, screen_version) VALUES (%s, 50, true, %s, 's1')",
+            (posting, [item_id]),
+        )
+
+
+@pytest.mark.parametrize("cite_with", [_cite_from_assessment, _cite_from_screening])
+def test_items_cited_by_assessments_or_screenings_are_only_deactivated(db_url, exp_dir, cite_with):
+    run_import(db_url, exp_dir, FakeEmbedder())
+    cite_with(db_url, "dfc-kafka-events")
+    remove_items(exp_dir, "dfc-kafka-events", "skill-rust")
+
+    result = run_import(db_url, exp_dir, FakeEmbedder())
+
+    assert (result.deactivated, result.deleted) == (1, 1)
+    rows = snapshot(db_url)
+    assert rows["dfc-kafka-events"][11] is False
+    assert "skill-rust" not in rows
+
+
+def test_tokenizer_change_updates_every_row_without_reembedding(db_url, exp_dir):
+    fake = FakeEmbedder()
+    run_import(db_url, exp_dir, fake)
+    vectors = {item_id: row[13] for item_id, row in snapshot(db_url).items()}
+    # What rows imported with the old dictionary look like: different search_text and hash.
+    with psycopg.connect(db_url) as conn:
+        conn.execute("UPDATE experience_item SET search_text = 'old tokens', content_hash = 'old'")
+    fake.calls.clear()
+
+    result = run_import(db_url, exp_dir, fake)
+
+    assert (result.updated, result.unchanged, result.embedded) == (DEMO_COUNT, 0, 0)
+    assert fake.calls == []
+    rows = snapshot(db_url)
+    assert {item_id: row[13] for item_id, row in rows.items()} == vectors
+    assert all(row[10] != "old tokens" for row in rows.values())
+
+
+def test_full_text_query_for_csharp_does_not_match_cpp_or_c(db_url, tmp_path):
+    from jobagent.retrieval.tokenize import tokenize
+
+    d = tmp_path / "langs"
+    d.mkdir()
+    (d / "langs.yaml").write_text(
+        "- {id: lang-csharp, kind: skill, text: Build services in C# on .NET., tags: [csharp]}\n"
+        "- {id: lang-cpp, kind: skill, text: Wrote C++ trading engines., tags: [cpp]}\n"
+        "- {id: lang-c, kind: skill, text: Wrote C firmware drivers., tags: [embedded]}\n"
+    )
+    svc.import_experience(d, settings_for(db_url, d), embedder=FakeEmbedder())
+
+    def matches(query: str) -> set[str]:
+        terms = " | ".join(tokenize(query))
+        with psycopg.connect(db_url) as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    "SELECT id FROM experience_item "
+                    "WHERE to_tsvector('simple', search_text) @@ to_tsquery('simple', %s)",
+                    (terms,),
+                )
+            }
+
+    assert matches("C#") == {"lang-csharp"}
+    assert matches("C++") == {"lang-cpp"}
+    assert matches(".NET") == {"lang-csharp"}
