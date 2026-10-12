@@ -1,0 +1,26 @@
+# Keep the build context small and free of personal data / secrets (spec §7).
+data/
+.env
+.env.*
+!.env.example
+.venv/
+.git/
+.gitignore
+.github/
+.claude/
+specs/
+tests/
+evals/
+frontend/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+node_modules/
+.DS_Store
+Dockerfile*
+docker-compose*.yml

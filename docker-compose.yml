@@ -1,0 +1,62 @@
+name: jobagent
+
+# Variables come from the shell or a local .env (never committed; see .env.example).
+# Host port bindings default to loopback only; set JOBAGENT_BIND_ADDR on a cloud host
+# that sits behind a reverse proxy / access control (plan D14).
+
+services:
+  postgres:
+    # pgvector 0.8.7 on PostgreSQL 17 (plan D3), pinned by tag and digest.
+    image: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jobagent}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Lets host-side `uv run jobagent ...` and tests reach the DB.
+      - "${JOBAGENT_BIND_ADDR:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    # No `image:` so compose names it <project>-app and `-p` stacks don't clobber each other.
+    build: .
+    environment:
+      # Service name, not localhost: the same compose file works on a cloud VM (D14).
+      JOBAGENT_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-jobagent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-jobagent}
+      JOBAGENT_DATA_DIR: /app/data
+      JOBAGENT_TIMEZONE: ${JOBAGENT_TIMEZONE:-Asia/Taipei}
+      JOBAGENT_AUTH_MODE: ${JOBAGENT_AUTH_MODE:-none}
+      # A JOBAGENT_UID with no passwd entry gets HOME=/ (not writable).
+      HOME: /tmp
+    # Run as the host user so files written to ./data stay owned by them. Docker Desktop on
+    # macOS maps ownership itself; on Linux set JOBAGENT_UID/GID to `id -u` / `id -g`.
+    user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Personal data (experience YAML, raw alert emails, PDFs, Gmail OAuth token) lives on
+      # the host only: never in the image, never in git.
+      - ${JOBAGENT_HOST_DATA_DIR:-./data}:/app/data
+    # No long-running service yet: keep the container up for `docker compose exec app jobagent ...`.
+    # Task 28 adds dedicated api and worker services.
+    command: ["sleep", "infinity"]
+    init: true
+    healthcheck:
+      # Fails if the JOBAGENT_* environment does not form a valid configuration.
+      test: ["CMD", "jobagent", "config", "check"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  pgdata:
