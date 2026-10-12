@@ -7,7 +7,7 @@ Pure functions only: the YAML files are read elsewhere and handed in as plain da
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Literal
@@ -96,35 +96,100 @@ class ExperienceItem(BaseModel):
 
 # --- numbers in text ---------------------------------------------------------------------
 
-# A number not glued to a preceding ASCII letter/digit (so p95, OAuth2, K8s, HTTP/2 are not
-# numbers) with an optional unit right after it (300ms, 30%, 3x, 10k).
+# A number not glued to a preceding ASCII letter/digit or to a "letter/" prefix (so p95,
+# OAuth2, K8s, HTTP/2 are not numbers), optionally a fraction (3/4), with an optional unit
+# right after it (300ms, 30%, 3x, 10k).
 _NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_./])(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)?(?P<unit>%|[A-Za-z]+)?"
+    r"(?<![A-Za-z0-9_.])(?<![A-Za-z]/)"
+    r"(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)?"
+    r"(?:/(?P<den>\d+)(?!\d|\.\d))?"
+    r"(?P<unit>%|[A-Za-z]+)?"
 )
 _SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
 _ORDINALS = {"st", "nd", "rd", "th"}
+# Fixed phrases whose digits are not quantities.
+_IDIOMS = {"24/7"}
+# Words that introduce a year: "since 2019", "in 2021", "from 2019". Common prepositions
+# such as "to", "of" and "by" are left out: "reduced to 2000", "3/4 of 2000 calls".
+_YEAR_WORDS = {"in", "since", "from", "until", "till", "through", "during", "before", "after"}
+# Either year of a range: "2019 to 2022", "2019-2022", "2019 至 2022".
+_YEAR_RANGE_START = re.compile(r"(?<!\d)(?:19[5-9]\d|20\d\d)\s*(?:to|-|–|~|至|到)\s*$")
+_YEAR_RANGE_END = re.compile(r"\s*(?:to|-|–|~|至|到)\s*(?:19[5-9]\d|20\d\d)(?!\d)")
+_PREVIOUS_WORD = re.compile(r"([A-Za-z][A-Za-z0-9.+#-]*)\s+$")
 
 
-def numbers_in_text(text: str) -> list[tuple[str, list[float]]]:
+def _previous_word(text: str, start: int) -> str:
+    match = _PREVIOUS_WORD.search(text[max(0, start - 40) : start])
+    return match.group(1).lower() if match else ""
+
+
+_OPEN_PAREN = ("(", "（")
+_CLOSE_PAREN = (")", "）")
+
+
+def _year_like_integer(match: re.Match[str]) -> bool:
+    raw = match.group("num")
+    if match.group("frac") or match.group("unit") or match.group("den") or len(raw) != 4:
+        return False
+    return 1950 <= int(raw) <= 2099
+
+
+def _looks_like_year(text: str, match: re.Match[str]) -> bool:
+    """A 1950-2099 integer written unmistakably as a year. Only four forms count:
+
+    after in / since / from / until / during ...; followed by 年; either end of a year range
+    (2019-2022, 2019 to 2022, 2019 至 2022); or alone in parentheses, "(2020)". Anything
+    else ("2000 users", "served 2000.", "reached 2000") is a count and needs metrics: a
+    false alarm is safer than a missed number.
+    """
+    if not _year_like_integer(match):
+        return False
+    before = text[: match.start()]
+    after = text[match.end() :]
+    return (
+        _previous_word(text, match.start()) in _YEAR_WORDS
+        or after.lstrip().startswith("年")
+        or bool(_YEAR_RANGE_START.search(text[max(0, match.start() - 12) : match.start()]))
+        or bool(_YEAR_RANGE_END.match(text, match.end()))
+        or (before.rstrip().endswith(_OPEN_PAREN) and after.lstrip().startswith(_CLOSE_PAREN))
+    )
+
+
+def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str, list[float]]]:
     """Quantities in ``text`` as (as written, candidate values).
 
-    Years (1950-2099 without a unit), ordinals and ratios (24/7) are skipped.
-    ``10k`` / ``5M`` / ``2B`` match either the written or the scaled value, since metrics
-    may store either.
+    Skipped: ordinals (1st), the 24/7 idiom, years in a year-like context, and dotted
+    versions right after one of ``tags`` (``Python 3.12`` when tags include python). An
+    integer after a tag is still a quantity ("Kafka 1000 topics"); write versions as v17 or
+    17.x. ``10k`` / ``5M`` / ``2B`` match either the written or the scaled value; ``3/4``
+    matches 0.75 or 75 (percent).
     """
+    tag_words = {t.casefold() for t in tags}
     found = []
     for match in _NUMBER.finditer(text):
-        raw = match.group("num").replace(",", "")
-        value = float(raw + (match.group("frac") or ""))
+        written = match.group(0)
         unit = (match.group("unit") or "").lower()
-        if unit in _ORDINALS or text[match.end() : match.end() + 1] == "/":
-            continue  # 1st, 2nd ...; and ratios such as 24/7
-        if not unit and not match.group("frac") and 1950 <= value <= 2099 and len(raw) == 4:
+        if unit in _ORDINALS or written in _IDIOMS:
             continue
-        candidates = [value]
-        if unit in _SCALE:
-            candidates.append(value * _SCALE[unit])
-        found.append((match.group(0), candidates))
+        if not unit and text[match.end() : match.end() + 2].lower() == ".x":
+            continue  # a version range such as 17.x
+        if _looks_like_year(text, match):
+            continue
+        is_version = bool(match.group("frac")) and not unit and not match.group("den")
+        if is_version and _previous_word(text, match.start()) in tag_words:
+            continue
+        value = float(match.group("num").replace(",", "") + (match.group("frac") or ""))
+        if match.group("den"):
+            denominator = float(match.group("den"))
+            if denominator == 0:
+                found.append((written, []))
+                continue
+            candidates = [value / denominator, value / denominator * 100]
+        else:
+            candidates = [value]
+            if unit in _SCALE:
+                candidates.append(value * _SCALE[unit])
+        found.append((written, candidates))
     return found
 
 
@@ -139,12 +204,14 @@ def metric_numbers(metrics: Mapping[str, Any]) -> list[float]:
     return values
 
 
-def numbers_missing_from_metrics(text: str, metrics: Mapping[str, Any]) -> list[str]:
+def numbers_missing_from_metrics(
+    text: str, metrics: Mapping[str, Any], *, tags: Collection[str] = ()
+) -> list[str]:
     """Numbers written in ``text`` that no value in ``metrics`` accounts for."""
     known = metric_numbers(metrics)
     return [
         written
-        for written, candidates in numbers_in_text(text)
+        for written, candidates in numbers_in_text(text, tags=tags)
         if not any(
             math.isclose(c, k, rel_tol=1e-9, abs_tol=1e-9) for c in candidates for k in known
         )
@@ -202,6 +269,18 @@ def _field_errors(error: ValidationError) -> list[str]:
     return messages
 
 
+def _raw_tags(raw: Mapping[str, Any]) -> list[str]:
+    tags = raw.get("tags")
+    return [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
+
+
+def _after_a_tag(text: str, written: str, tags: Sequence[str]) -> bool:
+    return any(
+        re.search(rf"(?i)(?<![\w.]){re.escape(tag)}\s+{re.escape(written)}(?!\d|\.\d)", text)
+        for tag in tags
+    )
+
+
 def lint_item(raw: Any, max_text_chars: int) -> list[str]:
     """Problems with one raw item mapping (empty when it is a valid, well-written item)."""
     if not isinstance(raw, Mapping):
@@ -222,12 +301,23 @@ def lint_item(raw: Any, max_text_chars: int) -> list[str]:
             )
         metrics = raw.get("metrics") or {}
         if isinstance(metrics, Mapping):
-            missing = numbers_missing_from_metrics(text, metrics)
+            tags = _raw_tags(raw)
+            missing = numbers_missing_from_metrics(text, metrics, tags=tags)
             if missing:
-                problems.append(
+                message = (
                     "text mentions " + ", ".join(repr(m) for m in missing) + " but metrics "
                     "has no matching value"
                 )
+                hints = []
+                if any(m.isdigit() and len(m) == 4 and 1950 <= int(m) <= 2099 for m in missing):
+                    hints.append("if it is a year, write it as 'in 2023' or '2023 年'")
+                if any(
+                    m.isdigit() and int(m) <= 99 and _after_a_tag(text, m, tags) for m in missing
+                ):
+                    hints.append("if it is a version number, write it as v17 or 17.x")
+                if hints:
+                    message += " (" + "; ".join(hints) + "; otherwise put it in metrics)"
+                problems.append(message)
     return problems
 
 

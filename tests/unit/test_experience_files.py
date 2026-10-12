@@ -88,7 +88,7 @@ def test_yaml_tags_are_not_executed(exp_dir):
     assert issue.message.startswith("cannot parse YAML")
 
 
-def test_other_files_are_warnings_and_hidden_files_ignored(exp_dir):
+def test_other_files_are_warnings_yml_is_an_error_and_hidden_files_ignored(exp_dir):
     (exp_dir / "work.yaml").write_text(VALID)
     (exp_dir / "notes.txt").write_text("x")
     (exp_dir / "old.yml").write_text(VALID)
@@ -100,9 +100,7 @@ def test_other_files_are_warnings_and_hidden_files_ignored(exp_dir):
     assert issues == [
         LintIssue("archive", "subdirectory ignored", severity="warning"),
         LintIssue("notes.txt", "not a .yaml file, ignored", severity="warning"),
-        LintIssue(
-            "old.yml", "not a .yaml file, ignored (rename .yml to .yaml)", severity="warning"
-        ),
+        LintIssue("old.yml", "use the .yaml extension (rename .yml to .yaml)"),
     ]
 
 
@@ -236,3 +234,12 @@ def test_cli_lint_demo_seed():
     result = runner.invoke(app, ["experience", "lint", str(DEMO_SEED)])
 
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("name", ["work.yml", "Work.YML"])
+def test_yml_extension_fails_lint(exp_dir, name):
+    (exp_dir / name).write_text(VALID)
+
+    issues = lint_experience(exp_dir, 300)
+
+    assert errors(issues) == [LintIssue(name, "use the .yaml extension (rename .yml to .yaml)")]
