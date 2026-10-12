@@ -6,9 +6,10 @@ is baked in, so the same code runs locally and on a cloud host.
 
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import StringConstraints, ValidationError, field_validator
+from pydantic import Field, StringConstraints, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -32,6 +33,12 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
+    # Embedder service base URL, e.g. http://embedder:8000 inside compose. Optional here
+    # because not every command needs it; retrieval raises a clear error when it is unset.
+    embedder_url: str | None = None
+    embedder_timeout: float = Field(default=60.0, gt=0, le=600)
+    # Must not exceed the embedder service's JOBAGENT_EMBEDDER_MAX_BATCH (64 by default).
+    embedder_batch_size: int = Field(default=32, ge=1, le=64)
 
     @field_validator("database_url")
     @classmethod
@@ -51,6 +58,19 @@ class Settings(BaseSettings):
         if url.port is not None and not 1 <= url.port <= 65535:
             raise ValueError("has a port outside 1-65535")
         return value
+
+    @field_validator("embedder_url", mode="before")
+    @classmethod
+    def _embedder_url_is_http(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None  # compose passes an unset ${VAR} as ""
+        if not isinstance(value, str):
+            raise ValueError("must be a string")
+        value = value.strip()
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("must be an http:// or https:// URL with a host")
+        return value.rstrip("/")
 
     @field_validator("data_dir", mode="before")
     @classmethod

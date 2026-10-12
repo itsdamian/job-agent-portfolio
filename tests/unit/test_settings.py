@@ -9,7 +9,15 @@ DB_URL = "postgresql+psycopg://user:pw@db-host:5432/jobagent"
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("DATABASE_URL", "DATA_DIR", "TIMEZONE", "AUTH_MODE"):
+    for name in (
+        "DATABASE_URL",
+        "DATA_DIR",
+        "TIMEZONE",
+        "AUTH_MODE",
+        "EMBEDDER_URL",
+        "EMBEDDER_TIMEOUT",
+        "EMBEDDER_BATCH_SIZE",
+    ):
         monkeypatch.delenv(f"JOBAGENT_{name}", raising=False)
 
 
@@ -211,3 +219,74 @@ def test_well_formed_database_urls_accepted(monkeypatch, url):
     monkeypatch.setenv("JOBAGENT_DATABASE_URL", url)
 
     assert load_settings().database_url == url
+
+
+def test_embedder_settings_defaults(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+
+    settings = load_settings()
+
+    assert settings.embedder_url is None
+    assert settings.embedder_timeout == 60.0
+    assert settings.embedder_batch_size == 32
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_embedder_url_counts_as_unset(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_EMBEDDER_URL", value)
+
+    assert load_settings().embedder_url is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("http://embedder:8000", "http://embedder:8000"),
+        ("http://embedder:8000/", "http://embedder:8000"),
+        (" https://embed.example.com/v1/ ", "https://embed.example.com/v1"),
+    ],
+)
+def test_embedder_url_accepted(monkeypatch, value, expected):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_EMBEDDER_URL", value)
+
+    assert load_settings().embedder_url == expected
+
+
+@pytest.mark.parametrize("value", ["embedder:8000", "ftp://embedder", "http://", "http:///embed"])
+def test_embedder_url_rejected(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_EMBEDDER_URL", value)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert "JOBAGENT_EMBEDDER_URL: must be an http:// or https:// URL with a host" in message
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "ok"),
+    [
+        ("EMBEDDER_TIMEOUT", "0", False),
+        ("EMBEDDER_TIMEOUT", "0.1", True),
+        ("EMBEDDER_TIMEOUT", "600", True),
+        ("EMBEDDER_TIMEOUT", "601", False),
+        ("EMBEDDER_TIMEOUT", "soon", False),
+        ("EMBEDDER_BATCH_SIZE", "0", False),
+        ("EMBEDDER_BATCH_SIZE", "1", True),
+        ("EMBEDDER_BATCH_SIZE", "64", True),
+        ("EMBEDDER_BATCH_SIZE", "65", False),
+    ],
+)
+def test_embedder_numeric_bounds(monkeypatch, name, value, ok):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv(f"JOBAGENT_{name}", value)
+
+    if ok:
+        load_settings()
+    else:
+        with pytest.raises(SettingsError, match=f"JOBAGENT_{name}"):
+            load_settings()
