@@ -6,6 +6,9 @@ One process loads the model once; api, worker and mcp call it over HTTP.
   in input order.
 - ``GET /healthz`` returns 200 only after the model has loaded (503 while loading, 500 if
   loading failed), so compose's healthcheck gates dependents on a usable model.
+- After a failed load, ``/embed`` also returns 500 (not 503) so clients do not retry; error
+  bodies name only the exception type, never its message.
+- 422 bodies carry only ``loc`` and ``msg`` per error, never the submitted input.
 
 Input rules (422 on violation): 1..max_batch texts; every text non-blank after stripping
 whitespace and at most ``max_chars`` characters. Texts longer than the model's
@@ -24,7 +27,8 @@ from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Protocol
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -122,8 +126,10 @@ def create_app(
             state.model = loader(settings)
             log.info("model ready")
         except Exception as exc:  # surfaced through /healthz
+            # Full traceback goes to the container log only; clients get the exception type,
+            # never its message (which can carry cache paths, URLs or tokens).
             log.exception("model load failed")
-            state.error = f"{type(exc).__name__}: {exc}"
+            state.error = f"model load failed ({type(exc).__name__}); see embedder logs"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -132,6 +138,13 @@ def create_app(
         yield
 
     app = FastAPI(title="jobagent embedder", lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default 422 echoes the offending input (`input`, `ctx`, `url`); keep only
+        # where and what, so request bodies never come back in error responses or logs.
+        detail = [{"loc": list(e.get("loc", ())), "msg": e.get("msg", "")} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     @app.get("/healthz")
     def healthz() -> JSONResponse:
@@ -144,6 +157,9 @@ def create_app(
     @app.post("/embed")
     def embed(request: EmbedRequest) -> EmbedResponse:
         _validate(request.texts, settings)
+        if state.error is not None:
+            # Permanent until restart: 500 so clients stop retrying (503 means "try again").
+            raise HTTPException(500, state.error)
         model = state.model
         if model is None:
             raise HTTPException(503, "model is not loaded yet")
