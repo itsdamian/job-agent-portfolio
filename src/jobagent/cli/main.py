@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from jobagent.services import database, experience
+from jobagent.services import database, experience, preference
 from jobagent.settings import SettingsError, load_experience_settings, load_settings
 
 app = typer.Typer(help="Personal job-search agent.", no_args_is_help=True)
@@ -16,6 +16,8 @@ db_app = typer.Typer(help="Manage the database schema.", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 experience_app = typer.Typer(help="Work with the experience YAML files.", no_args_is_help=True)
 app.add_typer(experience_app, name="experience")
+preference_app = typer.Typer(help="Job-search preferences (job_preference).", no_args_is_help=True)
+app.add_typer(preference_app, name="preference")
 
 
 @app.callback()
@@ -130,3 +132,70 @@ def experience_import(
         f"deactivated {result.deactivated}, deleted {result.deleted} "
         f"(embedded {result.embedded})"
     )
+
+
+_PREFERENCE_ERRORS = (SettingsError, preference.PreferenceDatabaseError)
+
+
+def _fail_preference_file(exc: preference.PreferenceFileError) -> typer.Exit:
+    for problem in exc.problems:
+        typer.echo(f"error: {exc.path}: {problem}", err=True)
+    return _fail(str(exc))
+
+
+@preference_app.command("init")
+def preference_init(
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Preference YAML (default: JOBAGENT_PREFERENCE_FILE)."),
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite existing database values with the file.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask before overwriting.")] = False,
+) -> None:
+    """Initialize job_preference from the YAML file when the database has none."""
+    try:
+        settings = load_settings()
+        source = file or settings.preference_file
+        if force:
+            diff = preference.preview_overwrite(settings, path=source)
+            if diff:
+                typer.echo(f"{source} would change the database:")
+                for line in diff:
+                    typer.echo(f"  {line}")
+                if not yes and not typer.confirm("Overwrite?", default=False):
+                    typer.echo("Nothing changed.")
+                    raise typer.Exit(code=1)
+        result = preference.init_preference(settings, path=source, force=force)
+    except preference.PreferenceFileError as exc:
+        raise _fail_preference_file(exc) from None
+    except _PREFERENCE_ERRORS as exc:
+        raise _fail(str(exc)) from None
+    if result.status == "initialized":
+        typer.echo(f"Initialized job_preference from {source}.")
+    elif result.status == "unchanged":
+        typer.echo(f"job_preference already matches {source}.")
+    elif result.status == "overwritten":
+        typer.echo(f"Overwrote job_preference with {source}.")
+    else:
+        typer.echo(
+            f"job_preference already exists; {source} was not applied (the database wins). "
+            "Differences:"
+        )
+        for line in result.diff:
+            typer.echo(f"  {line}")
+        typer.echo("Use --force to overwrite the database with the file.")
+
+
+@preference_app.command("show")
+def preference_show() -> None:
+    """Print the preferences stored in the database, as YAML."""
+    try:
+        current = preference.get_preference(load_settings())
+    except _PREFERENCE_ERRORS as exc:
+        raise _fail(str(exc)) from None
+    if current is None:
+        typer.echo("No preferences in the database yet; run `jobagent preference init`.")
+        raise typer.Exit(code=1)
+    typer.echo(preference.to_yaml(current), nl=False)

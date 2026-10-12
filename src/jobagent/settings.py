@@ -46,6 +46,8 @@ class ExperienceSettings(BaseSettings):
 
 class Settings(ExperienceSettings):
     database_url: NonEmptyStr
+    # Hand-written YAML that seeds job_preference when the database has none (plan D4).
+    preference_file: Path = Path("data/preference.yaml")
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
@@ -87,6 +89,13 @@ class Settings(ExperienceSettings):
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("must be an http:// or https:// URL with a host")
         return value.rstrip("/")
+
+    @field_validator("preference_file", mode="before")
+    @classmethod
+    def _preference_file_not_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("must not be empty")
+        return value
 
     @field_validator("data_dir", mode="before")
     @classmethod

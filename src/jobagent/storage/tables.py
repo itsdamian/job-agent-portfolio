@@ -11,7 +11,9 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Integer,
     MetaData,
+    SmallInteger,
     Table,
     Text,
 )
@@ -47,4 +49,21 @@ resume_version = Table(
     metadata,
     Column("id", BigInteger, primary_key=True),
     Column("bullets", JSONB, nullable=False),
+)
+
+job_preference = Table(
+    "job_preference",
+    metadata,
+    Column("id", SmallInteger, primary_key=True),
+    Column("title_keywords", ARRAY(Text), nullable=False),
+    Column("exclude_keywords", ARRAY(Text), nullable=False),
+    Column("locations", ARRAY(Text), nullable=False),
+    Column("remote_preference", Text, nullable=False),
+    Column("min_salary", Integer),
+    Column("salary_currency", Text),
+    Column("salary_period", Text),
+    Column("exclude_companies", ARRAY(Text), nullable=False),
+    Column("preferred_domains", ARRAY(Text), nullable=False),
+    Column("hard_filters", ARRAY(Text), nullable=False),
+    Column("updated_at", DateTime(timezone=True)),
 )
