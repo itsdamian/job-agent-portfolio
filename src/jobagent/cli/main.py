@@ -1,17 +1,21 @@
 """jobagent command-line entry point."""
 
 from importlib.metadata import version as package_version
+from pathlib import Path
+from typing import Annotated
 
 import typer
 
-from jobagent.services import database
-from jobagent.settings import SettingsError, load_settings
+from jobagent.services import database, experience
+from jobagent.settings import SettingsError, load_experience_settings, load_settings
 
 app = typer.Typer(help="Personal job-search agent.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect configuration.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 db_app = typer.Typer(help="Manage the database schema.", no_args_is_help=True)
 app.add_typer(db_app, name="db")
+experience_app = typer.Typer(help="Work with the experience YAML files.", no_args_is_help=True)
+app.add_typer(experience_app, name="experience")
 
 
 @app.callback()
@@ -74,3 +78,27 @@ def db_current() -> None:
     except _DB_ERRORS as exc:
         raise _fail(str(exc)) from None
     typer.echo(revision or "base")
+
+
+@experience_app.command("lint")
+def experience_lint(
+    path: Annotated[
+        Path | None,
+        typer.Argument(help="A .yaml file or a directory (default: JOBAGENT_EXPERIENCE_DIR)."),
+    ] = None,
+) -> None:
+    """Check the experience YAML files and list every problem."""
+    try:
+        settings = load_experience_settings()
+    except SettingsError as exc:
+        raise _fail(str(exc)) from None
+    target = path or settings.experience_dir
+    issues = experience.lint_experience(target, settings.experience_max_text_chars)
+    for issue in issues:
+        typer.echo(str(issue), err=issue.severity == "error")
+    errors = sum(issue.severity == "error" for issue in issues)
+    warnings = len(issues) - errors
+    if errors:
+        typer.echo(f"{errors} error(s), {warnings} warning(s)", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"OK: {target} ({warnings} warning(s))")

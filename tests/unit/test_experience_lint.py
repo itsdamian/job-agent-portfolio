@@ -1,0 +1,367 @@
+from datetime import date
+
+import pytest
+
+from jobagent.core.experience import (
+    Document,
+    ExperienceItem,
+    LintIssue,
+    lint_documents,
+    lint_item,
+    numbers_in_text,
+    numbers_missing_from_metrics,
+)
+
+MAX = 300
+
+
+def item(**overrides):
+    base = {
+        "id": "demo-kafka-events",
+        "kind": "achievement",
+        "org": "Demo Freight Co.",
+        "period_start": "2020-10",
+        "period_end": "2021-06",
+        "text": "Introduced Kafka to stream shipment events.",
+        "tags": ["kafka"],
+    }
+    base.update(overrides)
+    return {k: v for k, v in base.items() if v is not ...}
+
+
+def problems(**overrides):
+    return lint_item(item(**overrides), MAX)
+
+
+def test_valid_item_has_no_problems():
+    assert problems() == []
+
+
+def test_valid_item_parses_with_defaults():
+    parsed = ExperienceItem.model_validate(item())
+
+    assert parsed.period_start == date(2020, 10, 1)
+    assert parsed.period_end == date(2021, 6, 1)
+    assert parsed.status == "done"
+    assert parsed.visibility == "public"
+    assert parsed.metrics == {}
+
+
+# --- id format --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "Demo-Kafka",
+        "kafka",
+        "demo_kafka",
+        "demo--kafka",
+        "-demo-kafka",
+        "demo-kafka-",
+        "demo kafka",
+        "demo-kafkä",
+        "a-" + "b" * 63,
+    ],
+)
+def test_id_format_rejected(bad_id):
+    found = problems(id=bad_id)
+
+    assert any(p.startswith("id") for p in found), found
+
+
+def test_non_string_id_rejected():
+    assert any(p.startswith("id") for p in problems(id=42))
+
+
+@pytest.mark.parametrize("good_id", ["acme-rag-eval-01", "a-b", "x1-2y-z3"])
+def test_id_format_accepted(good_id):
+    assert problems(id=good_id) == []
+
+
+def test_duplicate_id_across_files_reports_first_location():
+    docs = [
+        Document("a.yaml", [item()]),
+        Document("b.yaml", [item(text="Another fact.")]),
+    ]
+
+    issues = lint_documents(docs, MAX)
+
+    assert issues == [
+        LintIssue("b.yaml", "duplicate id, first used in a.yaml", item="demo-kafka-events")
+    ]
+
+
+def test_duplicate_id_within_one_file():
+    issues = lint_documents([Document("a.yaml", [item(), item()])], MAX)
+
+    assert [i.message for i in issues] == ["duplicate id, first used in a.yaml"]
+
+
+# --- dates ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value", ["2024-13", "2024-00", "2024-3", "24-03", "2024/03", "March 2024"]
+)
+def test_invalid_month_rejected(value):
+    found = problems(period_start=value, period_end=...)
+
+    assert any("period_start" in p and "YYYY-MM" in p for p in found), found
+
+
+def test_full_date_rejected_with_hint():
+    found = problems(period_start=date(2024, 3, 1), period_end=...)
+
+    assert any("not a full date" in p for p in found), found
+
+
+def test_year_only_integer_rejected():
+    assert any("period_end" in p for p in problems(period_end=2024))
+
+
+def test_end_before_start_rejected():
+    assert (
+        "period_end is before period_start"
+        in problems(period_start="2021-06", period_end="2021-05")[0]
+    )
+
+
+def test_same_month_start_and_end_accepted():
+    assert problems(period_start="2021-06", period_end="2021-06") == []
+
+
+def test_end_without_start_rejected():
+    found = problems(kind="skill", org=..., period_start=..., period_end="2021-06")
+
+    assert any("period_start is missing" in p for p in found), found
+
+
+def test_in_progress_must_not_have_end():
+    found = problems(status="in_progress")
+
+    assert any("in_progress item must not have a period_end" in p for p in found), found
+
+
+def test_in_progress_without_end_accepted():
+    assert problems(status="in_progress", period_end=...) == []
+
+
+# --- required and unknown fields -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["id", "kind", "text", "tags"])
+def test_required_field_missing(field):
+    found = problems(**{field: ...})
+
+    assert f"{field} is required" in found
+
+
+@pytest.mark.parametrize("kind", ["role", "achievement", "project", "education"])
+def test_org_and_start_required_for_dated_kinds(kind):
+    found = problems(kind=kind, org=..., period_start=..., period_end=...)
+
+    assert any(f"org is required for kind '{kind}'" in p for p in found), found
+    assert any(f"period_start is required for kind '{kind}'" in p for p in found), found
+
+
+@pytest.mark.parametrize("kind", ["skill", "certification"])
+def test_org_and_dates_optional_for_skills_and_certifications(kind):
+    assert problems(kind=kind, org=..., period_start=..., period_end=...) == []
+
+
+def test_unknown_field_rejected():
+    assert "unknown field 'tag'" in problems(tag=["kafka"])
+
+
+def test_blank_text_rejected():
+    assert any("text" in p for p in problems(text="   "))
+
+
+# --- enums --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("kind", "job"),
+        ("kind", "Role"),
+        ("status", "done!"),
+        ("status", "wip"),
+        ("visibility", "secret"),
+        ("visibility", "PUBLIC"),
+    ],
+)
+def test_invalid_enum_value_rejected(field, value):
+    found = problems(**{field: value})
+
+    assert any(p.startswith(field) for p in found), found
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("kind", k) for k in ("skill", "certification")]
+    + [("status", "done"), ("visibility", "public"), ("visibility", "private")],
+)
+def test_valid_enum_values_accepted(field, value):
+    assert problems(**{field: value}) == []
+
+
+# --- text length --------------------------------------------------------------------------
+
+
+def test_text_at_limit_accepted():
+    assert problems(text="a" * MAX) == []
+
+
+def test_text_over_limit_rejected():
+    found = problems(text="a" * (MAX + 1))
+
+    assert found == ["text has 301 characters (max 300); split it into one item per fact"]
+
+
+def test_text_limit_is_configurable():
+    assert lint_item(item(text="a" * 120), max_text_chars=100) != []
+    assert lint_item(item(text="a" * 120), max_text_chars=120) == []
+
+
+# --- numbers must be in metrics ------------------------------------------------------------
+
+
+def test_number_in_text_without_metrics_rejected():
+    found = problems(text="Cut latency from 300 ms to 25 ms.")
+
+    assert found == ["text mentions '300', '25' but metrics has no matching value"]
+
+
+@pytest.mark.parametrize(
+    ("text", "metrics"),
+    [
+        ("Cut latency from 300 ms to 25 ms.", {"latency_ms": [300, 25]}),
+        ("Cut latency from 300ms to 25ms.", {"before": 300, "after": 25}),
+        ("Handled 12,000 jobs per hour.", {"jobs": 12000}),
+        ("Raised coverage to 80%.", {"coverage_pct": 80}),
+        ("Made it 3x faster.", {"speedup": 3}),
+        ("Served 10k users.", {"users": 10000}),
+        ("Served 10k users.", {"users_k": 10}),
+        ("Saved 2.5 hours per week.", {"hours": 2.5}),
+        ("每小時處理12,000筆，延遲降到25ms。", {"jobs": 12000, "ms": 25}),
+    ],
+)
+def test_numbers_backed_by_metrics_accepted(text, metrics):
+    assert problems(text=text, metrics=metrics) == []
+
+
+def test_only_unmatched_numbers_are_reported():
+    found = problems(text="Moved 12 services to 3 clusters.", metrics={"services": 12})
+
+    assert found == ["text mentions '3' but metrics has no matching value"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Joined in 2019 and left in 2022.",
+        "Tracked p95 latency.",
+        "Added OAuth2 login.",
+        "Ran K8s and k3s clusters on S3 storage.",
+        "Served HTTP/2 traffic 24/7.",
+        "Won 1st place at the hackathon.",
+        "沒有數字的中文句子。",
+    ],
+)
+def test_years_identifiers_and_ordinals_are_not_quantities(text):
+    assert problems(text=text) == []
+
+
+def test_boolean_metric_does_not_count_as_number():
+    assert numbers_missing_from_metrics("Shipped 1 feature.", {"flag": True}) == ["1"]
+
+
+def test_numbers_in_text_values():
+    assert numbers_in_text("from 1,500 to 3.5k, 40%, 5M") == [
+        ("1,500", [1500.0]),
+        ("3.5k", [3.5, 3500.0]),
+        ("40%", [40.0]),
+        ("5M", [5.0, 5_000_000.0]),
+    ]
+
+
+# --- tags and metrics types ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tags", "fragment"),
+    [
+        ([], "tags"),
+        (["kafka", " "], "blank"),
+        (["Kafka", "kafka"], "more than once"),
+        ("kafka", "tags"),
+        ([1], "tags"),
+    ],
+)
+def test_bad_tags_rejected(tags, fragment):
+    found = problems(tags=tags)
+
+    assert any(fragment in p for p in found), found
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [{"latency": "300ms"}, {"flag": True}, {"nested": {"a": 1}}, [1, 2], {"xs": [1, "2"]}],
+)
+def test_bad_metrics_rejected(metrics):
+    found = problems(metrics=metrics)
+
+    assert any(p.startswith("metrics") for p in found), found
+
+
+# --- document level and reporting -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (None, "file has no items"),
+        ([], "file has no items"),
+        ({"items": []}, "top level must be a list of items"),
+        ("text", "top level must be a list of items"),
+    ],
+)
+def test_bad_document_shapes(data, message):
+    assert lint_documents([Document("a.yaml", data)], MAX) == [LintIssue("a.yaml", message)]
+
+
+def test_non_mapping_item_is_reported_with_position():
+    issues = lint_documents([Document("a.yaml", [item(), "oops"])], MAX)
+
+    assert issues == [LintIssue("a.yaml", "must be a mapping of fields, got str", item="item #2")]
+
+
+def test_all_problems_are_reported_at_once_with_file_and_id():
+    bad = item(
+        kind="job",
+        period_start="2021-13",
+        text="Did 5 things. " + "x" * MAX,
+        tags=[],
+        extra="?",
+    )
+    issues = lint_documents([Document("work.yaml", [item(id="ok-item"), bad])], MAX)
+
+    assert len(issues) >= 5
+    assert {i.file for i in issues} == {"work.yaml"}
+    assert {i.item for i in issues} == {"demo-kafka-events"}
+    messages = " | ".join(i.message for i in issues)
+    for fragment in ("kind", "period_start", "tags", "unknown field 'extra'", "characters", "'5'"):
+        assert fragment in messages
+
+
+def test_item_without_valid_id_is_labelled_by_position():
+    issues = lint_documents([Document("a.yaml", [item(id=...)])], MAX)
+
+    assert issues == [LintIssue("a.yaml", "id is required", item="item #1")]
+
+
+def test_issue_string_format():
+    assert str(LintIssue("a.yaml", "boom", item="x-y")) == "error: a.yaml: x-y: boom"
+    assert str(LintIssue("a.yaml", "boom", severity="warning")) == "warning: a.yaml: boom"
