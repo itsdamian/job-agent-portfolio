@@ -365,3 +365,114 @@ def test_item_without_valid_id_is_labelled_by_position():
 def test_issue_string_format():
     assert str(LintIssue("a.yaml", "boom", item="x-y")) == "error: a.yaml: x-y: boom"
     assert str(LintIssue("a.yaml", "boom", severity="warning")) == "warning: a.yaml: boom"
+
+
+# --- Task 9b: tighter number rules (reused by numbers_grounded in M4) ------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ("Served 2000 requests per second.", ["2000"]),
+        ("Reduced to 300/s at peak.", ["300"]),
+        ("Moved 3/4 of services to Kubernetes.", ["3/4"]),
+        ("Cut errors by 1/2.", ["1/2"]),
+        ("Handled 2024 tickets.", ["2024"]),
+        ("Ran 1999 jobs nightly.", ["1999"]),
+        ("Reduced it to 2000 requests.", ["2000"]),
+        ("Handled 3/4 of 2000 calls.", ["3/4", "2000"]),
+    ],
+)
+def test_quantities_that_used_to_slip_through_are_reported(text, missing):
+    found = problems(text=text, metrics={})
+
+    assert found == [
+        "text mentions " + ", ".join(repr(m) for m in missing) + " but metrics has no "
+        "matching value"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Joined the team since 2019.",
+        "Shipped it in 2021 and maintained it until 2022.",
+        "從 2019 年開始負責。",
+        "2019年導入 Kafka。",
+        "Kept it running 24/7.",
+        "Served HTTP/2 traffic 24/7.",
+        "Worked there from 2015 to 2018.",
+        "Owned the portal 2015-2018.",
+        "負責 2015 至 2018 的維運。",
+    ],
+)
+def test_year_contexts_and_idioms_are_not_quantities(text):
+    assert problems(text=text, metrics={}) == []
+
+
+def test_year_inside_the_item_period_is_not_a_quantity():
+    found = problems(text="The 2020 migration finished early.", metrics={})
+
+    assert found == []  # item period is 2020-10..2021-06
+
+
+def test_year_outside_the_period_without_context_is_a_quantity():
+    found = problems(text="The 2015 migration finished early.", metrics={})
+
+    assert found == ["text mentions '2015' but metrics has no matching value"]
+
+
+def test_ongoing_item_period_covers_its_start_year_only():
+    ongoing = {"status": "in_progress", "period_end": ..., "metrics": {}}
+
+    assert problems(text="Planned the 2020 rollout.", **ongoing) == []
+    assert problems(text="Planned the 2021 rollout.", **ongoing) == [
+        "text mentions '2021' but metrics has no matching value"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        ("Upgraded services to Python 3.12.", ["python"]),
+        ("Migrated the frontend to Vue 3.", ["vue", "frontend"]),
+        ("Ran PostgreSQL 17 with pgvector.", ["PostgreSQL", "pgvector"]),
+    ],
+)
+def test_version_after_a_tagged_technology_is_not_a_quantity(text, tags):
+    assert problems(text=text, tags=tags, metrics={}) == []
+
+
+def test_version_after_an_untagged_word_is_still_checked():
+    found = problems(text="Upgraded services to Python 3.12.", tags=["backend"], metrics={})
+
+    assert found == ["text mentions '3.12' but metrics has no matching value"]
+
+
+def test_quantity_with_unit_after_a_tag_is_still_checked():
+    found = problems(text="Kafka 300ms end-to-end latency.", tags=["kafka"], metrics={})
+
+    assert found == ["text mentions '300ms' but metrics has no matching value"]
+
+
+@pytest.mark.parametrize(
+    ("text", "metrics"),
+    [
+        ("Moved 3/4 of services.", {"share": 0.75}),
+        ("Moved 3/4 of services.", {"share_pct": 75}),
+        ("Served 2000 requests per second.", {"rps": 2000}),
+        ("Reduced to 300/s at peak.", {"rate_per_s": 300}),
+    ],
+)
+def test_reported_quantities_are_satisfied_by_metrics(text, metrics):
+    assert problems(text=text, metrics=metrics) == []
+
+
+def test_zero_denominator_is_always_reported():
+    assert numbers_missing_from_metrics("Ratio 3/0.", {"x": 0}) == ["3/0"]
+
+
+def test_numbers_in_text_values_with_fraction_and_context():
+    assert numbers_in_text(
+        "Since 2019, 3/4 of 2000 calls ran Python 3.12 24/7", tags=["python"]
+    ) == [("3/4", [0.75, 75.0]), ("2000", [2000.0])]

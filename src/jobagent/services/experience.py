@@ -100,9 +100,12 @@ def load_documents(path: Path) -> tuple[list[Document], list[LintIssue]]:
         if entry.is_dir():
             issues.append(LintIssue(name, "subdirectory ignored", severity="warning"))
             continue
+        if name.lower().endswith(".yml"):
+            # An error, not a warning: experience written as .yml would otherwise be ignored.
+            issues.append(LintIssue(name, "use the .yaml extension (rename .yml to .yaml)"))
+            continue
         if not name.lower().endswith(".yaml"):
-            hint = " (rename .yml to .yaml)" if name.lower().endswith(".yml") else ""
-            issues.append(LintIssue(name, f"not a .yaml file, ignored{hint}", severity="warning"))
+            issues.append(LintIssue(name, "not a .yaml file, ignored", severity="warning"))
             continue
         if not FILE_NAME.fullmatch(name):
             issues.append(
