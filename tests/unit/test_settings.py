@@ -1,0 +1,163 @@
+from pathlib import Path
+
+import pytest
+
+from jobagent.settings import Settings, SettingsError, load_settings
+
+DB_URL = "postgresql+psycopg://user:pw@db-host:5432/jobagent"
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for name in ("DATABASE_URL", "DATA_DIR", "TIMEZONE", "AUTH_MODE"):
+        monkeypatch.delenv(f"JOBAGENT_{name}", raising=False)
+
+
+def test_loads_required_and_defaults(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+
+    settings = load_settings()
+
+    assert settings.database_url == DB_URL
+    assert settings.data_dir == Path("data")
+    assert settings.timezone == "Asia/Taipei"
+    assert settings.auth_mode == "none"
+
+
+def test_overrides_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("JOBAGENT_TIMEZONE", "UTC")
+    monkeypatch.setenv("JOBAGENT_AUTH_MODE", "token")
+
+    settings = load_settings()
+
+    assert settings.data_dir == tmp_path
+    assert settings.timezone == "UTC"
+    assert settings.auth_mode == "token"
+
+
+def test_missing_database_url_gives_one_line_error():
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert "JOBAGENT_DATABASE_URL is required but not set" in message
+
+
+def test_unprefixed_variable_is_ignored(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+
+    with pytest.raises(SettingsError, match="JOBAGENT_DATABASE_URL"):
+        load_settings()
+
+
+def test_invalid_auth_mode_rejected(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_AUTH_MODE", "basic")
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert message.startswith("Invalid configuration: JOBAGENT_AUTH_MODE")
+
+
+def test_dotenv_file_is_not_read(monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text(f"JOBAGENT_DATABASE_URL={DB_URL}\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SettingsError):
+        load_settings()
+
+
+def test_no_localhost_in_defaults():
+    for name, field in Settings.model_fields.items():
+        assert "localhost" not in str(field.default), name
+        assert "127.0.0.1" not in str(field.default), name
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_database_url_rejected(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", value)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert message == "Invalid configuration: JOBAGENT_DATABASE_URL is set but empty"
+
+
+def test_database_url_surrounding_whitespace_stripped(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", f"  {DB_URL}\n")
+
+    assert load_settings().database_url == DB_URL
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_empty_timezone_rejected(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_TIMEZONE", value)
+
+    with pytest.raises(SettingsError, match="JOBAGENT_TIMEZONE is set but empty"):
+        load_settings()
+
+
+@pytest.mark.parametrize("value", ["Mars/Base", "Asia/Taipe", "../etc/passwd", "/etc/localtime"])
+def test_unknown_timezone_rejected(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_TIMEZONE", value)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    assert message.startswith("Invalid configuration: JOBAGENT_TIMEZONE")
+    assert "Value error" not in message
+    assert "unknown IANA timezone" in message
+
+
+@pytest.mark.parametrize("value", ["UTC", "Europe/Berlin", "America/New_York"])
+def test_valid_timezones_accepted(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_TIMEZONE", value)
+
+    assert load_settings().timezone == value
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_empty_data_dir_rejected(monkeypatch, value):
+    # Path("") would silently become the current directory.
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_DATA_DIR", value)
+
+    with pytest.raises(SettingsError, match="JOBAGENT_DATA_DIR"):
+        load_settings()
+
+
+def test_multiple_problems_reported_on_one_line(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_TIMEZONE", "Mars/Base")
+    monkeypatch.setenv("JOBAGENT_AUTH_MODE", "basic")
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    message = str(exc_info.value)
+    assert "\n" not in message
+    for name in ("JOBAGENT_DATABASE_URL", "JOBAGENT_TIMEZONE", "JOBAGENT_AUTH_MODE"):
+        assert name in message
+
+
+def test_error_does_not_echo_secret_values(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_AUTH_MODE", "s3cret-token")
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    assert "s3cret-token" not in str(exc_info.value)
+    assert "pw@" not in str(exc_info.value)
