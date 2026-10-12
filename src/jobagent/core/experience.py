@@ -123,33 +123,35 @@ def _previous_word(text: str, start: int) -> str:
     return match.group(1).lower() if match else ""
 
 
-_SENTENCE_END = tuple(".!?。！？;；:：\n")
-_AFTER_YEAR = tuple(",.;:!?，。；：！？)）、")
+_OPEN_PAREN = ("(", "（")
+_CLOSE_PAREN = (")", "）")
 
 
-def _looks_like_year(text: str, match: re.Match[str]) -> bool:
-    """A 1950-2099 integer whose context reads as a year, not as a count.
-
-    Year context: after in / since / from ..., at the start of a sentence, followed by
-    punctuation, the end of the text or 年, or either end of a year range. "served 2020
-    users" is a count even if the item's period covers 2020.
-    """
+def _year_like_integer(match: re.Match[str]) -> bool:
     raw = match.group("num")
     if match.group("frac") or match.group("unit") or match.group("den") or len(raw) != 4:
         return False
-    if not 1950 <= int(raw) <= 2099:
+    return 1950 <= int(raw) <= 2099
+
+
+def _looks_like_year(text: str, match: re.Match[str]) -> bool:
+    """A 1950-2099 integer written unmistakably as a year. Only four forms count:
+
+    after in / since / from / until / during ...; followed by 年; either end of a year range
+    (2019-2022, 2019 to 2022, 2019 至 2022); or alone in parentheses, "(2020)". Anything
+    else ("2000 users", "served 2000.", "reached 2000") is a count and needs metrics: a
+    false alarm is safer than a missed number.
+    """
+    if not _year_like_integer(match):
         return False
-    before = text[: match.start()].rstrip()
+    before = text[: match.start()]
     after = text[match.end() :]
     return (
-        not before
-        or before.endswith(_SENTENCE_END)
-        or not after.strip()
-        or after.startswith(_AFTER_YEAR)
+        _previous_word(text, match.start()) in _YEAR_WORDS
         or after.lstrip().startswith("年")
-        or _previous_word(text, match.start()) in _YEAR_WORDS
         or bool(_YEAR_RANGE_START.search(text[max(0, match.start() - 12) : match.start()]))
         or bool(_YEAR_RANGE_END.match(text, match.end()))
+        or (before.rstrip().endswith(_OPEN_PAREN) and after.lstrip().startswith(_CLOSE_PAREN))
     )
 
 
@@ -306,11 +308,15 @@ def lint_item(raw: Any, max_text_chars: int) -> list[str]:
                     "text mentions " + ", ".join(repr(m) for m in missing) + " but metrics "
                     "has no matching value"
                 )
-                if any(m.isdigit() and _after_a_tag(text, m, tags) for m in missing):
-                    message += (
-                        " (a version number after a technology: write it as v17 or 17.x, "
-                        "or put it in metrics)"
-                    )
+                hints = []
+                if any(m.isdigit() and len(m) == 4 and 1950 <= int(m) <= 2099 for m in missing):
+                    hints.append("if it is a year, write it as 'in 2023' or '2023 年'")
+                if any(
+                    m.isdigit() and int(m) <= 99 and _after_a_tag(text, m, tags) for m in missing
+                ):
+                    hints.append("if it is a version number, write it as v17 or 17.x")
+                if hints:
+                    message += " (" + "; ".join(hints) + "; otherwise put it in metrics)"
                 problems.append(message)
     return problems
 

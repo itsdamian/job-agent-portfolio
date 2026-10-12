@@ -371,46 +371,6 @@ def test_issue_string_format():
 
 
 @pytest.mark.parametrize(
-    ("text", "missing"),
-    [
-        ("Served 2000 requests per second.", ["2000"]),
-        ("Reduced to 300/s at peak.", ["300"]),
-        ("Moved 3/4 of services to Kubernetes.", ["3/4"]),
-        ("Cut errors by 1/2.", ["1/2"]),
-        ("Handled 2024 tickets.", ["2024"]),
-        ("Ran 1999 jobs nightly.", ["1999"]),
-        ("Reduced it to 2000 requests.", ["2000"]),
-        ("Handled 3/4 of 2000 calls.", ["3/4", "2000"]),
-    ],
-)
-def test_quantities_that_used_to_slip_through_are_reported(text, missing):
-    found = problems(text=text, metrics={})
-
-    assert found == [
-        "text mentions " + ", ".join(repr(m) for m in missing) + " but metrics has no "
-        "matching value"
-    ]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Joined the team since 2019.",
-        "Shipped it in 2021 and maintained it until 2022.",
-        "從 2019 年開始負責。",
-        "2019年導入 Kafka。",
-        "Kept it running 24/7.",
-        "Served HTTP/2 traffic 24/7.",
-        "Worked there from 2015 to 2018.",
-        "Owned the portal 2015-2018.",
-        "負責 2015 至 2018 的維運。",
-    ],
-)
-def test_year_contexts_and_idioms_are_not_quantities(text):
-    assert problems(text=text, metrics={}) == []
-
-
-@pytest.mark.parametrize(
     ("text", "tags"),
     [
         ("Upgraded services to Python 3.12.", ["python"]),
@@ -462,25 +422,6 @@ def test_numbers_in_text_values_with_fraction_and_context():
 # --- Task 9b review: integers after tags and years by context only ----------------------------
 
 
-@pytest.mark.parametrize(
-    ("text", "tags", "written"),
-    [
-        ("Ran Kafka 1000 topics in production.", ["kafka"], "1000"),
-        ("Operated Redis 50 nodes.", ["redis"], "50"),
-        ("Python 3000 jobs per day.", ["python"], "3000"),
-        ("Ran PostgreSQL 17 with pgvector.", ["postgresql"], "17"),
-        ("Migrated the frontend to Vue 3.", ["vue"], "3"),
-    ],
-)
-def test_integer_after_a_tag_is_a_quantity_with_version_hint(text, tags, written):
-    found = problems(text=text, tags=tags, metrics={})
-
-    assert found == [
-        f"text mentions {written!r} but metrics has no matching value (a version number "
-        "after a technology: write it as v17 or 17.x, or put it in metrics)"
-    ]
-
-
 def test_integer_after_a_tag_is_fine_when_in_metrics():
     assert problems(text="Ran Kafka 1000 topics.", tags=["kafka"], metrics={"topics": 1000}) == []
 
@@ -491,36 +432,111 @@ def test_unit_value_after_a_tag_has_no_version_hint():
     ]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Served 2020 users in the first month.",
-        "The 2020 migration finished early.",
-        "處理 2020 筆訂單。",
-    ],
-)
-def test_year_number_followed_by_a_word_is_a_quantity_even_inside_the_period(text):
-    # The item's period is 2020-10..2021-06; that no longer exempts the number.
-    assert problems(text=text, metrics={}) == [
-        "text mentions '2020' but metrics has no matching value"
-    ]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Moved the dispatch system to PostgreSQL in 2020.",
-        "Finished the migration, 2020.",
-        "2020: moved the dispatch system to PostgreSQL.",
-        "Moved to PostgreSQL. 2020 was the year of the move.",
-        "Shipped the rewrite (2020) ahead of schedule.",
-        "Shipped it 2020",
-    ],
-)
-def test_year_in_year_context_is_not_a_quantity(text):
-    assert problems(text=text, metrics={}) == []
-
-
 def test_preposition_before_a_count_is_accepted_as_a_year():
     # Known trade-off agreed in review: "in 2000 batches" reads as a year.
     assert problems(text="Processed records in 2000 batches.", metrics={}) == []
+
+
+# --- Task 9b, strict years: only four written forms are years ----------------------------------
+
+BASE = "but metrics has no matching value"
+YEAR_HINT = "if it is a year, write it as 'in 2023' or '2023 年'"
+VERSION_HINT = "if it is a version number, write it as v17 or 17.x"
+
+
+def expected(missing: list[str], *hints: str) -> list[str]:
+    message = "text mentions " + ", ".join(repr(m) for m in missing) + " " + BASE
+    if hints:
+        message += " (" + "; ".join(hints) + "; otherwise put it in metrics)"
+    return [message]
+
+
+@pytest.mark.parametrize(
+    ("text", "missing", "year_hint"),
+    [
+        ("Served 2000 requests per second.", ["2000"], True),
+        ("Reduced to 300/s at peak.", ["300"], False),
+        ("Moved 3/4 of services to Kubernetes.", ["3/4"], False),
+        ("Cut errors by 1/2.", ["1/2"], False),
+        ("Handled 2024 tickets.", ["2024"], True),
+        ("Ran 1999 jobs nightly.", ["1999"], True),
+        ("Reduced it to 2000 requests.", ["2000"], True),
+        ("Handled 3/4 of 2000 calls.", ["3/4", "2000"], True),
+        # QA round 2: no sentence-start / sentence-end / punctuation exemptions any more
+        ("2000 users migrated to the new API.", ["2000"], True),
+        ("完成搬遷。2000 筆訂單無遺失。", ["2000"], True),
+        ("At peak the gateway served 2000.", ["2000"], True),
+        ("Throughput reached 2000", ["2000"], True),
+        ("Processed 2048、1024 jobs per batch.", ["2048", "1024"], True),
+        ("Served 2020 users in the first month.", ["2020"], True),
+        ("The 2020 migration finished early.", ["2020"], True),
+        ("處理 2020 筆訂單。", ["2020"], True),
+        ("Finished the migration, 2020.", ["2020"], True),
+    ],
+)
+def test_counts_must_be_in_metrics(text, missing, year_hint):
+    hints = [YEAR_HINT] if year_hint else []
+    assert problems(text=text, metrics={}) == expected(missing, *hints)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # (a) after a year preposition
+        "Joined the team since 2019.",
+        "Shipped it in 2021 and maintained it until 2022.",
+        "Moved the dispatch system to PostgreSQL in 2020.",
+        "From 2018 the team owned the portal.",
+        # (b) followed by 年
+        "從 2019 年開始負責。",
+        "2019年導入 Kafka。",
+        # (c) either end of a year range
+        "Worked there 2015 to 2018 on dispatch.",
+        "Owned the portal 2015-2018.",
+        "負責 2015 至 2018 的維運。",
+        # (d) alone in parentheses
+        "Shipped the rewrite (2020) ahead of schedule.",
+        "完成改版（2021）。",
+        # not years, and not quantities either
+        "Kept it running 24/7.",
+        "Served HTTP/2 traffic 24/7.",
+    ],
+)
+def test_the_four_year_forms_and_idioms_are_not_quantities(text):
+    assert problems(text=text, metrics={}) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "tags", "written", "version_hint"),
+    [
+        ("Ran Kafka 1000 topics in production.", ["kafka"], "1000", False),
+        ("Python 3000 jobs per day.", ["python"], "3000", False),
+        ("Operated Redis 50 nodes.", ["redis"], "50", True),
+        ("Ran PostgreSQL 17 with pgvector.", ["postgresql"], "17", True),
+        ("Migrated the frontend to Vue 3.", ["vue"], "3", True),
+    ],
+)
+def test_integer_after_a_tag_is_a_quantity(text, tags, written, version_hint):
+    hints = [VERSION_HINT] if version_hint else []
+    assert problems(text=text, tags=tags, metrics={}) == expected([written], *hints)
+
+
+def test_version_hint_only_for_numbers_after_a_tag():
+    assert problems(text="Operated 50 nodes.", tags=["redis"], metrics={}) == expected(["50"])
+
+
+def test_year_number_after_a_tag_gets_only_the_year_hint():
+    found = problems(text="Ran Kafka 2020 topics.", tags=["kafka"], metrics={})
+
+    assert found == expected(["2020"], YEAR_HINT)
+
+
+def test_both_hints_when_both_apply():
+    found = problems(text="Ran PostgreSQL 17 for 2000 tenants.", tags=["postgresql"], metrics={})
+
+    assert found == expected(["17", "2000"], YEAR_HINT, VERSION_HINT)
+
+
+def test_decimal_after_a_tag_is_a_version_even_with_zero():
+    # Agreed trade-off: "1000.0" after a tag reads as a version.
+    assert problems(text="Kafka 1000.0 topics.", tags=["kafka"], metrics={}) == []
