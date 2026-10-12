@@ -117,8 +117,8 @@ class HttpEmbedder(Embedder):
         self,
         base_url: str,
         *,
-        timeout: float = 60.0,
-        batch_size: int = 32,
+        timeout: float = 180.0,
+        batch_size: int = 16,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         if batch_size < 1:

@@ -102,3 +102,31 @@ def experience_lint(
         typer.echo(f"{errors} error(s), {warnings} warning(s)", err=True)
         raise typer.Exit(code=1)
     typer.echo(f"OK: {target} ({warnings} warning(s))")
+
+
+@experience_app.command("import")
+def experience_import(
+    directory: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Directory or .yaml file (default: JOBAGENT_EXPERIENCE_DIR)."),
+    ] = None,
+) -> None:
+    """Lint the experience YAML, then sync it into the database (one transaction)."""
+    try:
+        settings = load_settings()
+        result = experience.import_experience(directory or settings.experience_dir, settings)
+    except experience.ExperienceLintError as exc:
+        for issue in exc.issues:
+            typer.echo(str(issue), err=issue.severity == "error")
+        raise _fail(str(exc)) from None
+    except experience.EmbedderError as exc:
+        raise _fail(f"embedder: {exc}; nothing was imported") from None
+    except (SettingsError, experience.ExperienceImportError) as exc:
+        raise _fail(str(exc)) from None
+    for issue in result.warnings:
+        typer.echo(str(issue))
+    typer.echo(
+        f"added {result.added}, updated {result.updated}, unchanged {result.unchanged}, "
+        f"deactivated {result.deactivated}, deleted {result.deleted} "
+        f"(embedded {result.embedded})"
+    )
