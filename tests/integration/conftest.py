@@ -1,5 +1,6 @@
 """Testcontainers fixtures: one pgvector container per session, a fresh database per test."""
 
+import os
 import uuid
 from collections.abc import Iterator
 
@@ -20,16 +21,29 @@ def _docker_unavailable_reason() -> str | None:
 
         docker.from_env().ping()
     except Exception as exc:  # any failure means containers cannot be started
-        return f"Docker not available, skipping Testcontainers tests: {exc}"
+        return f"Docker not available for Testcontainers tests: {exc}"
     return None
+
+
+def _running_in_ci() -> bool:
+    """GitHub Actions (and scripts/ci.sh) set CI=true."""
+    return os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
+
+
+def require_docker() -> None:
+    """Skip locally without Docker, but fail in CI so integration tests never silently vanish."""
+    reason = _docker_unavailable_reason()
+    if reason is None:
+        return
+    if _running_in_ci():
+        pytest.fail(f"{reason} (CI=true: integration tests must run)", pytrace=False)
+    pytest.skip(reason)
 
 
 @pytest.fixture(scope="session")
 def postgres_admin_url() -> Iterator[str]:
     """Plain postgresql:// URL of the container's superuser and default database."""
-    reason = _docker_unavailable_reason()
-    if reason:
-        pytest.skip(reason)
+    require_docker()
 
     from testcontainers.community.postgres import PostgresContainer
 
