@@ -41,10 +41,9 @@ def get(conn: Connection, *, for_update: bool = False) -> JobPreference | None:
     )
 
 
-def save(conn: Connection, preference: JobPreference) -> None:
-    """Insert or replace the row."""
+def _values(preference: JobPreference) -> dict[str, Any]:
     salary = preference.min_salary
-    values: dict[str, Any] = {
+    return {
         "id": _ROW_ID,
         **{name: list(getattr(preference, name)) for name in _LIST_FIELDS},
         "remote_preference": preference.remote_preference,
@@ -52,6 +51,26 @@ def save(conn: Connection, preference: JobPreference) -> None:
         "salary_currency": salary.currency if salary else None,
         "salary_period": salary.period if salary else None,
     }
+
+
+def insert_if_absent(conn: Connection, preference: JobPreference) -> bool:
+    """Insert the row unless one exists; True when this call inserted it.
+
+    Two concurrent first-time inits both see an empty table; with DO NOTHING the second
+    waits for the first to commit and then inserts nothing instead of overwriting it.
+    """
+    statement = (
+        insert(job_preference)
+        .values(**_values(preference))
+        .on_conflict_do_nothing(index_elements=["id"])
+        .returning(job_preference.c.id)
+    )
+    return conn.execute(statement).first() is not None
+
+
+def save(conn: Connection, preference: JobPreference) -> None:
+    """Insert or replace the row (explicit overwrite only)."""
+    values = _values(preference)
     statement = insert(job_preference).values(**values)
     updates = {k: statement.excluded[k] for k in values if k != "id"}
     updates["updated_at"] = func.now()

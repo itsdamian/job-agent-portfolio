@@ -47,7 +47,7 @@ class MinSalary(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    amount: StrictInt = Field(ge=0)
+    amount: StrictInt = Field(ge=0, le=2_147_483_647)  # PostgreSQL integer
     currency: str = Field(pattern=r"^[A-Z]{3}$", description="ISO 4217 code, e.g. TWD")
     period: SalaryPeriod
 

@@ -166,3 +166,9 @@ def test_missing_file(tmp_path):
         load_preference_file(tmp_path / "nope.yaml")
 
     assert exc_info.value.problems == ["file not found"]
+
+
+def test_min_salary_amount_fits_postgres_integer():
+    assert MinSalary(amount=2_147_483_647, currency="TWD", period="year").amount == 2_147_483_647
+    with pytest.raises(ValidationError):
+        MinSalary(amount=2_147_483_648, currency="TWD", period="year")

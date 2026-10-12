@@ -1,5 +1,6 @@
 """jobagent command-line entry point."""
 
+import sys
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Annotated
@@ -134,7 +135,16 @@ def experience_import(
     )
 
 
-_PREFERENCE_ERRORS = (SettingsError, preference.PreferenceDatabaseError)
+_PREFERENCE_ERRORS = (
+    SettingsError,
+    preference.PreferenceDatabaseError,
+    preference.PreferenceChangedError,
+)
+
+
+def _stdin_is_interactive() -> bool:
+    """Whether a confirmation prompt can be answered (a pipe or /dev/null cannot)."""
+    return sys.stdin.isatty()
 
 
 def _fail_preference_file(exc: preference.PreferenceFileError) -> typer.Exit:
@@ -159,15 +169,24 @@ def preference_init(
         settings = load_settings()
         source = file or settings.preference_file
         if force:
-            diff = preference.preview_overwrite(settings, path=source)
-            if diff:
+            preview = preference.preview_overwrite(settings, path=source)
+            if preview.diff:
                 typer.echo(f"{source} would change the database:")
-                for line in diff:
+                for line in preview.diff:
                     typer.echo(f"  {line}")
-                if not yes and not typer.confirm("Overwrite?", default=False):
-                    typer.echo("Nothing changed.")
-                    raise typer.Exit(code=1)
-        result = preference.init_preference(settings, path=source, force=force)
+                if not yes:
+                    if not _stdin_is_interactive():
+                        raise _fail(
+                            "not asking for confirmation without a terminal; add --yes to overwrite"
+                        )
+                    if not typer.confirm("Overwrite?", default=False):
+                        typer.echo("Nothing changed.")
+                        raise typer.Exit(code=1)
+            result = preference.init_preference(
+                settings, path=source, force=True, expected_current=preview.current
+            )
+        else:
+            result = preference.init_preference(settings, path=source)
     except preference.PreferenceFileError as exc:
         raise _fail_preference_file(exc) from None
     except _PREFERENCE_ERRORS as exc:

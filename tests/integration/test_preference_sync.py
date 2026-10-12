@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from typer.testing import CliRunner
 
+from jobagent.cli import main as cli_main
 from jobagent.cli.main import app
 from jobagent.core.preference import JobPreference
 from jobagent.services import database
@@ -139,7 +140,12 @@ def test_cli_init_keeps_database_and_shows_differences(cli_env, db_url, tmp_path
     assert "Taipei" in runner.invoke(app, ["preference", "show"]).stdout
 
 
-def test_cli_force_asks_and_declining_changes_nothing(cli_env, tmp_path):
+@pytest.fixture
+def tty(monkeypatch):
+    monkeypatch.setattr(cli_main, "_stdin_is_interactive", lambda: True)
+
+
+def test_cli_force_asks_and_declining_changes_nothing(cli_env, tty, tmp_path):
     runner.invoke(app, ["preference", "init"])
 
     result = runner.invoke(
@@ -154,7 +160,7 @@ def test_cli_force_asks_and_declining_changes_nothing(cli_env, tmp_path):
 
 
 @pytest.mark.parametrize(("flags", "stdin"), [(["--force"], "y\n"), (["--force", "--yes"], None)])
-def test_cli_force_overwrites_after_showing_diff(cli_env, tmp_path, flags, stdin):
+def test_cli_force_overwrites_after_showing_diff(cli_env, tty, tmp_path, flags, stdin):
     runner.invoke(app, ["preference", "init"])
 
     result = runner.invoke(
@@ -205,3 +211,79 @@ def test_cli_database_error_is_one_line(cli_env, monkeypatch, postgres_admin_url
     assert result.exit_code == 1
     assert len(result.stderr.strip().splitlines()) == 1
     assert 'relation "job_preference" does not exist' in result.stderr
+
+
+# --- QA round 1 ----------------------------------------------------------------------------------
+
+
+def test_cli_force_without_terminal_requires_yes(cli_env, tmp_path):
+    runner.invoke(app, ["preference", "init"])
+
+    result = runner.invoke(
+        app, ["preference", "init", "--force", "--file", str(other_file(tmp_path))], input=""
+    )
+
+    assert result.exit_code == 1
+    assert "add --yes to overwrite" in result.stderr
+    assert "Taipei" in runner.invoke(app, ["preference", "show"]).stdout
+
+
+def test_cli_force_aborts_if_database_changed_after_diff(
+    cli_env, tty, db_url, tmp_path, monkeypatch
+):
+    runner.invoke(app, ["preference", "init"])
+
+    def confirm_while_frontend_edits(*args, **kwargs):
+        frontend_edit(db_url)  # someone saves in the frontend while the prompt is open
+        return True
+
+    monkeypatch.setattr(cli_main.typer, "confirm", confirm_while_frontend_edits)
+    result = runner.invoke(
+        app, ["preference", "init", "--force", "--file", str(other_file(tmp_path))]
+    )
+
+    assert result.exit_code == 1
+    assert "changed after the differences were shown" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert "Tainan" in runner.invoke(app, ["preference", "show"]).stdout
+
+
+def test_service_rejects_stale_expected_row(settings, db_url):
+    svc.init_preference(settings)
+    seen = svc.preview_overwrite(settings).current
+    frontend_edit(db_url)
+
+    with pytest.raises(svc.PreferenceChangedError):
+        svc.init_preference(settings, force=True, expected_current=seen)
+    assert svc.get_preference(settings).locations == ["Tainan"]
+
+
+@pytest.mark.parametrize("round_", range(6))
+def test_concurrent_first_inits_do_not_overwrite_each_other(db_url, tmp_path, round_):
+    import threading
+
+    a = tmp_path / "a.yaml"
+    a.write_text("locations: [Taipei]\n")
+    b = tmp_path / "b.yaml"
+    b.write_text("locations: [Kaohsiung]\n")
+    settings = Settings(database_url=db_url)
+    barrier = threading.Barrier(2)
+    results: dict[str, svc.InitResult] = {}
+
+    def run(name: str, path: Path) -> None:
+        barrier.wait()
+        results[name] = svc.init_preference(settings, path=path)
+
+    threads = [threading.Thread(target=run, args=(n, p)) for n, p in (("a", a), ("b", b))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    statuses = sorted(r.status for r in results.values())
+    assert statuses == ["initialized", "kept"]
+    winner = next(n for n, r in results.items() if r.status == "initialized")
+    stored = svc.get_preference(settings).locations
+    assert stored == (["Taipei"] if winner == "a" else ["Kaohsiung"])
+    loser = results["b" if winner == "a" else "a"]
+    assert loser.diff and loser.diff[0].startswith("locations:")

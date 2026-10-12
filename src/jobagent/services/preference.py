@@ -82,17 +82,27 @@ def _database_error(exc: Exception, settings: Settings) -> PreferenceDatabaseErr
     return PreferenceDatabaseError(f"database error: {detail}")
 
 
+class PreferenceChangedError(Exception):
+    """The stored preferences changed after the diff was shown; nothing was written."""
+
+
+_NOT_GIVEN = object()
+
+
 def init_preference(
     settings: Settings,
     *,
     path: Path | None = None,
     force: bool = False,
+    expected_current: JobPreference | None | object = _NOT_GIVEN,
     engine: Engine | None = None,
 ) -> InitResult:
     """Write the YAML into job_preference when the table is empty.
 
     With an existing row, nothing is written unless ``force``; the diff is returned either
-    way so the caller can show what the YAML would change.
+    way so the caller can show what the YAML would change. ``expected_current`` is what the
+    user saw when shown the diff: if the stored row differs from it, PreferenceChangedError
+    is raised instead of overwriting something they did not review.
     """
     wanted = load_preference_file(path or settings.preference_file)
     own_engine = engine is None
@@ -100,9 +110,17 @@ def init_preference(
     try:
         with engine.begin() as conn:
             current = repo.get(conn, for_update=True)
+            if expected_current is not _NOT_GIVEN and current != expected_current:
+                raise PreferenceChangedError(
+                    "job_preference changed after the differences were shown; nothing was "
+                    "written, run the command again"
+                )
             if current is None:
-                repo.save(conn, wanted)
-                return InitResult("initialized")
+                if repo.insert_if_absent(conn, wanted):
+                    return InitResult("initialized")
+                # Another init won the race; treat its row as the existing one.
+                current = repo.get(conn, for_update=True)
+                assert current is not None
             diff = preference_diff(current, wanted)
             if not diff:
                 return InitResult("unchanged")
@@ -117,13 +135,20 @@ def init_preference(
             engine.dispose()
 
 
+@dataclass(frozen=True)
+class Preview:
+    """What a forced init would do: the stored row it would replace and the diff."""
+
+    current: JobPreference | None
+    diff: list[str]
+
+
 def preview_overwrite(
     settings: Settings, *, path: Path | None = None, engine: Engine | None = None
-) -> list[str] | None:
-    """The diff a forced init would apply, or None when the table is still empty."""
+) -> Preview:
     wanted = load_preference_file(path or settings.preference_file)
     current = get_preference(settings, engine=engine)
-    return None if current is None else preference_diff(current, wanted)
+    return Preview(current, [] if current is None else preference_diff(current, wanted))
 
 
 def get_preference(settings: Settings, *, engine: Engine | None = None) -> JobPreference | None:

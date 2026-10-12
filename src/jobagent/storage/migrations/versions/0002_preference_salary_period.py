@@ -23,6 +23,24 @@ SALARY_PERIODS = ("hour", "month", "year")
 
 def upgrade() -> None:
     op.add_column("job_preference", sa.Column("salary_period", sa.Text))
+    # Bring rows written under 0001 (or left by a downgrade) in line before the checks:
+    # an amount without a period is taken as monthly, a missing or malformed currency as
+    # TWD, and currency/period without an amount are cleared.
+    op.execute(
+        "UPDATE job_preference SET salary_currency = upper(btrim(salary_currency)) "
+        "WHERE salary_currency IS NOT NULL"
+    )
+    op.execute(
+        "UPDATE job_preference SET salary_currency = NULL, salary_period = NULL "
+        "WHERE min_salary IS NULL"
+    )
+    op.execute(
+        "UPDATE job_preference SET "
+        "  salary_period = coalesce(salary_period, 'month'), "
+        "  salary_currency = CASE WHEN salary_currency ~ '^[A-Z]{3}$' "
+        "                         THEN salary_currency ELSE 'TWD' END "
+        "WHERE min_salary IS NOT NULL"
+    )
     periods = ", ".join(f"'{p}'" for p in SALARY_PERIODS)
     op.create_check_constraint(
         "ck_job_preference_salary_period", "job_preference", f"salary_period IN ({periods})"

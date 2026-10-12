@@ -126,3 +126,50 @@ def test_step_down_to_0001_and_back(empty_db_url):
 
     database.upgrade(url=empty_db_url)
     assert database.current_revision(empty_db_url) == HEAD
+
+
+def _salary_row(url: str):
+    with psycopg.connect(url) as conn:
+        return conn.execute(
+            "SELECT min_salary, salary_currency, salary_period FROM job_preference WHERE id = 1"
+        ).fetchone()
+
+
+def test_round_trip_with_salary_data(empty_db_url):
+    database.upgrade(url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_preference (id, min_salary, salary_currency, salary_period) "
+            "VALUES (1, 90000, 'TWD', 'month')"
+        )
+
+    database.downgrade("0001", url=empty_db_url)
+    database.upgrade(url=empty_db_url)
+
+    assert database.current_revision(empty_db_url) == HEAD
+    assert _salary_row(empty_db_url) == (90000, "TWD", "month")
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected"),
+    [
+        (90000, None, (90000, "TWD", "month")),
+        (90000, "twd", (90000, "TWD", "month")),
+        (90000, " usd ", (90000, "USD", "month")),
+        (90000, "NT$", (90000, "TWD", "month")),
+        (None, "TWD", (None, None, None)),
+        (None, None, (None, None, None)),
+    ],
+)
+def test_upgrade_repairs_incomplete_0001_salary_rows(empty_db_url, amount, currency, expected):
+    database.upgrade("0001", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_preference (id, min_salary, salary_currency) VALUES (1, %s, %s)",
+            (amount, currency),
+        )
+
+    database.upgrade(url=empty_db_url)
+
+    assert database.current_revision(empty_db_url) == HEAD
+    assert _salary_row(empty_db_url) == expected
