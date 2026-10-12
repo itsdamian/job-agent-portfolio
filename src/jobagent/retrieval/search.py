@@ -1,9 +1,12 @@
 """Hybrid experience search (plan D3): full-text + vector, fused with RRF.
 
-Lexical route: the query is tokenized like ``search_text`` (jieba + lexicon) and each token
-becomes its own ``plainto_tsquery``; the tokens are OR-ed, because ``plainto_tsquery`` over
-the whole string ANDs every word and a long query would then match almost nothing.
-``ts_rank_cd`` still ranks items that match more tokens (and closer together) higher.
+Lexical route: the query is tokenized exactly like ``search_text`` (jieba search mode +
+lexicon, so compounds also yield their parts: "訊息佇列" -> 訊息, 佇列, 訊息佇列) and each
+token becomes its own ``plainto_tsquery``; the tokens are OR-ed, because ``plainto_tsquery``
+over the whole string ANDs every word and a long query would then match almost nothing.
+Queries will mostly be JD requirement sentences whose wording differs from the experience
+items, so recall matters more than precision here; ``ts_rank_cd`` still ranks items that
+match more tokens higher, and RRF with the vector route handles precision.
 
 Vector route: cosine distance on the HNSW index. Both routes apply the same filters (active
 items only, public unless ``include_private``, optional tag overlap) and return 30 ids; RRF
@@ -18,7 +21,7 @@ from sqlalchemy import Connection, text
 
 from jobagent.core.rrf import rrf
 from jobagent.retrieval.embedder import Embedder
-from jobagent.retrieval.tokenize import tokenize
+from jobagent.retrieval.tokenize import index_tokens
 
 PER_ROUTE = 30
 MAX_K = 100
@@ -52,7 +55,7 @@ def _filters(tags: Sequence[str] | None, include_private: bool) -> tuple[str, di
 def lexical_ids(
     conn: Connection, query: str, *, tags: Sequence[str] | None, include_private: bool
 ) -> list[str]:
-    tokens = list(dict.fromkeys(tokenize(query)))  # unique, in order
+    tokens = list(dict.fromkeys(index_tokens(query)))  # unique, in order
     if not tokens:
         return []
     where, params = _filters(tags, include_private)

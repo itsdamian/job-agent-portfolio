@@ -222,3 +222,11 @@ def test_cli_search_rejects_bad_k(seeded_url, monkeypatch):
     result = CliRunner().invoke(app, ["experience", "search", "Kafka", "--k", "0"])
 
     assert result.exit_code == 2
+
+
+def test_compound_query_matches_items_that_share_a_part(conn):
+    # The seed says 非同步佇列, never 訊息佇列; the query's parts (佇列) still match lexically.
+    hits = search(conn, "訊息佇列 後端", k=10)
+    lexical = {h.id for h in hits if h.lexical_rank}
+
+    assert {"dfc-celery-queue", "plh-async-worker"} <= lexical
