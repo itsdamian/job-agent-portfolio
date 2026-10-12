@@ -1,0 +1,365 @@
+# Demo experience database for a fictional backend engineer.
+# Every organization, project and number in this file is invented. It is used by the demo
+# and by CI; real experience lives in data/experience/ (never committed).
+#
+# Format: a list of items. Fields follow spec section 3:
+#   id            lowercase, '-'-separated, at least two parts (e.g. dfc-kafka-events)
+#   kind          role | achievement | project | skill | education | certification
+#   org           required for role, achievement, project, education
+#   period_start  YYYY-MM; required for role, achievement, project, education
+#   period_end    YYYY-MM or omitted (ongoing); must be omitted when status is in_progress
+#   text          one fact per item, full sentence(s), at most 300 characters
+#   metrics       every number written in text must appear here
+#   tags          at least one
+#   status        done (default) | in_progress
+#   visibility    public (default) | private
+
+# --- Demo Freight Co. (2019-2022) ----------------------------------------------------------
+
+- id: dfc-role-backend
+  kind: role
+  org: Demo Freight Co.
+  period_start: 2019-07
+  period_end: 2022-02
+  text: Backend engineer on the shipment tracking team, building PHP and Python services for internal dispatch tools.
+  tags: [backend, php, python, mysql]
+
+- id: dfc-tracking-api-latency
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2020-03
+  period_end: 2020-09
+  text: Rewrote the shipment tracking API in Python with FastAPI, cutting p95 latency from 300 ms to 25 ms.
+  metrics:
+    p95_latency_ms: [300, 25]
+  tags: [fastapi, python, performance]
+
+- id: dfc-kafka-events
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2020-10
+  period_end: 2021-06
+  text: Introduced Kafka to stream shipment status events between 6 services, replacing nightly batch syncs.
+  metrics:
+    services: 6
+  tags: [kafka, event-driven, backend]
+
+- id: dfc-mysql-to-postgres
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2021-01
+  period_end: 2021-04
+  text: Migrated the dispatch database from MySQL to PostgreSQL with zero downtime using logical replication.
+  tags: [postgresql, mysql, migration]
+
+- id: dfc-celery-queue
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2021-05
+  period_end: 2021-11
+  text: 以 Celery 與 RabbitMQ 建立非同步佇列處理運單 PDF 產生，尖峰時每小時處理 12,000 筆。
+  metrics:
+    jobs_per_hour: 12000
+  tags: [celery, rabbitmq, async-queue, python]
+
+- id: dfc-ci-pipeline
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2019-11
+  period_end: 2020-02
+  text: Set up GitLab CI pipelines with automated tests, reducing release time from 2 days to 3 hours.
+  metrics:
+    release_days_before: 2
+    release_hours_after: 3
+  tags: [gitlab-ci, ci-cd, testing]
+
+- id: dfc-php-legacy
+  kind: achievement
+  org: Demo Freight Co.
+  period_start: 2019-07
+  period_end: 2022-02
+  text: Maintained the legacy PHP dispatch portal and retired 40% of its endpoints by moving them to Python services.
+  metrics:
+    endpoints_retired_pct: 40
+  tags: [php, python, refactoring]
+
+# --- Sample Analytics Ltd. (2022-2024) -----------------------------------------------------
+
+- id: sal-role-fullstack
+  kind: role
+  org: Sample Analytics Ltd.
+  period_start: 2022-03
+  period_end: 2024-01
+  text: Full-stack engineer building analytics dashboards with React and TypeScript on a Python backend.
+  tags: [full-stack, react, typescript, python]
+
+- id: sal-react-dashboard
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2022-04
+  period_end: 2022-12
+  text: Built a React and TypeScript dashboard used by 150 analysts, replacing spreadsheet exports.
+  metrics:
+    users: 150
+  tags: [react, typescript, frontend]
+
+- id: sal-fastapi-gateway
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2022-09
+  period_end: 2023-03
+  text: Designed a FastAPI gateway in front of 4 reporting services with OAuth2 login and request validation.
+  metrics:
+    services: 4
+  tags: [fastapi, oauth2, api-design]
+
+- id: sal-pgvector-search
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2023-06
+  period_end: 2023-09
+  text: Prototyped semantic search over report descriptions using PostgreSQL full-text search and pgvector.
+  tags: [postgresql, pgvector, search]
+
+- id: sal-docker-compose
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2022-06
+  period_end: 2022-08
+  text: Containerized the analytics stack with Docker Compose so a new developer could start it with one command.
+  tags: [docker, docker-compose, devops]
+
+- id: sal-query-tuning
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2023-01
+  period_end: 2023-04
+  text: Tuned slow PostgreSQL report queries with indexes and materialized views, cutting the nightly job from 90 minutes to 15 minutes.
+  metrics:
+    nightly_job_minutes: [90, 15]
+  tags: [postgresql, performance, sql]
+
+- id: sal-redis-cache
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2023-05
+  period_end: 2023-07
+  text: Added a Redis cache for dashboard queries, raising the cache hit rate to 85%.
+  metrics:
+    cache_hit_rate_pct: 85
+  tags: [redis, caching]
+
+- id: sal-testing
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2022-10
+  period_end: 2023-12
+  text: Introduced pytest and React Testing Library suites, raising test coverage from 35% to 80%.
+  metrics:
+    coverage_pct: [35, 80]
+  tags: [pytest, testing, react]
+
+- id: sal-private-review
+  kind: achievement
+  org: Sample Analytics Ltd.
+  period_start: 2023-12
+  period_end: 2023-12
+  text: Received the top performance rating in the 2023 review cycle.
+  tags: [performance-review]
+  visibility: private
+
+# --- Placeholder Health (2024-now) ---------------------------------------------------------
+
+- id: plh-role-platform
+  kind: role
+  org: Placeholder Health
+  period_start: 2024-02
+  text: Platform engineer running the patient booking services, owning CI/CD, Kubernetes and observability.
+  tags: [platform, devops, kubernetes, backend]
+
+- id: plh-k8s-migration
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2024-03
+  period_end: 2024-10
+  text: Moved 12 services from virtual machines to Kubernetes with Helm charts and rolling deployments.
+  metrics:
+    services: 12
+  tags: [kubernetes, helm, devops]
+
+- id: plh-terraform
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2024-05
+  period_end: 2025-01
+  text: Managed cloud infrastructure as code with Terraform modules shared across 3 teams.
+  metrics:
+    teams: 3
+  tags: [terraform, iac, devops]
+
+- id: plh-observability
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2024-08
+  period_end: 2024-12
+  text: Built Grafana dashboards and Prometheus alerts for the booking API, cutting mean time to detect incidents from 30 to 5 minutes.
+  metrics:
+    mttd_minutes: [30, 5]
+  tags: [prometheus, grafana, observability]
+
+- id: plh-kafka-outbox
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2025-02
+  period_end: 2025-05
+  text: Implemented the transactional outbox pattern with Kafka and PostgreSQL so booking events reach downstream consumers without loss.
+  tags: [kafka, outbox-pattern, postgresql]
+
+- id: plh-github-actions
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2024-04
+  period_end: 2024-06
+  text: Rebuilt CI on GitHub Actions with cached dependencies, bringing the average build time down to 6 minutes.
+  metrics:
+    build_minutes: 6
+  tags: [github-actions, ci-cd, devops]
+
+- id: plh-async-worker
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2025-03
+  period_end: 2025-06
+  text: 將預約通知改為非同步佇列：API 寫入 PostgreSQL 後由背景 worker 發送簡訊與 email，API 回應時間降到 80 ms。
+  metrics:
+    api_response_ms: 80
+  tags: [async-queue, postgresql, background-jobs]
+
+- id: plh-security-scan
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2025-07
+  period_end: 2025-08
+  text: Added dependency and container image scanning to CI, blocking builds that contain critical vulnerabilities.
+  tags: [security, ci-cd, docker]
+
+- id: plh-rag-eval
+  kind: project
+  org: Placeholder Health
+  period_start: 2025-06
+  text: Building an evaluation harness for a retrieval-augmented FAQ assistant that measures answer grounding on a labeled question set.
+  tags: [rag, llm, evaluation, python]
+  status: in_progress
+
+- id: plh-on-call
+  kind: achievement
+  org: Placeholder Health
+  period_start: 2025-09
+  period_end: 2025-09
+  text: Led the on-call response during a 2-hour booking outage and wrote the blameless postmortem.
+  metrics:
+    outage_hours: 2
+  tags: [incident-response, on-call]
+  visibility: private
+
+# --- Personal projects ----------------------------------------------------------------------
+
+- id: side-job-agent
+  kind: project
+  org: Personal project
+  period_start: 2026-09
+  text: Building a personal job-search agent with LangGraph that drafts resumes grounded in a structured experience database.
+  tags: [langgraph, llm, fastapi, postgresql]
+  status: in_progress
+
+- id: side-home-lab
+  kind: project
+  org: Personal project
+  period_start: 2024-01
+  period_end: 2024-12
+  text: Ran a home lab on a 3-node k3s cluster to practice GitOps with Argo CD.
+  metrics:
+    nodes: 3
+  tags: [kubernetes, k3s, gitops, argo-cd]
+
+- id: side-open-source
+  kind: project
+  org: Personal project
+  period_start: 2023-02
+  period_end: 2023-08
+  text: Contributed documentation fixes and 2 small bug fixes to an open-source Python HTTP client.
+  metrics:
+    bug_fixes: 2
+  tags: [open-source, python]
+
+# --- Skills ---------------------------------------------------------------------------------
+
+- id: skill-python
+  kind: skill
+  text: Primary language for backend services, data processing scripts and automated tests.
+  tags: [python]
+
+- id: skill-typescript
+  kind: skill
+  text: Use TypeScript with React for dashboards and internal tools.
+  tags: [typescript, react]
+
+- id: skill-sql
+  kind: skill
+  text: Write and tune PostgreSQL and MySQL queries, including window functions and reading query plans.
+  tags: [sql, postgresql, mysql]
+
+- id: skill-docker
+  kind: skill
+  text: Build and debug Docker images and Compose setups for local development and CI.
+  tags: [docker, docker-compose]
+
+- id: skill-messaging
+  kind: skill
+  text: Design message-driven systems with Kafka, RabbitMQ and Celery task queues.
+  tags: [kafka, rabbitmq, celery, async-queue]
+
+- id: skill-rust
+  kind: skill
+  text: Learning Rust by porting a small log parser; not used in production yet.
+  tags: [rust]
+  status: in_progress
+
+- id: skill-languages
+  kind: skill
+  text: Work in Mandarin and English and write technical documentation in both.
+  tags: [mandarin, english, documentation]
+
+# --- Education and certifications ---------------------------------------------------------
+
+- id: exu-edu-bs
+  kind: education
+  org: Example University
+  period_start: 2015-09
+  period_end: 2019-06
+  text: Bachelor of Science in Computer Science.
+  tags: [computer-science]
+
+- id: exu-capstone
+  kind: project
+  org: Example University
+  period_start: 2018-09
+  period_end: 2019-06
+  text: Capstone project building a bus arrival prediction service with Python and Flask, presented to 20 faculty members.
+  metrics:
+    audience: 20
+  tags: [python, flask, capstone]
+
+- id: cert-k8s-admin
+  kind: certification
+  org: Example Certification Board
+  period_start: 2024-11
+  text: Passed a fictional Kubernetes administrator exam covering cluster setup, networking and troubleshooting.
+  tags: [kubernetes, certification]
+
+- id: cert-cloud-associate
+  kind: certification
+  org: Example Certification Board
+  period_start: 2023-05
+  text: Earned a fictional cloud associate certificate covering compute, storage and IAM basics.
+  tags: [cloud, iam, certification]

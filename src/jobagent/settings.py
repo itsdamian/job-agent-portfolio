@@ -26,9 +26,25 @@ class SettingsError(Exception):
     """Raised when the environment does not form a valid configuration."""
 
 
-class Settings(BaseSettings):
+class ExperienceSettings(BaseSettings):
+    """Settings for the experience YAML files; needs no database (``experience lint``)."""
+
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore")
 
+    # User-written YAML read straight from this directory (not through FileStore).
+    experience_dir: Path = Path("data/experience")
+    # One fact per item (plan R7): longer texts usually describe several things.
+    experience_max_text_chars: int = Field(default=300, ge=50, le=2000)
+
+    @field_validator("experience_dir", mode="before")
+    @classmethod
+    def _experience_dir_not_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("must not be empty")
+        return value
+
+
+class Settings(ExperienceSettings):
     database_url: NonEmptyStr
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
@@ -89,13 +105,13 @@ class Settings(BaseSettings):
         return value
 
 
-def load_settings() -> Settings:
-    """Build Settings from the environment, turning validation errors into one line.
+def _load[T: BaseSettings](cls: type[T]) -> T:
+    """Build ``cls`` from the environment, turning validation errors into one line.
 
     Messages never echo the offending value of secrets such as DATABASE_URL.
     """
     try:
-        return Settings()
+        return cls()
     except ValidationError as exc:
         problems = []
         for err in exc.errors():
@@ -107,3 +123,12 @@ def load_settings() -> Settings:
             else:
                 problems.append(f"{name}: {err['msg'].removeprefix('Value error, ')}")
         raise SettingsError("Invalid configuration: " + "; ".join(problems)) from None
+
+
+def load_settings() -> Settings:
+    return _load(Settings)
+
+
+def load_experience_settings() -> ExperienceSettings:
+    """Only the experience settings, so linting YAML does not require a database URL."""
+    return _load(ExperienceSettings)
