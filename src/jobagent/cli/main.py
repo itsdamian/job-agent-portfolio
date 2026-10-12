@@ -4,11 +4,14 @@ from importlib.metadata import version as package_version
 
 import typer
 
+from jobagent.services import database
 from jobagent.settings import SettingsError, load_settings
 
 app = typer.Typer(help="Personal job-search agent.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect configuration.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
+db_app = typer.Typer(help="Manage the database schema.", no_args_is_help=True)
+app.add_typer(db_app, name="db")
 
 
 @app.callback()
@@ -31,3 +34,38 @@ def config_check() -> None:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
     typer.echo("Configuration OK")
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"Error: {message}", err=True)
+    return typer.Exit(code=1)
+
+
+@db_app.command("upgrade")
+def db_upgrade(revision: str = typer.Argument("head", help="Target revision.")) -> None:
+    """Apply migrations up to REVISION (default: head)."""
+    try:
+        database.upgrade(revision)
+    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Database at revision {database.current_revision()}")
+
+
+@db_app.command("downgrade")
+def db_downgrade(revision: str = typer.Argument(..., help="Target revision, e.g. base.")) -> None:
+    """Revert migrations down to REVISION."""
+    try:
+        database.downgrade(revision)
+    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Database at revision {database.current_revision() or 'base'}")
+
+
+@db_app.command("current")
+def db_current() -> None:
+    """Print the database's current revision."""
+    try:
+        revision = database.current_revision()
+    except (SettingsError, database.InvalidDatabaseURLError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(revision or "base")

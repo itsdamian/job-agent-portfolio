@@ -1,0 +1,107 @@
+import psycopg
+import pytest
+from sqlalchemy.engine import make_url
+from typer.testing import CliRunner
+
+from jobagent.cli.main import app
+from jobagent.services import database
+from tests.integration.conftest import create_database
+
+pytestmark = pytest.mark.integration
+
+TABLES = {
+    "experience_item",
+    "job_preference",
+    "alert_email",
+    "job_posting",
+    "job_screening",
+    "job_requirement",
+    "fit_assessment",
+    "requirement_match",
+    "resume_version",
+    "application",
+    "rule",
+    "ingest_run",
+}
+
+
+def public_tables(url: str) -> set[str]:
+    with psycopg.connect(url) as conn:
+        rows = conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+        ).fetchall()
+    return {r[0] for r in rows} - {"alembic_version"}
+
+
+def has_vector_extension(url: str) -> bool:
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'").fetchone()
+
+
+def test_upgrade_downgrade_upgrade(empty_db_url):
+    assert database.current_revision(empty_db_url) is None
+
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == "0001"
+    assert public_tables(empty_db_url) == TABLES
+    assert has_vector_extension(empty_db_url)
+
+    database.downgrade("base", url=empty_db_url)
+    assert database.current_revision(empty_db_url) is None
+    assert public_tables(empty_db_url) == set()
+
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == "0001"
+    assert public_tables(empty_db_url) == TABLES
+
+
+def test_upgrade_is_idempotent(empty_db_url):
+    database.upgrade(url=empty_db_url)
+    database.upgrade(url=empty_db_url)
+
+    assert database.current_revision(empty_db_url) == "0001"
+
+
+def test_lg_schema_is_not_created_here(empty_db_url):
+    database.upgrade(url=empty_db_url)
+
+    with psycopg.connect(empty_db_url) as conn:
+        row = conn.execute("SELECT 1 FROM pg_namespace WHERE nspname = 'lg'").fetchone()
+    assert row is None
+
+
+def test_cli_round_trip(empty_db_url, monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", empty_db_url)
+    runner = CliRunner()
+
+    up = runner.invoke(app, ["db", "upgrade"])
+    assert up.exit_code == 0, up.output
+    assert "Database at revision 0001" in up.output
+
+    assert runner.invoke(app, ["db", "current"]).output.strip() == "0001"
+
+    down = runner.invoke(app, ["db", "downgrade", "base"])
+    assert down.exit_code == 0, down.output
+    assert "Database at revision base" in down.output
+
+    up_again = runner.invoke(app, ["db", "upgrade"])
+    assert up_again.exit_code == 0, up_again.output
+    assert public_tables(empty_db_url) == TABLES
+
+
+def test_percent_encoded_password_survives_alembic_config(postgres_admin_url):
+    # '%' would break ConfigParser interpolation if the URL went through sqlalchemy.url.
+    password = "p%ss@w:rd"
+    with psycopg.connect(postgres_admin_url, autocommit=True) as conn:
+        conn.execute(f"CREATE ROLE pct_user LOGIN PASSWORD '{password}'")
+    admin_db = create_database(postgres_admin_url)
+    url = make_url(admin_db).set(username="pct_user", password=password)
+    url_str = url.render_as_string(hide_password=False)
+    assert "%25" in url_str and "%40" in url_str
+    with psycopg.connect(admin_db, autocommit=True) as conn:
+        conn.execute("GRANT ALL ON SCHEMA public TO pct_user")
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
+    database.upgrade(url=url_str)
+
+    assert database.current_revision(url_str) == "0001"
