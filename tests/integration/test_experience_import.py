@@ -495,3 +495,86 @@ def test_full_text_query_for_csharp_does_not_match_cpp_or_c(db_url, tmp_path):
     assert matches("C#") == {"lang-csharp"}
     assert matches("C++") == {"lang-cpp"}
     assert matches(".NET") == {"lang-csharp"}
+
+
+# --- Task 10c ----------------------------------------------------------------------------------
+
+
+def test_full_width_query_for_csharp_does_not_match_cpp_or_c(db_url, tmp_path):
+    from jobagent.retrieval.tokenize import tokenize
+
+    d = tmp_path / "langs"
+    d.mkdir()
+    (d / "langs.yaml").write_text(
+        "- {id: lang-csharp, kind: skill, text: 'Built Ｃ＃ services.', tags: [csharp]}\n"
+        "- {id: lang-cpp, kind: skill, text: Wrote C++ trading engines., tags: [cpp]}\n"
+        "- {id: lang-c, kind: skill, text: Wrote C firmware drivers., tags: [embedded]}\n"
+    )
+    svc.import_experience(d, settings_for(db_url, d), embedder=FakeEmbedder())
+
+    def matches(query: str) -> set[str]:
+        terms = " | ".join(tokenize(query))
+        with psycopg.connect(db_url) as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    "SELECT id FROM experience_item "
+                    "WHERE to_tsvector('simple', search_text) @@ to_tsquery('simple', %s)",
+                    (terms,),
+                )
+            }
+
+    for query in ("C＃", "Ｃ＃", "Ｃ#", "C#"):
+        assert matches(query) == {"lang-csharp"}, query
+    assert matches("ｃ＋＋") == {"lang-cpp"}
+
+
+def test_import_fails_fast_while_another_import_holds_the_lock(db_url, exp_dir):
+    from jobagent.storage.repos.experience import IMPORT_LOCK_KEY
+
+    with psycopg.connect(db_url) as holder:
+        holder.execute("SELECT pg_advisory_lock(%s)", (IMPORT_LOCK_KEY,))
+        with pytest.raises(svc.ExperienceImportError) as exc_info:
+            run_import(db_url, exp_dir, FakeEmbedder())
+        holder.execute("SELECT pg_advisory_unlock(%s)", (IMPORT_LOCK_KEY,))
+
+    message = str(exc_info.value)
+    assert message.startswith("another experience import is running")
+    assert "\n" not in message
+    assert snapshot(db_url) == {}
+    assert run_import(db_url, exp_dir, FakeEmbedder()).added == DEMO_COUNT  # lock released
+
+
+@pytest.mark.parametrize("round_", range(4))
+def test_two_concurrent_imports_one_succeeds_the_other_fails_clearly(db_url, exp_dir, round_):
+    import threading
+
+    barrier = threading.Barrier(2)
+
+    class Synchronized(FakeEmbedder):
+        def embed(self, texts):
+            barrier.wait(timeout=10)  # both imports computed their plan from the same state
+            return super().embed(texts)
+
+    outcomes: list[object] = []
+
+    def run() -> None:
+        try:
+            outcomes.append(run_import(db_url, exp_dir, Synchronized()))
+        except svc.ExperienceImportError as exc:
+            outcomes.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    successes = [o for o in outcomes if isinstance(o, svc.ImportResult)]
+    failures = [o for o in outcomes if isinstance(o, svc.ExperienceImportError)]
+    assert len(successes) == 1 and len(failures) == 1
+    assert successes[0].added == DEMO_COUNT
+    assert str(failures[0]).startswith(
+        ("another experience import is running", "experience items changed during the import")
+    )
+    assert len(snapshot(db_url)) == DEMO_COUNT

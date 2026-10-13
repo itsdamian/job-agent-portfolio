@@ -10,6 +10,18 @@ from sqlalchemy.dialects.postgresql import insert
 from jobagent.core.experience import ExperienceItem
 from jobagent.storage.tables import experience_item
 
+# Advisory lock key for experience imports (arbitrary, fixed): ASCII "jaexpimp".
+IMPORT_LOCK_KEY = 0x6A61657870696D70
+
+
+def try_import_lock(conn: Connection) -> bool:
+    """Take the transaction-scoped import lock; False if another import holds it."""
+    return bool(
+        conn.execute(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": IMPORT_LOCK_KEY}
+        ).scalar_one()
+    )
+
 
 @dataclass(frozen=True)
 class StoredItem:

@@ -211,6 +211,13 @@ def import_experience(
         vector_by_id = {i.id: v for i, v in zip(to_embed, vectors, strict=True)}
         # 3. Write everything in one transaction, provided nothing changed meanwhile.
         with engine.begin() as conn:
+            # Serialize the re-check and the writes: under READ COMMITTED another import
+            # could otherwise commit between them. Fail fast instead of queueing.
+            if not repo.try_import_lock(conn):
+                raise ExperienceImportError(
+                    "another experience import is running; nothing was imported, try again "
+                    "when it has finished"
+                )
             if repo.load_stored(conn) != stored:
                 raise ExperienceImportError(
                     "experience items changed during the import; nothing was imported, run it again"
