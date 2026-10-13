@@ -2,6 +2,7 @@
 
 import itertools
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -49,6 +50,10 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
 
 _counter = itertools.count()
 
+# Fixed run times far from "today" in both directions of a test run.
+RUN_STARTED_AT = "2000-01-01T06:00:00+00:00"
+RUN_FINISHED_AT = "2000-01-01T06:35:00+00:00"
+
 
 @pytest.fixture
 def conn(migrated_db_url: str) -> Iterator[psycopg.Connection]:
@@ -77,7 +82,9 @@ def insert(conn: psycopg.Connection, table: str, **values: Any) -> Any:
             "content_hash": "hash",
         },
         "job_preference": {"id": 1},
-        "ingest_run": {"trigger": "manual"},
+        # Explicit times: started_at must never fall back to now(), or the CHECK
+        # finished_at >= started_at depends on when the tests run.
+        "ingest_run": {"trigger": "manual", "started_at": RUN_STARTED_AT},
         "alert_email": {
             "gmail_message_id": f"msg-{n}",
             "source": "linkedin",
@@ -117,7 +124,7 @@ def insert(conn: psycopg.Connection, table: str, **values: Any) -> Any:
     row = {**defaults[table], **values}
     row = {k: Jsonb(v) if isinstance(v, dict) else v for k, v in row.items()}
     if table == "ingest_run" and row.get("status", "running") != "running":
-        row.setdefault("finished_at", "2026-10-13T06:35:00+08:00")
+        row.setdefault("finished_at", RUN_FINISHED_AT)
     cols = ", ".join(row)
     params = ", ".join(f"%({k})s" for k in row)
     sql = f"INSERT INTO {table} ({cols}) VALUES ({params}) RETURNING id"
@@ -380,4 +387,27 @@ def test_salary_currency_must_be_iso_code(conn, currency):
         min_salary=1,
         salary_currency=currency,
         salary_period="month",
+    )
+
+
+def test_ingest_run_helper_does_not_depend_on_the_current_time(conn):
+    # Regression (Task 5c): a hard-coded finished_at against started_at = now() made the
+    # finished_after_start check fail after 06:35 Taipei time.
+    run_id = insert(conn, "ingest_run", status="succeeded")
+
+    started, finished, db_now = conn.execute(
+        "SELECT started_at, finished_at, now() FROM ingest_run WHERE id = %s", (run_id,)
+    ).fetchone()
+    assert started == datetime(2000, 1, 1, 6, 0, tzinfo=UTC)
+    assert finished > started
+    assert started < db_now  # true whatever the date the suite runs on
+
+
+def test_ingest_run_times_far_in_the_future_are_accepted(conn):
+    assert_accepted(
+        conn,
+        "ingest_run",
+        status="succeeded",
+        started_at="2099-12-31T23:00:00+00:00",
+        finished_at="2099-12-31T23:59:00+00:00",
     )
