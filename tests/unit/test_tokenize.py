@@ -41,7 +41,7 @@ def test_tech_terms_stay_whole(text, whole):
 @pytest.mark.parametrize("word", ["analysts", "contents", "going", "cargo", "nodes"])
 def test_short_aliases_do_not_split_ordinary_words(word):
     # "ts", "go", "node" and "js" are aliases; they must not cut English words apart.
-    assert tokenize(f"Used by 150 {word} daily") == ["used", "by", "150", word, "daily"]
+    assert tokenize(f"Used by 150 {word} daily") == ["used", "150", word, "daily"]
 
 
 def test_chinese_is_segmented_and_compounds_index_their_parts():
@@ -178,3 +178,39 @@ def test_licence_ships_with_the_dictionary():
     licence = files("jobagent.retrieval.resources").joinpath("JIEBA_LICENSE.txt").read_text()
 
     assert "MIT License" in licence
+
+
+# --- Task 11 review: English stop words ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["and", "with", "the", "And the with of to", "IT is"])
+def test_stop_words_only_give_no_tokens(text):
+    assert tokenize(text) == []
+    assert index_tokens(text) == []
+
+
+def test_stop_words_are_removed_but_meaningful_words_kept():
+    assert tokenize("Mentoring junior engineers and code review") == [
+        "mentoring",
+        "junior",
+        "engineers",
+        "code",
+        "review",
+    ]
+
+
+def test_tech_terms_that_look_like_short_words_survive():
+    assert tokenize("Go and C and R") == ["go", "c", "r"]
+
+
+def test_chinese_function_words_are_not_filtered_yet():
+    assert "與" in tokenize("Celery 與 RabbitMQ")
+
+
+def test_stop_word_list_is_postgres_english():
+    from jobagent.core.lexicon.terms import english_stopwords
+
+    words = english_stopwords()
+    assert len(words) == 127
+    assert {"and", "with", "the", "of"} <= words
+    assert "go" not in words and "kafka" not in words

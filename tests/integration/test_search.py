@@ -230,3 +230,58 @@ def test_compound_query_matches_items_that_share_a_part(conn):
     lexical = {h.id for h in hits if h.lexical_rank}
 
     assert {"dfc-celery-queue", "plh-async-worker"} <= lexical
+
+
+# --- Task 11 review: stop words and ranking by distinct matches ----------------------------------
+
+
+@pytest.mark.parametrize("query", ["and", "with", "the", "and with the of"])
+def test_stop_word_only_queries_have_no_lexical_matches(conn, query):
+    hits = search(conn, query, k=40)
+
+    assert all(h.lexical_rank is None for h in hits)
+
+
+def test_long_english_sentence_matches_far_fewer_items_lexically(conn):
+    from sqlalchemy import text
+
+    total = conn.execute(text("SELECT count(*) FROM experience_item")).scalar_one()
+    hits = search(conn, "mentoring junior engineers and code review", k=100)
+    lexical = [h for h in hits if h.lexical_rank]
+
+    # Before stop words were removed, "and" alone matched 23 of 38 public items.
+    assert len(lexical) <= total // 4, [h.id for h in lexical]
+
+
+def test_items_matching_more_distinct_terms_rank_first_lexically(conn):
+    hits = search(conn, "Kafka and PostgreSQL", k=40)
+    lexical = sorted((h for h in hits if h.lexical_rank), key=lambda h: h.lexical_rank)
+
+    # plh-kafka-outbox mentions both Kafka and PostgreSQL; it must lead the lexical route.
+    assert lexical[0].id == "plh-kafka-outbox"
+    both = {"plh-kafka-outbox"}
+    first_single = next(i for i, h in enumerate(lexical) if h.id not in both)
+    assert all(h.id in both for h in lexical[:first_single])
+
+
+def test_distinct_matches_beat_repeated_matches(postgres_admin_url, tmp_path):
+    url = create_database(postgres_admin_url)
+    database.upgrade(url=url)
+    d = tmp_path / "exp"
+    d.mkdir()
+    (d / "items.yaml").write_text(
+        "- {id: rep-kafka, kind: skill, text: 'Kafka Kafka Kafka Kafka Kafka Kafka cluster.', "
+        "tags: [kafka]}\n"
+        "- {id: kafka-redis, kind: skill, text: 'Kafka consumers cache results in Redis.', "
+        "tags: [kafka, redis]}\n"
+    )
+    svc.import_experience(d, Settings(database_url=url, experience_dir=d), embedder=FakeEmbedder())
+    engine = make_engine(url)
+    try:
+        with engine.begin() as connection:
+            hits = search(connection, "Kafka Redis", k=5)
+    finally:
+        engine.dispose()
+
+    lexical = sorted((h for h in hits if h.lexical_rank), key=lambda h: h.lexical_rank)
+    assert [h.id for h in lexical] == ["kafka-redis", "rep-kafka"]

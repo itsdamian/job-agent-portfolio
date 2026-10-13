@@ -30,3 +30,12 @@ def tech_terms() -> tuple[TechTerm, ...]:
             raise ValueError(f"tech term {name!r} has invalid aliases")
         terms.append(TechTerm(name, tuple(aliases)))
     return tuple(terms)
+
+
+@cache
+def english_stopwords() -> frozenset[str]:
+    """PostgreSQL's english stop-word list (tsearch_data/english.stop, 127 words, PostgreSQL
+    licence), copied from the pinned pgvector image. Function words such as "and", "with"
+    and "the" carry no meaning for search and would otherwise dominate OR-ed queries."""
+    raw = files("jobagent.core.lexicon").joinpath("english_stopwords.txt").read_text("utf-8")
+    return frozenset(line.strip() for line in raw.splitlines() if line.strip())

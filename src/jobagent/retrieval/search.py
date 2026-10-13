@@ -5,8 +5,9 @@ lexicon, so compounds also yield their parts: "訊息佇列" -> 訊息, 佇列, 
 token becomes its own ``plainto_tsquery``; the tokens are OR-ed, because ``plainto_tsquery``
 over the whole string ANDs every word and a long query would then match almost nothing.
 Queries will mostly be JD requirement sentences whose wording differs from the experience
-items, so recall matters more than precision here; ``ts_rank_cd`` still ranks items that
-match more tokens higher, and RRF with the vector route handles precision.
+items, so recall matters more than precision here. English stop words are removed on both
+sides (tokenize.py). Items are ordered by how many different query tokens they match, then
+by ``ts_rank_cd``; RRF with the vector route handles precision.
 
 Vector route: cosine distance on the HNSW index. Both routes apply the same filters (active
 items only, public unless ``include_private``, optional tag overlap) and return 30 ids; RRF
@@ -60,13 +61,20 @@ def lexical_ids(
         return []
     where, params = _filters(tags, include_private)
     tsquery = " || ".join(f"plainto_tsquery('simple', :tok{i})" for i in range(len(tokens)))
+    # How many different query tokens an item matches ranks first: an item matching
+    # "kafka" and "postgresql" beats one matching a single frequent word many times.
+    distinct_hits = " + ".join(
+        f"(to_tsvector('simple', search_text) @@ plainto_tsquery('simple', :tok{i}))::int"
+        for i in range(len(tokens))
+    )
     params.update({f"tok{i}": token for i, token in enumerate(tokens)})
     rows = conn.execute(
         text(
             f"WITH q AS (SELECT {tsquery} AS query) "
             "SELECT id FROM experience_item, q "
             f"WHERE {where} AND to_tsvector('simple', search_text) @@ q.query "
-            "ORDER BY ts_rank_cd(to_tsvector('simple', search_text), q.query) DESC, id "
+            f"ORDER BY ({distinct_hits}) DESC, "
+            "ts_rank_cd(to_tsvector('simple', search_text), q.query) DESC, id "
             f"LIMIT {PER_ROUTE}"
         ),
         params,
