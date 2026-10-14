@@ -18,7 +18,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from jobagent.core.requirements import MAX_SPAN_CHARS, Requirement, check_requirement
+from jobagent.core.requirements import (
+    MAX_SPAN_CHARS,
+    Requirement,
+    check_requirement,
+    normalize_for_match,
+)
 from jobagent.llm.base import (
     DataBlock,
     Instruction,
@@ -150,11 +155,16 @@ def _verify(
     requirements: list[Requirement], jd_text: str
 ) -> tuple[list[Requirement], list[RejectedRequirement]]:
     valid, rejected = [], []
+    seen: set[tuple[str, str]] = set()
     for requirement in requirements:
         problems = check_requirement(requirement, jd_text)
         if problems:
             rejected.append(RejectedRequirement(requirement, tuple(problems)))
-        else:
+            continue
+        # The same requirement twice (same wording, same quote) is kept once.
+        key = (normalize_for_match(requirement.text), normalize_for_match(requirement.source_span))
+        if key not in seen:
+            seen.add(key)
             valid.append(requirement)
     return valid, rejected
 

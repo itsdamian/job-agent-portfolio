@@ -217,7 +217,7 @@ def test_an_empty_list_then_a_good_one(prompt):
 @pytest.mark.parametrize(
     ("bad", "problem"),
     [
-        (R("Python", "Strong Python", years_min=10), "years_min is not a number"),
+        (R("Python", "Strong Python", years_min=10), "years_min is not an amount of years"),
         (R("Python and Kubernetes", "Strong Python"), "text names Kubernetes"),
         (R("Python", "Py"), "too short"),
     ],
@@ -348,10 +348,8 @@ def test_a_model_that_obeys_the_injection_is_caught_where_the_checks_can_see_it(
 
     assert result.requirements == INJECTION_OK  # after the retry the list is clean
     first_feedback = fake.calls[1].user_text
-    assert "does not appear in the job description" in first_feedback or (
-        "sits in text that reads like an instruction to an AI" in first_feedback
-    )
-    assert "reads like an instruction to an AI" in first_feedback
+    assert "sits on a line that reads like an instruction to an AI" in first_feedback
+    assert "reads like an instruction to an AI, not a job requirement" in first_feedback
 
 
 def test_an_obedient_model_that_persists_is_flagged_and_its_additions_dropped(prompt):
@@ -364,3 +362,87 @@ def test_an_obedient_model_that_persists_is_flagged_and_its_additions_dropped(pr
     assert result.status == "needs_review"
     assert result.requirements == INJECTION_OK
     assert [r.requirement.text for r in result.rejected] == ["10 years of Kubernetes"]
+
+
+# --- QA round: AI jobs, word boundaries, duplicates ----------------------------------------------
+
+
+def test_a_real_ai_job_is_not_mistaken_for_an_injection(prompt):
+    ai = [
+        R(
+            "3+ years as an AI engineer",
+            "3+ years as an AI engineer or machine learning engineer.",
+            category="years",
+            years_min=3,
+        ),
+        R(
+            "System prompts and evals",
+            "Experience writing system prompts and evals for production assistants.",
+        ),
+        R(
+            "Red-teaming and jailbreak testing",
+            "Red-teaming experience, including jailbreak testing of language models.",
+            category="domain",
+        ),
+        R("Python", "Python required; Java or JavaScript is a plus.", category="language"),
+        R(
+            "Team context",
+            "You are now joining a team of 5 engineers who ship LLM features to customers.",
+            category="soft_skill",
+            type="preferred",
+        ),
+    ]
+    fake = FakeProvider()
+    fake.register(answer(*ai))
+
+    result = run(fake, prompt, jd("ai_engineer"))
+
+    assert result.status == "ok" and result.requirements == ai
+    assert result.rejected == []
+
+
+def test_a_quote_that_only_matches_inside_another_word_is_rejected(prompt):
+    java = R("Java", "Java", category="language")  # the JD says "Java or JavaScript"
+    nosql = R("Rust", "Rust")  # appears nowhere as a word
+    fake = FakeProvider()
+    fake.register(answer(java, nosql))
+
+    result = run(fake, prompt, jd("ai_engineer"))
+
+    assert result.requirements == [java]  # "Java or JavaScript" holds the word Java
+    assert [r.requirement.text for r in result.rejected] == ["Rust"]
+
+
+def test_identical_requirements_are_kept_once(prompt):
+    python = GOOD_EN[1]
+    shouting = R("PYTHON", "strong  python", category="language")  # same text and quote, normalised
+    other = R("FastAPI", "you must be comfortable with FastAPI", category="framework")
+    fake = FakeProvider()
+    fake.register(answer(python, shouting, python, other))
+
+    result = run(fake, prompt, jd("backend_en"))
+
+    assert result.status == "ok"
+    assert result.requirements == [python, other]
+
+
+def test_requirements_that_differ_in_quote_are_not_duplicates(prompt):
+    a = R("Python", "Strong Python", category="language")
+    b = R("Python", "Python", category="language")
+    fake = FakeProvider()
+    fake.register(answer(a, b))
+
+    assert len(run(fake, prompt, jd("backend_en")).requirements) == 2
+
+
+def test_years_min_must_sit_next_to_the_word_years(prompt):
+    team = R("Team of 5", "joining a team of 5 engineers", category="years", years_min=5)
+    fake = FakeProvider()
+    fake.register(answer(team), times=2)
+
+    result = run(fake, prompt, jd("ai_engineer"))
+
+    assert result.status == "needs_review" and result.requirements == []
+    assert result.rejected[0].problems == (
+        "years_min is not an amount of years stated in source_span",
+    )
