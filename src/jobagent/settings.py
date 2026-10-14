@@ -100,6 +100,10 @@ class Settings(ExperienceSettings):
     embedder_timeout: float = Field(default=180.0, gt=0, le=600)
     # Must not exceed the embedder service's JOBAGENT_EMBEDDER_MAX_BATCH (64 by default).
     embedder_batch_size: int = Field(default=16, ge=1, le=64)
+    # Daily import time in `timezone` (HH:MM) and how stale the last success may get before the
+    # worker catches up at start (plan D5, R3: the laptop may have slept through the schedule).
+    ingest_time: str = "06:30"
+    ingest_catch_up_hours: int = Field(default=20, ge=1, le=72)
     # First-pass screening: how much relevance counts against the search direction (0-1).
     screen_relevance_weight: float = Field(default=0.6, ge=0, le=1)
 
@@ -121,6 +125,13 @@ class Settings(ExperienceSettings):
         if url.port is not None and not 1 <= url.port <= 65535:
             raise ValueError("has a port outside 1-65535")
         return value
+
+    @field_validator("ingest_time")
+    @classmethod
+    def _ingest_time_is_hh_mm(cls, value: str) -> str:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value.strip()):
+            raise ValueError("must be a time written HH:MM, e.g. 06:30")
+        return value.strip()
 
     @field_validator("embedder_url", mode="before")
     @classmethod

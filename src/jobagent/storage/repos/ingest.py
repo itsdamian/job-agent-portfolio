@@ -216,3 +216,10 @@ def parse_counts_between(conn: Connection, start: datetime, end: datetime) -> tu
         .where(ingest_run.c.started_at >= start, ingest_run.c.started_at < end)
     ).one()
     return int(row[0]), int(row[1])
+
+
+def last_success(conn: Connection) -> datetime | None:
+    """When the most recent successful import finished."""
+    return conn.execute(
+        select(func.max(ingest_run.c.finished_at)).where(ingest_run.c.status == "succeeded")
+    ).scalar()
