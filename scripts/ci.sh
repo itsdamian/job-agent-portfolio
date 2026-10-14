@@ -79,6 +79,9 @@ run_compose() {
   "${compose[@]}" exec -T app jobagent db upgrade
   step "jobagent db upgrade (idempotent)"
   "${compose[@]}" exec -T app jobagent db upgrade
+  step "prompt library loads in the app container"
+  "${compose[@]}" exec -T app python -c \
+    "from jobagent.llm import prompt_library; from jobagent.settings import load_llm_settings; print('prompts:', prompt_library(load_llm_settings()).names())"
   # CI runners have no typst on the host, so this is where the pinned binary gets exercised.
   # COMPOSE_PROJECT_NAME / COMPOSE_ENV_FILES are the env-var forms of -p / --env-file.
   step "typst smoke test in the app container"

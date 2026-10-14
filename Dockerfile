@@ -86,6 +86,9 @@ RUN useradd --create-home --uid 1000 jobagent
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=typst /usr/local/bin/typst /usr/local/bin/typst
+# LLM prompts are read from <WORKDIR>/prompts (JOBAGENT_PROMPTS_DIR default); root-owned and
+# read-only to the jobagent user, like the rest of the image.
+COPY prompts ./prompts
 
 COPY --from=fonts /fonts /usr/local/share/fonts
 # Typst also scans system font dirs; the explicit path keeps lookup independent of that.
