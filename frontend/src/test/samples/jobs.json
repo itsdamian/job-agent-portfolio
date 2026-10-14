@@ -1,0 +1,65 @@
+{
+  "jobs": [
+    {
+      "id": 3,
+      "source": "linkedin",
+      "url": "https://www.linkedin.com/jobs/view/1000003",
+      "company": "Example Cloud Ltd.",
+      "title": "Senior Backend Engineer",
+      "location": "Taipei, Taiwan",
+      "salary_text": "NT$90,000 - 120,000 per month",
+      "first_seen_at": "2026-10-14T01:05:00Z",
+      "seen_count": 2,
+      "triage_status": "new",
+      "jd_status": "none",
+      "jd_parse_status": "none",
+      "screening": {
+        "score": 88,
+        "reason": "Matches your Python and PostgreSQL work at Example Corp.",
+        "hard_filter_passed": true,
+        "hard_filter_reasons": [],
+        "matched_items": [
+          { "id": "role-example-1", "kind": "role", "org": "Example Corp", "tags": ["python", "postgresql"] }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "source": "indeed",
+      "url": "https://tw.indeed.com/viewjob?jk=abc2",
+      "company": "Sample Data Co.",
+      "title": "Data Platform Engineer",
+      "location": "Remote",
+      "salary_text": null,
+      "first_seen_at": "2026-10-14T03:30:00Z",
+      "seen_count": 1,
+      "triage_status": "new",
+      "jd_status": "none",
+      "jd_parse_status": "none",
+      "screening": {
+        "score": 61,
+        "reason": null,
+        "hard_filter_passed": true,
+        "hard_filter_reasons": [],
+        "matched_items": []
+      }
+    },
+    {
+      "id": 1,
+      "source": "linkedin",
+      "url": "javascript:alert(1)",
+      "company": "Unscreened Inc.",
+      "title": "Platform Engineer",
+      "location": null,
+      "salary_text": null,
+      "first_seen_at": "2026-10-14T05:00:00Z",
+      "seen_count": 1,
+      "triage_status": "seen",
+      "jd_status": "none",
+      "jd_parse_status": "none",
+      "screening": null
+    }
+  ],
+  "count": 3,
+  "filtered_out": 1
+}

@@ -1,0 +1,27 @@
+{
+  "jobs": [
+    {
+      "id": 9,
+      "source": "indeed",
+      "url": "https://tw.indeed.com/viewjob?jk=abc9",
+      "company": "Onsite Only Co.",
+      "title": "Java Developer",
+      "location": "Kaohsiung",
+      "salary_text": "NT$40,000 per month",
+      "first_seen_at": "2026-10-14T02:00:00Z",
+      "seen_count": 1,
+      "triage_status": "new",
+      "jd_status": "none",
+      "jd_parse_status": "none",
+      "screening": {
+        "score": 22,
+        "reason": null,
+        "hard_filter_passed": false,
+        "hard_filter_reasons": ["location: Kaohsiung is not in your locations"],
+        "matched_items": []
+      }
+    }
+  ],
+  "count": 1,
+  "filtered_out": 0
+}
