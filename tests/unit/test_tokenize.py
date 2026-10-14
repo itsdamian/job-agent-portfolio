@@ -178,3 +178,33 @@ def test_licence_ships_with_the_dictionary():
     licence = files("jobagent.retrieval.resources").joinpath("JIEBA_LICENSE.txt").read_text()
 
     assert "MIT License" in licence
+
+
+# --- Task 10c: full-width input (Taiwanese IMEs) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("C＃", ["csharp"]),
+        ("Ｃ＃", ["csharp"]),
+        ("Ｃ#", ["csharp"]),
+        ("ｃ＋＋", ["cpp"]),
+        ("Ｎｏｄｅ．ｊｓ", ["nodejs"]),
+        ("ＦａｓｔＡＰＩ", ["fastapi"]),
+        ("．ＮＥＴ", ["dotnet"]),
+        ("處理１２０００筆", ["處理", "12000", "筆"]),
+    ],
+)
+def test_full_width_input_is_normalized(text, expected):
+    assert tokenize(text) == expected
+    assert all(token in index_tokens(text) for token in expected)
+
+
+def test_full_width_and_half_width_give_the_same_tokens():
+    half = "以 Celery 與 C# 建立非同步佇列，處理 12000 筆"
+    full = "以 Ｃｅｌｅｒｙ 與 Ｃ＃ 建立非同步佇列，處理 １２０００ 筆"
+
+    assert tokenize(full) == tokenize(half)
+    assert index_tokens(full) == index_tokens(half)
+    assert search_text(full) == search_text(half)

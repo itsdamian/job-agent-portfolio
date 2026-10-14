@@ -11,6 +11,7 @@ Chinese far better than the default Simplified one, plus the technical-term lexi
 import hashlib
 import logging
 import re
+import unicodedata
 from functools import cache
 from importlib.resources import as_file, files
 
@@ -86,16 +87,22 @@ def _clean(tokens: list[str]) -> list[str]:
     return cleaned
 
 
+def _normalize(text: str) -> str:
+    """NFKC then lowercase: full-width input from Taiwanese IMEs ("Ｃ＃", "ｃ＋＋",
+    "ＦａｓｔＡＰＩ") becomes the ASCII spelling the lexicon and PostgreSQL expect."""
+    return unicodedata.normalize("NFKC", text).lower()
+
+
 def tokenize(text: str) -> list[str]:
     """Query tokens: lowercased, precise segmentation, punctuation dropped, PostgreSQL-unsafe
     technical spellings replaced by their plain alias."""
-    return _clean(_tokenizer().lcut(text.lower(), HMM=True))
+    return _clean(_tokenizer().lcut(_normalize(text), HMM=True))
 
 
 def index_tokens(text: str) -> list[str]:
     """Index tokens: like tokenize() but compound words also yield their parts, so a query
     for "佇列" finds text that says "非同步佇列"."""
-    return _clean(_tokenizer().lcut_for_search(text.lower(), HMM=True))
+    return _clean(_tokenizer().lcut_for_search(_normalize(text), HMM=True))
 
 
 def search_text(*parts: str | None) -> str:
