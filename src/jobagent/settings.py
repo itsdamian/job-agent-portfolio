@@ -164,7 +164,7 @@ class Settings(ExperienceSettings):
         return value
 
 
-_GMAIL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+GMAIL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _DOMAIN = re.compile(r"(?=.{1,253}$)[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+")
 
 
@@ -192,7 +192,7 @@ class GmailSettings(BaseSettings):
     @field_validator("gmail_label")
     @classmethod
     def _label_is_plain(cls, value: str) -> str:
-        if not _GMAIL_LABEL.fullmatch(value):
+        if not GMAIL_LABEL.fullmatch(value):
             raise ValueError("must be letters, digits, '-' or '_' (no spaces or search operators)")
         return value
 
