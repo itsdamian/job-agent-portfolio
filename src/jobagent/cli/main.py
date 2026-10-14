@@ -218,3 +218,35 @@ def preference_show() -> None:
         typer.echo("No preferences in the database yet; run `jobagent preference init`.")
         raise typer.Exit(code=1)
     typer.echo(preference.to_yaml(current), nl=False)
+
+
+@experience_app.command("search")
+def experience_search(
+    query: Annotated[str, typer.Argument(help="Search text, e.g. 'Kafka' or '非同步佇列'.")],
+    k: Annotated[int, typer.Option("--k", min=1, max=100, help="Number of results.")] = 10,
+    tag: Annotated[
+        list[str] | None, typer.Option("--tag", help="Only items with this tag (repeatable).")
+    ] = None,
+    include_private: Annotated[
+        bool, typer.Option("--include-private", help="Also private items (ignored in demo mode).")
+    ] = False,
+) -> None:
+    """Hybrid search over active experience items (full-text + vector, RRF)."""
+    try:
+        settings = load_settings()
+        hits = experience.search(settings, query, tags=tag, k=k, include_private=include_private)
+    except experience.EmbedderError as exc:
+        raise _fail(f"embedder: {exc}") from None
+    except (SettingsError, experience.ExperienceDatabaseError, ValueError) as exc:
+        raise _fail(str(exc)) from None
+    if not hits:
+        typer.echo("no results")
+        return
+    for position, hit in enumerate(hits, start=1):
+        lexical = f"#{hit.lexical_rank}" if hit.lexical_rank else "-"
+        vector = f"#{hit.vector_rank}" if hit.vector_rank else "-"
+        snippet = hit.text if len(hit.text) <= 80 else hit.text[:77] + "..."
+        typer.echo(
+            f"{position:>2}. {hit.score:.4f}  {hit.id}  [lexical {lexical}, vector {vector}]  "
+            f"{snippet}"
+        )

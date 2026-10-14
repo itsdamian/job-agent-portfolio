@@ -17,7 +17,7 @@ from importlib.resources import as_file, files
 
 import jieba
 
-from jobagent.core.lexicon.terms import tech_terms
+from jobagent.core.lexicon.terms import english_stopwords, tech_terms
 
 DICTIONARY = "jieba_dict.txt.big"
 DICTIONARY_SHA256 = "b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad"
@@ -78,11 +78,13 @@ def _tokenizer() -> jieba.Tokenizer:
 
 
 def _clean(tokens: list[str]) -> list[str]:
+    """Drop blanks, punctuation and English stop words; map unsafe spellings to aliases."""
     safe = _safe_spellings()
+    stop = english_stopwords()
     cleaned = []
     for token in tokens:
         token = token.strip()
-        if token and _WORDLIKE.search(token):
+        if token and _WORDLIKE.search(token) and token not in stop:
             cleaned.append(safe.get(token, token))
     return cleaned
 

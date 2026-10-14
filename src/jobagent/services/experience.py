@@ -19,6 +19,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from jobagent.core.experience import Document, ExperienceItem, LintIssue, lint_documents
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
+from jobagent.retrieval.search import SearchHit, search_experience
 from jobagent.retrieval.tokenize import search_text
 from jobagent.settings import Settings
 from jobagent.storage.db import first_line, make_engine, scrub_password
@@ -26,12 +27,15 @@ from jobagent.storage.repos import experience as repo
 
 __all__ = [
     "EmbedderError",
+    "ExperienceDatabaseError",
     "ExperienceImportError",
     "ExperienceLintError",
     "ImportResult",
+    "SearchHit",
     "import_experience",
     "lint_experience",
     "load_documents",
+    "search",
 ]
 
 # Same spirit as FileStore keys: lowercase ASCII, so names survive any file system.
@@ -147,8 +151,12 @@ class ExperienceLintError(Exception):
         self.issues = issues
 
 
-class ExperienceImportError(Exception):
-    """The import failed and was rolled back. One line, never contains the password."""
+class ExperienceDatabaseError(Exception):
+    """A database operation failed. One line, never contains the password."""
+
+
+class ExperienceImportError(ExperienceDatabaseError):
+    """The import failed and was rolled back."""
 
 
 @dataclass(frozen=True)
@@ -293,3 +301,32 @@ def _write(
         deleted=len(removed - cited),
         embedded=len(vector_by_id),
     )
+
+
+def search(
+    settings: Settings,
+    query: str,
+    *,
+    tags: list[str] | None = None,
+    k: int = 10,
+    include_private: bool = False,
+    embedder: Embedder | None = None,
+    engine: Engine | None = None,
+) -> list[SearchHit]:
+    """search_experience with configuration applied: demo mode never returns private items."""
+    include_private = include_private and not settings.demo_mode
+    embedder = embedder or embedder_from_settings(settings)
+    own_engine = engine is None
+    engine = engine or make_engine(settings.database_url)
+    try:
+        with engine.begin() as conn:
+            return search_experience(
+                conn, embedder, query, tags=tags, k=k, include_private=include_private
+            )
+    except (SQLAlchemyError, psycopg.Error) as exc:
+        orig = exc.orig if isinstance(exc, DBAPIError) else exc
+        detail = scrub_password(first_line(str(orig)), settings.database_url)
+        raise ExperienceDatabaseError(f"database error: {detail}") from None
+    finally:
+        if own_engine:
+            engine.dispose()

@@ -308,3 +308,32 @@ def test_blank_preference_file_rejected(monkeypatch, value):
 
     with pytest.raises(SettingsError, match="JOBAGENT_PREFERENCE_FILE"):
         load_settings()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("", False), ("  ", False), ("false", False), ("0", False), ("true", True), ("1", True)],
+)
+def test_demo_mode_values(monkeypatch, value, expected):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_DEMO_MODE", value)
+
+    assert load_settings().demo_mode is expected
+
+
+def test_demo_mode_defaults_to_false(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.delenv("JOBAGENT_DEMO_MODE", raising=False)
+
+    assert load_settings().demo_mode is False
+
+
+def test_invalid_demo_mode_is_one_line(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_DEMO_MODE", "maybe")
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_settings()
+
+    assert "\n" not in str(exc_info.value)
+    assert "JOBAGENT_DEMO_MODE" in str(exc_info.value)
