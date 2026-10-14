@@ -100,6 +100,8 @@ class Settings(ExperienceSettings):
     embedder_timeout: float = Field(default=180.0, gt=0, le=600)
     # Must not exceed the embedder service's JOBAGENT_EMBEDDER_MAX_BATCH (64 by default).
     embedder_batch_size: int = Field(default=16, ge=1, le=64)
+    # First-pass screening: how much relevance counts against the search direction (0-1).
+    screen_relevance_weight: float = Field(default=0.6, ge=0, le=1)
 
     @field_validator("database_url")
     @classmethod

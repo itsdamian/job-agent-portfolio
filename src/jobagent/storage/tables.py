@@ -159,3 +159,18 @@ job_preference = Table(
     Column("hard_filters", ARRAY(Text), nullable=False),
     Column("updated_at", DateTime(timezone=True)),
 )
+
+
+job_screening = Table(
+    "job_screening",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("score", Integer, nullable=False),
+    Column("hard_filter_passed", Boolean, nullable=False),
+    Column("hard_filter_reasons", ARRAY(Text), nullable=False),
+    Column("matched_item_ids", ARRAY(Text), nullable=False),
+    Column("reason", Text),
+    Column("screen_version", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True)),
+)

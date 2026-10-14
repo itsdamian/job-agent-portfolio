@@ -337,3 +337,23 @@ def test_invalid_demo_mode_is_one_line(monkeypatch):
 
     assert "\n" not in str(exc_info.value)
     assert "JOBAGENT_DEMO_MODE" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(("value", "weight"), [(None, 0.6), ("0.25", 0.25), ("0", 0.0), ("1", 1.0)])
+def test_screen_relevance_weight(monkeypatch, value, weight):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    if value is None:
+        monkeypatch.delenv("JOBAGENT_SCREEN_RELEVANCE_WEIGHT", raising=False)
+    else:
+        monkeypatch.setenv("JOBAGENT_SCREEN_RELEVANCE_WEIGHT", value)
+
+    assert load_settings().screen_relevance_weight == weight
+
+
+@pytest.mark.parametrize("value", ["-0.1", "1.5", "abc"])
+def test_screen_relevance_weight_must_be_a_share(monkeypatch, value):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("JOBAGENT_SCREEN_RELEVANCE_WEIGHT", value)
+
+    with pytest.raises(SettingsError, match="JOBAGENT_SCREEN_RELEVANCE_WEIGHT"):
+        load_settings()
