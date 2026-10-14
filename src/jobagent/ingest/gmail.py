@@ -139,6 +139,13 @@ def _split_header(header: str) -> list[str] | None:
     return parts
 
 
+_IDENTITY = re.compile(r"[A-Za-z0-9._%+=-]*@?")
+
+
+def _same_or_below(domain: str, parent: str) -> bool:
+    return domain == parent or domain.endswith("." + parent)
+
+
 def dkim_pass_domains(
     auth_results: Sequence[str], *, trusted: Collection[str] = TRUSTED_AUTHSERV_IDS
 ) -> set[str]:
@@ -146,11 +153,17 @@ def dkim_pass_domains(
 
     Only the topmost ``Authentication-Results`` header counts, and only when its server id is
     ``mx.google.com``: the sender can add header lines of its own further down, claiming a pass
-    for any domain, but cannot put one above the receiving server's. Inside that header only a
-    result that *begins* with ``dkim=pass`` counts (not ``x-dkim=pass``, not text inside the
-    quoted value of another result), and its signing domain must be a plain domain written as
-    ``header.d`` or, where Gmail writes only the identity, the domain of ``header.i``.
-    Anything malformed (an open quote or comment) yields nothing.
+    for any domain, but cannot put one above the receiving server's.
+
+    Inside it only the *leading run of dkim results* is read, and reading stops at the first
+    result of any other method (spf, dmarc, arc ...). Gmail writes the dkim results first, and
+    everything after them can carry text the sender chose: Gmail copies the envelope
+    local-part into the spf comment and ``smtp.mailfrom``, where a crafted value can contain
+    quotes and parentheses that make any RFC-conforming reader see a fake result. A result
+    counts only if it begins with ``dkim=pass``, and its signing domain is a plain domain,
+    ``header.d`` or, where Gmail writes only the identity (what it does in practice), the
+    domain of ``header.i``; if both are given the identity's domain must be the signing
+    domain or below it. Anything malformed (an open quote or comment) yields nothing.
     """
     if not auth_results:
         return set()
@@ -162,17 +175,35 @@ def dkim_pass_domains(
     domains: set[str] = set()
     for part in parts[1:]:
         method = _METHOD.match(part)
-        if not method or method.group(1).lower() != "dkim" or method.group(2).lower() != "pass":
+        if not method or method.group(1).lower() != "dkim":
+            break  # nothing after the dkim results is read
+        if method.group(2).lower() != "pass":
             continue
         values: dict[str, str] = {}
         for name, value in _PROPERTY.findall(part[method.end() :]):
             if not value.startswith('"'):  # a signing domain is never a quoted string
                 values.setdefault(name.lower(), value)
-        domain = values.get("header.d") or values.get("header.i", "").rpartition("@")[2]
-        domain = domain.strip(".").lower()
-        if _DOMAIN.fullmatch(domain):
-            domains.add(domain)
+        signer = _signing_domain(values.get("header.d"), values.get("header.i"))
+        if signer:
+            domains.add(signer)
     return domains
+
+
+def _signing_domain(header_d: str | None, header_i: str | None) -> str | None:
+    identity_domain = None
+    if header_i is not None:
+        local, at, domain = header_i.rpartition("@")
+        if not _IDENTITY.fullmatch(local + at) or not _DOMAIN.fullmatch(domain.strip(".")):
+            return None
+        identity_domain = domain.strip(".").lower()
+    if header_d is not None:
+        signer = header_d.strip(".").lower()
+        if not _DOMAIN.fullmatch(signer):
+            return None
+        if identity_domain is not None and not _same_or_below(identity_domain, signer):
+            return None  # the identity must belong to the signing domain
+        return signer
+    return identity_domain
 
 
 # --- credentials ---------------------------------------------------------------------------

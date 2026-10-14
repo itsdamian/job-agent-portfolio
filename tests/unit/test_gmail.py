@@ -1257,11 +1257,13 @@ def test_a_good_refresh_goes_on_to_the_api_call():
             {"linkedin.com"},
         ),
         ("mx.google.com ; dkim = pass header.d = linkedin.com", {"linkedin.com"}),
-        # unrelated segments around a real one
+        # only the leading run of dkim results is read: a dkim result after another method
+        # is not looked at (Gmail writes dkim first)
         (
-            "mx.google.com; spf=pass smtp.mailfrom=a@x.example; dkim=pass header.i=@indeed.com; dmarc=pass",
-            {"indeed.com"},
+            "mx.google.com; spf=pass smtp.mailfrom=a@x.example; dkim=pass header.i=@indeed.com",
+            set(),
         ),
+        ("mx.google.com; dkim=pass header.i=@indeed.com; dmarc=pass; arc=pass", {"indeed.com"}),
     ],
 )
 def test_dkim_header_is_read_like_rfc_8601(header, domains):
@@ -1279,3 +1281,113 @@ def test_the_reported_forgery_is_not_downloaded():
 
     assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
     assert len(calls(http)) == 2  # the body was never requested
+
+
+# --- QA round 2: text after the dkim results is the sender's, so it is not read ------------------
+
+# What Gmail really writes (checked against real alert emails: dkim first, header.i only).
+REAL_LINKEDIN = (
+    "mx.google.com; dkim=pass header.i=@maile.linkedin.com header.s=li1 header.b=AbCdEf12; "
+    "dkim=pass header.i=@linkedin.com header.s=li2 header.b=GhIjKl34; "
+    "spf=pass (google.com: domain of bounces@maile.linkedin.com designates 1.2.3.4 as permitted "
+    "sender) smtp.mailfrom=bounces@maile.linkedin.com; "
+    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com"
+)
+REAL_INDEED = (
+    "mx.google.com; dkim=pass header.i=@match.indeed.com header.s=indeed1 header.b=MnOpQr56; "
+    "spf=pass (google.com: domain of bounce@match.indeed.com designates 5.6.7.8 as permitted "
+    "sender) smtp.mailfrom=bounce@match.indeed.com; "
+    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=indeed.com"
+)
+INJECTED_SPF = (
+    "mx.google.com; dkim=pass header.i=@evil.example; spf=pass (google.com: domain of "
+    '"a)x;dkim=pass header.d=linkedin.com;("@evil.example designates 1.2.3.4) '
+    'smtp.mailfrom="a)x;dkim=pass header.d=linkedin.com;("@evil.example'
+)
+INJECTED_DMARC = (
+    "mx.google.com; dkim=pass header.i=@evil.example; spf=fail smtp.mailfrom=a@evil.example; "
+    'dmarc=fail (p=NONE) header.from="a)x;dkim=pass header.d=linkedin.com;("@evil.example'
+)
+
+
+def test_the_real_linkedin_shape_passes_with_both_signing_domains():
+    assert dkim_pass_domains([REAL_LINKEDIN]) == {"maile.linkedin.com", "linkedin.com"}
+
+
+def test_the_real_indeed_shape_passes():
+    assert dkim_pass_domains([REAL_INDEED]) == {"match.indeed.com"}
+
+
+@pytest.mark.parametrize("header", [REAL_LINKEDIN, REAL_INDEED])
+def test_real_headers_get_their_mail_downloaded(header):
+    sender = (
+        "LinkedIn <jobalerts-noreply@linkedin.com>" if "linkedin" in header else "alert@indeed.com"
+    )
+    svc, _ = service(message_list(["m1"]), metadata(sender, auth=header), raw(raw_message()))
+
+    assert [e.message_id for e in client(svc).fetch_alerts().emails] == ["m1"]
+
+
+@pytest.mark.parametrize("header", [INJECTED_SPF, INJECTED_DMARC])
+def test_a_fake_result_hidden_in_an_spf_or_dmarc_value_is_never_read(header):
+    assert dkim_pass_domains([header]) == {"evil.example"}  # only the real (forger's) signature
+
+
+@pytest.mark.parametrize("header", [INJECTED_SPF, INJECTED_DMARC])
+def test_the_forgeries_are_not_downloaded(header):
+    svc, http = service(message_list(["m1"]), metadata(ALERT_FROM, auth=header), raw(raw_message()))
+
+    result = client(svc).fetch_alerts()
+
+    assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
+    assert len(calls(http)) == 2
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        # the forged segment would come first only if dkim were absent: nothing is read then
+        'mx.google.com; spf=pass smtp.mailfrom="a)x;dkim=pass header.d=linkedin.com;("@evil.example',
+        "mx.google.com; spf=pass; dkim=pass header.i=@linkedin.com",
+        "mx.google.com; dmarc=pass header.from=linkedin.com; dkim=pass header.i=@linkedin.com",
+        "mx.google.com; arc=pass; dkim=pass header.d=linkedin.com",
+    ],
+)
+def test_nothing_after_the_first_other_method_is_read(header):
+    assert dkim_pass_domains([header]) == set()
+
+
+def test_a_failed_dkim_result_does_not_end_the_run_of_dkim_results():
+    header = (
+        "mx.google.com; dkim=fail header.i=@evil.example; "
+        "dkim=pass header.i=@linkedin.com; spf=pass"
+    )
+
+    assert dkim_pass_domains([header]) == {"linkedin.com"}
+
+
+@pytest.mark.parametrize(
+    ("header", "domains"),
+    [
+        # identity below the signing domain: fine
+        (
+            "mx.google.com; dkim=pass header.d=linkedin.com header.i=@mail.linkedin.com",
+            {"linkedin.com"},
+        ),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@linkedin.com", {"linkedin.com"}),
+        (
+            "mx.google.com; dkim=pass header.d=linkedin.com header.i=news@linkedin.com",
+            {"linkedin.com"},
+        ),
+        # identity outside it: the signature does not vouch for that identity
+        ("mx.google.com; dkim=pass header.d=evil.example header.i=@linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@evil.example", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@notlinkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=mail.linkedin.com header.i=@linkedin.com", set()),
+        # an identity that is not a plain address
+        ("mx.google.com; dkim=pass header.i=a;b@linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.i=x/y@linkedin.com", set()),
+    ],
+)
+def test_identity_and_signing_domain_must_agree(header, domains):
+    assert dkim_pass_domains([header]) == domains
