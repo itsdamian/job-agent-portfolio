@@ -9,7 +9,7 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
-HEAD = "0002"
+HEAD = "0003"
 
 TABLES = {
     "experience_item",
@@ -173,3 +173,59 @@ def test_upgrade_repairs_incomplete_0001_salary_rows(empty_db_url, amount, curre
 
     assert database.current_revision(empty_db_url) == HEAD
     assert _salary_row(empty_db_url) == expected
+
+
+def _posting_columns(url: str) -> dict[str, tuple[str, str]]:
+    with psycopg.connect(url) as conn:
+        return {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(
+                "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'job_posting'"
+            )
+        }
+
+
+def test_0003_adds_the_parse_columns_with_defaults_and_drops_them_again(empty_db_url):
+    database.upgrade("0002", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_posting (source, company, title, dedupe_key) "
+            "VALUES ('manual', 'Acme', 'Engineer', 'k')"
+        )
+
+    database.upgrade(url=empty_db_url)
+
+    columns = _posting_columns(empty_db_url)
+    assert columns["jd_parse_status"][0] == "NO"
+    assert columns["jd_parse_issues"][0] == "NO"
+    with psycopg.connect(empty_db_url) as conn:
+        row = conn.execute("SELECT jd_parse_status, jd_parse_issues FROM job_posting").fetchone()
+    assert row == ("pending", [])  # rows from before 0003 start out pending
+
+    database.downgrade("0002", url=empty_db_url)
+    columns = _posting_columns(empty_db_url)
+    assert "jd_parse_status" not in columns and "jd_parse_issues" not in columns
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == HEAD
+
+
+def test_0003_round_trip_loses_nothing_else(empty_db_url):
+    database.upgrade(url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO job_posting (source, company, title, dedupe_key, jd_text, jd_status) "
+            "VALUES ('manual', 'Acme', 'Engineer', 'k', 'Full JD.', 'full')"
+        )
+
+    database.downgrade("0002", url=empty_db_url)
+    database.upgrade(url=empty_db_url)
+
+    with psycopg.connect(empty_db_url) as conn:
+        assert conn.execute(
+            "SELECT jd_text, jd_status, jd_parse_status FROM job_posting"
+        ).fetchone() == (
+            "Full JD.",
+            "full",
+            "pending",
+        )

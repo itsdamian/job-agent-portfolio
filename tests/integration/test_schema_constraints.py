@@ -28,6 +28,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("alert_email", "parse_status"): ("parsed", "partial", "failed"),
     ("job_posting", "jd_status"): ("snippet_only", "full"),
     ("job_posting", "triage_status"): ("new", "seen", "shortlisted", "dismissed"),
+    ("job_posting", "jd_parse_status"): ("pending", "parsed", "needs_review"),
     ("job_requirement", "type"): ("hard", "preferred"),
     ("job_requirement", "category"): (
         "language",
@@ -149,6 +150,8 @@ ENUM_VALUE_CASES = [(t, c, v) for (t, c), values in ENUMS.items() for v in value
 @pytest.mark.parametrize(("table", "column", "value"), ENUM_VALUE_CASES)
 def test_every_allowed_enum_value_is_accepted(conn, table, column, value):
     extra = {"jd_text": "Full JD."} if (column, value) == ("jd_status", "full") else {}
+    if column == "jd_parse_status" and value != "pending":
+        extra = {"jd_status": "full", "jd_text": "Full JD."}
     if column == "salary_period":
         extra = {"min_salary": 60000, "salary_currency": "TWD"}
     assert_accepted(conn, table, **{column: value}, **extra)
@@ -410,4 +413,25 @@ def test_ingest_run_times_far_in_the_future_are_accepted(conn):
         status="succeeded",
         started_at="2099-12-31T23:00:00+00:00",
         finished_at="2099-12-31T23:59:00+00:00",
+    )
+
+
+def test_parse_status_beyond_pending_needs_a_full_jd(conn):
+    for status in ("parsed", "needs_review"):
+        assert_rejected(
+            conn,
+            "ck_job_posting_parsed_has_full_jd",
+            "job_posting",
+            jd_parse_status=status,
+            jd_status="snippet_only",
+        )
+
+
+def test_parse_issues_must_be_a_json_array(conn):
+    assert_accepted(conn, "job_posting", jd_parse_issues=Jsonb([{"reason": "x"}]))
+    assert_rejected(
+        conn, "ck_job_posting_jd_parse_issues_array", "job_posting", jd_parse_issues=Jsonb({"a": 1})
+    )
+    assert_rejected(
+        conn, "ck_job_posting_jd_parse_issues_array", "job_posting", jd_parse_issues=Jsonb("text")
     )
