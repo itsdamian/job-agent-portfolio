@@ -34,6 +34,15 @@ services:
       JOBAGENT_DATA_DIR: /app/data
       JOBAGENT_TIMEZONE: ${JOBAGENT_TIMEZONE:-Asia/Taipei}
       JOBAGENT_AUTH_MODE: ${JOBAGENT_AUTH_MODE:-none}
+      # LLM providers (task 15). Keys default to empty: demo and CI need none.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Bare names pass the value through only when set in the shell or .env; when unset the
+      # variable is absent in the container, so the app's built-in defaults apply.
+      JOBAGENT_MAIN_MODEL:
+      JOBAGENT_SMALL_MODEL:
+      JOBAGENT_JUDGE_MODEL:
+      JOBAGENT_LLM_TIMEOUT:
       # A JOBAGENT_UID with no passwd entry gets HOME=/ (not writable).
       HOME: /tmp
     # Run as the host user so files written to ./data stay owned by them. Docker Desktop on
