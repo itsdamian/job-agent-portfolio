@@ -128,7 +128,15 @@ def years_in_span(span: str) -> set[float]:
     return found
 
 
-def _terms_in(text: str) -> set[str]:
+def term_spellings(name: str) -> frozenset[str]:
+    """Every spelling (case folded) of the lexicon term called ``name``."""
+    for term in tech_terms():
+        if term.name == name:
+            return frozenset(normalize_for_match(s) for s in term.spellings)
+    return frozenset()
+
+
+def terms_in(text: str) -> set[str]:
     """Lexicon terms mentioned in ``text``: whole words for ASCII spellings, substrings for
     spellings with non-ASCII characters (Chinese terms have no word boundaries)."""
     folded = normalize_for_match(text)
@@ -212,7 +220,7 @@ def check_requirement(requirement: Requirement, jd_text: str) -> list[str]:
         problems.append("years_min is not an amount of years stated in source_span")
     if looks_like_instruction(requirement.source_span) or looks_like_instruction(requirement.text):
         problems.append("the requirement reads like an instruction to an AI, not a job requirement")
-    invented = _terms_in(requirement.text) - _terms_in(requirement.source_span)
+    invented = terms_in(requirement.text) - terms_in(requirement.source_span)
     if invented:
         problems.append(f"text names {', '.join(sorted(invented))}, which source_span does not")
     return problems
