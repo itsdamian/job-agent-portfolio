@@ -1,3 +1,4 @@
+# ruff: noqa: E501  (case tables and dated examples read best on one line)
 from datetime import date
 from decimal import Decimal
 
@@ -16,8 +17,10 @@ from jobagent.core.fit import (
     career_window,
     check_judgement,
     check_summary,
+    classify_years,
     count_sentences,
     gap_match,
+    limit_by_cited_roles,
     main_gaps,
     overall_score,
     recommend,
@@ -193,7 +196,7 @@ def test_years_for_a_technology_count_only_roles_tagged_with_it():
     assert match.verdict == "met"
     assert match.evidence_item_ids == ("r-mid", "r-now")
     assert match.source == "dates"
-    assert "4.7 years of Python" in match.reason and "3 required" in match.reason
+    assert match.reason == "Python 4.7 years vs 3 required"
 
 
 def test_years_below_the_requirement_but_over_half_is_partial():
@@ -220,12 +223,12 @@ def test_exactly_half_is_partial_and_exactly_enough_is_met():
 
 
 def test_a_year_requirement_without_a_technology_counts_all_roles():
-    match = years_match(years_req(1, 5, "Professional backend experience"), ROLES, as_of=TODAY)
+    match = years_match(years_req(1, 5, "Professional experience"), ROLES, as_of=TODAY)
 
     # 32 + 30 + 26 = 88 months = 7.3 years
     assert match.verdict == "met"
     assert match.evidence_item_ids == ("r-old", "r-mid", "r-now")
-    assert "professional experience" in match.reason
+    assert match.reason == "professional experience 7.3 years vs 5 required"
 
 
 def test_overlapping_roles_are_counted_once_for_years():
@@ -489,3 +492,181 @@ def test_template_lists_at_most_four_gaps():
 def test_gap_match_helper():
     match = gap_match(ident(9), "Nothing found.", "no_candidates")
     assert (match.requirement_id, match.verdict, match.source) == (9, "gap", "no_candidates")
+
+
+# --- how a years requirement is judged (QA round) ------------------------------------------------
+
+
+def years_requirement(text, span=None, years=5, category="years"):
+    return req(text=text, span=span or text, years_min=years, category=category, type="hard")
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "kind"),
+    [
+        ("5+ years of experience", None, "general"),
+        ("Professional experience", "5+ years of professional experience", "general"),
+        ("3+ years working", "at least 3 years of work experience", "general"),
+        ("三年以上工作經驗", "具備三年以上工作經驗", "general"),
+        ("Python", "3+ years of Python", "technology"),
+        ("Python and Rust", "3+ years of Python and Rust experience", "technology"),
+        ("Python", "At least 3 years using Python", "technology"),
+        ("Postgres", "3 years of PostgreSQL experience", "technology"),
+        # a qualifier the dates cannot answer
+        ("5+ years in payments", "5+ years in payments", "qualified"),
+        ("3+ years leading teams", "3+ years leading teams", "qualified"),
+        ("5 年以上金融業經驗", "5 年以上金融業經驗", "qualified"),
+        (
+            "Backend development",
+            "5+ years of professional backend development experience",
+            "qualified",
+        ),
+        ("Python in payments", "3+ years of Python in payments systems", "qualified"),
+        ("5+ years experience", "5+ years in the banking industry", "qualified"),  # span has it
+        ("Python", "3+ years of Python and team leadership", "qualified"),
+        ("Management", "5 years of management experience", "qualified"),
+    ],
+)
+def test_classify_years(text, span, kind):
+    assert classify_years(years_requirement(text, span)) == kind
+
+
+@pytest.mark.parametrize(
+    "text", ["5+ years in payments", "3+ years leading teams", "5 年以上金融業經驗"]
+)
+def test_qualified_years_are_not_answered_by_dates(text):
+    with pytest.raises(ValueError, match="needs the model"):
+        years_match(ident_req(1, years_requirement(text)), ROLES, as_of=TODAY)
+
+
+def ident_req(i, requirement):
+    return IdentifiedRequirement(i, requirement)
+
+
+def test_every_named_technology_must_have_the_years():
+    both = years_requirement("Python and Rust", "3+ years of Python and Rust", years=3)
+    python_only = ROLES  # python: 56 months, rust: none
+
+    gap = years_match(ident_req(1, both), python_only, as_of=TODAY)
+
+    assert gap.verdict == "gap" and gap.evidence_item_ids == ()
+    assert gap.reason == "Python 4.7, Rust 0.0 years (the least counts) vs 3 required"
+
+    with_rust = [
+        *ROLES,
+        RoleItem("r-rust", ("rust",), date(2025, 1, 1), date(2026, 6, 1)),
+    ]  # 18 months
+    partial = years_match(ident_req(1, both), with_rust, as_of=TODAY)
+
+    assert partial.verdict == "partial"  # 18 of 36 months: the least decides, not the best
+    assert partial.evidence_item_ids == ("r-mid", "r-now", "r-rust")
+
+    enough = [
+        *ROLES,
+        RoleItem("r-rust", ("rust",), date(2022, 1, 1), date(2025, 6, 1)),
+    ]  # 42 months
+    assert years_match(ident_req(1, both), enough, as_of=TODAY).verdict == "met"
+
+
+def test_the_best_technology_does_not_rescue_the_worst():
+    py_rust = years_requirement("Python and Rust", "3+ years of Python and Rust", years=3)
+    roles = [RoleItem("a", ("python",), date(2010, 1, 1), date(2020, 1, 1))]  # 10 years of Python
+
+    assert years_match(ident_req(1, py_rust), roles, as_of=TODAY).verdict == "gap"
+
+
+# --- limiting a model verdict by the cited roles' dates -----------------------------------------------
+
+CITED_ROLES = [
+    RoleItem(
+        "role-logi", ("backend",), date(2019, 7, 1), date(2022, 2, 1), "Demo Freight Co."
+    ),  # 32
+    RoleItem("role-fin", ("backend",), date(2024, 1, 1), date(2024, 12, 1), "Demo Bank"),  # 12
+    RoleItem("role-lead", ("backend",), date(2022, 3, 1), date(2024, 1, 1), "Demo Retail"),  # 23
+]
+
+
+def judged(verdict, ids, *, years, text="5+ years in payments"):
+    identified = ident_req(1, years_requirement(text, years=years))
+    match = (
+        Match(1, verdict, tuple(ids), "Related work shown.", "model")
+        if ids
+        else gap_match(identified, "Nothing shows it.", "model")
+    )
+    cands = [
+        cand("role-logi", kind="role"),
+        cand("ach-bank", kind="achievement"),
+        Candidate(
+            "ach-bank", "achievement", "Demo Bank", "Built payment flows.", ("payments",), "done"
+        ),
+    ]
+    return identified, match, cands
+
+
+def test_met_with_too_few_years_in_the_cited_roles_becomes_partial():
+    identified, match, cands = judged("met", ["role-logi"], years=5)  # 32 months of 60
+
+    limited = limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY)
+
+    assert limited.verdict == "partial" and limited.evidence_item_ids == ("role-logi",)
+    assert limited.reason.endswith("(The cited roles cover 2.7 of the 5 years required.)")
+    assert limited.source == "model"
+
+
+def test_under_half_the_years_becomes_a_gap_without_evidence():
+    identified, match, cands = judged(
+        "met", ["ach-bank"], years=5
+    )  # achievement at Demo Bank: 12 months
+
+    limited = limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY)
+
+    assert limited.verdict == "gap" and limited.evidence_item_ids == ()
+    assert "cover 1.0 of the 5 years" in limited.reason
+
+
+def test_a_partial_verdict_under_half_the_years_becomes_a_gap():
+    identified, match, cands = judged("partial", ["ach-bank"], years=5)
+
+    assert limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY).verdict == "gap"
+
+
+def test_a_partial_verdict_with_half_the_years_stays_partial():
+    identified, match, cands = judged("partial", ["role-logi"], years=5)
+
+    limited = limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY)
+
+    assert limited == match  # untouched
+
+
+def test_enough_years_leave_met_alone():
+    identified, match, cands = judged("met", ["role-logi"], years=2)  # 32 months >= 24
+
+    assert limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY) == match
+
+
+def test_evidence_without_any_dated_role_cannot_support_the_years():
+    identified, match, _ = judged("met", ["skill-x"], years=3)
+    skill = Candidate("skill-x", "skill", None, "Knows payments.", ("payments",), "done")
+
+    limited = limit_by_cited_roles(identified, match, [skill], CITED_ROLES, as_of=TODAY)
+
+    assert limited.verdict == "gap"
+
+
+def test_several_cited_roles_are_added_without_double_counting():
+    identified, match, cands = judged("met", ["role-logi", "role-lead"], years=5)
+
+    # 32 + 23 months, no overlap: 55 months = 4.6 years of 5 -> partial
+    limited = limit_by_cited_roles(identified, match, cands, CITED_ROLES, as_of=TODAY)
+
+    assert limited.verdict == "partial" and "4.6 of the 5 years" in limited.reason
+
+
+def test_a_requirement_without_years_or_a_gap_verdict_is_untouched():
+    plain = ident_req(1, req(text="Payments"))
+    match = Match(1, "met", ("role-logi",), "ok", "model")
+    assert (
+        limit_by_cited_roles(plain, match, [cand("role-logi")], CITED_ROLES, as_of=TODAY) == match
+    )
+    identified, gap, cands = judged("gap", [], years=5)
+    assert limit_by_cited_roles(identified, gap, cands, CITED_ROLES, as_of=TODAY) == gap

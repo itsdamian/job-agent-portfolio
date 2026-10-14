@@ -32,7 +32,9 @@ from jobagent.core.fit import (
     career_window,
     check_judgement,
     check_summary,
+    classify_years,
     gap_match,
+    limit_by_cited_roles,
     main_gaps,
     overall_score,
     recommend,
@@ -105,7 +107,8 @@ def assess_fit(
     matches: dict[int, Match] = {}
     to_judge: list[tuple[IdentifiedRequirement, list[Candidate]]] = []
     for identified in matchable:
-        if identified.requirement.years_min is not None:
+        years_min = identified.requirement.years_min
+        if years_min is not None and classify_years(identified.requirement) != "qualified":
             matches[identified.id] = years_match(identified, roles, as_of=as_of)
             continue
         candidates = [_candidate(hit) for hit in search(identified.requirement.text)]
@@ -117,7 +120,9 @@ def assess_fit(
         else:
             to_judge.append((identified, candidates))
 
-    matches.update(_judge(provider, judge_prompt, to_judge, model=model, usages=usages))
+    matches.update(
+        _judge(provider, judge_prompt, to_judge, roles, model=model, as_of=as_of, usages=usages)
+    )
 
     ordered = [(r.requirement, matches[r.id]) for r in matchable]
     window, recent_years, total_years = career_window(
@@ -166,8 +171,10 @@ def _judge(
     provider: LLMProvider,
     prompt: Prompt,
     pending: Pending,
+    roles: Sequence[RoleItem],
     *,
     model: str,
+    as_of: date,
     usages: list[LLMUsage],
 ) -> dict[int, Match]:
     """Verdicts for ``pending``: one batched call, then one retry for the requirements whose
@@ -191,7 +198,7 @@ def _judge(
             problems = {r.id: ["the answer could not be read"] for r, _ in remaining}
             continue
         usages.append(result.usage)
-        found, problems = _check_batch(result.output.judgements, remaining)
+        found, problems = _check_batch(result.output.judgements, remaining, roles, as_of)
         accepted.update(found)
         remaining = [entry for entry in remaining if entry[0].id not in accepted]
     for identified, _ in remaining:
@@ -212,6 +219,7 @@ def _judge_blocks(pending: Pending, problems: dict[int, list[str]]) -> list[User
             "type": identified.requirement.type,
             "category": identified.requirement.category,
             "source_span": identified.requirement.source_span,
+            "years_min": identified.requirement.years_min,
             "candidates": [
                 {
                     "id": c.id,
@@ -247,7 +255,7 @@ def _judge_blocks(pending: Pending, problems: dict[int, list[str]]) -> list[User
 
 
 def _check_batch(
-    judgements: Sequence[Judgement], pending: Pending
+    judgements: Sequence[Judgement], pending: Pending, roles: Sequence[RoleItem], as_of: date
 ) -> tuple[dict[int, Match], dict[int, list[str]]]:
     """Split the model's answer into accepted matches and per-requirement problems."""
     by_index: dict[int, list[Judgement]] = {}
@@ -266,7 +274,10 @@ def _check_batch(
             if issues:
                 problems[identified.id] = issues
             else:
-                accepted[identified.id] = accept_judgement(identified, given[0], candidates)
+                match = accept_judgement(identified, given[0], candidates)
+                accepted[identified.id] = limit_by_cited_roles(
+                    identified, match, candidates, roles, as_of=as_of
+                )
     return accepted, problems
 
 

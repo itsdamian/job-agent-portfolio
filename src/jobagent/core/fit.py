@@ -29,10 +29,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from jobagent.core.requirements import (
     Requirement,
     looks_like_instruction,
+    normalize_for_match,
     term_spellings,
     terms_in,
 )
-from jobagent.core.years import CareerWindow, Period, choose_window, compute_tenure
+from jobagent.core.years import (
+    CareerWindow,
+    Period,
+    choose_window,
+    compute_tenure,
+    months_to_years,
+)
 
 Verdict = Literal["met", "partial", "gap"]
 Recommendation = Literal["apply", "apply_as_practice", "skip"]
@@ -81,12 +88,13 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class RoleItem:
-    """What tenure needs from a role: when, and what it was tagged with."""
+    """What tenure needs from a role: when, where, and what it was tagged with."""
 
     id: str
     tags: tuple[str, ...]
     period_start: date
     period_end: date | None  # None = ongoing
+    org: str | None = None
 
 
 class Judgement(BaseModel):
@@ -179,34 +187,143 @@ def gap_match(identified: IdentifiedRequirement, reason: str, source: MatchSourc
     return Match(identified.id, "gap", (), reason, source)
 
 
-# --- years requirements come from dates ---------------------------------------------------------
+# --- years come from dates ---------------------------------------------------------------------
+
+YearsKind = Literal["general", "technology", "qualified"]
+
+# Words that say nothing about *what* the years were spent on.
+_GENERIC_WORDS = frozenset(
+    """a an the of in on with using and or for to at least minimum min more than plus over
+    year years yr yrs experience experienced professional professionally relevant work working
+    total overall hands-on practical proven strong solid demonstrated extensive""".split()
+)
+_GENERIC_CJK = (
+    "年資",
+    "以上",
+    "工作",
+    "經驗",
+    "相關",
+    "專業",
+    "資歷",
+    "至少",
+    "具備",
+    "擁有",
+    "年",
+)
+_CJK = re.compile(r"[\u3400-\u9fff]")
+_WORD = re.compile(r"[a-z][a-z-]*")
+
+
+def _has_qualifier(text: str) -> bool:
+    """Anything in ``text`` besides numbers, years wording, generic words and lexicon terms."""
+    folded = normalize_for_match(text)
+    for term in terms_in(text):
+        for spelling in sorted(term_spellings(term), key=len, reverse=True):
+            folded = re.sub(rf"(?<![a-z0-9]){re.escape(spelling)}(?![a-z0-9])", " ", folded)
+    for word in _GENERIC_CJK:
+        folded = folded.replace(word, " ")
+    folded = re.sub(r"[一二兩三四五六七八九十]", " ", folded)  # numerals in "三年以上"
+    if _CJK.search(folded):
+        return True
+    return any(word not in _GENERIC_WORDS for word in _WORD.findall(folded))
+
+
+def classify_years(requirement: Requirement) -> YearsKind:
+    """How a requirement with ``years_min`` is judged.
+
+    general: only a number of years of work ("5+ years of experience"): all roles count.
+    technology: years of named technologies and nothing else ("3+ years Python and Rust").
+    qualified: years of something dates cannot tell (an industry, leading teams, "backend"):
+    the model judges it from evidence and code then checks the cited roles' dates.
+    Both the short text and the quoted span must be free of qualifiers.
+    """
+    terms = terms_in(requirement.text)
+    if _has_qualifier(requirement.text) or _has_qualifier(requirement.source_span):
+        return "qualified"
+    return "technology" if terms else "general"
+
+
+def _role_months(roles: Sequence[RoleItem], as_of: date) -> int:
+    return compute_tenure(
+        [Period(r.period_start, r.period_end) for r in roles], as_of=as_of
+    ).total_months
+
+
+def _years_verdict(months: int, required: Decimal) -> Verdict:
+    if months >= required * 12:
+        return "met"
+    if months > 0 and Decimal(months) / 12 >= required * PARTIAL_YEARS_SHARE:
+        return "partial"
+    return "gap"
 
 
 def years_match(
     identified: IdentifiedRequirement, roles: Sequence[RoleItem], *, as_of: date
 ) -> Match:
-    """Verdict for a requirement that states a number of years, from the roles' dates.
+    """Verdict for a general or technology years requirement, from the roles' dates.
 
-    With a technology named in the requirement only roles tagged with it count; otherwise all
-    roles do. Overlapping roles are counted once. Not the model's call.
+    General: all roles count. Technology: every named technology must have the years, so the
+    verdict follows the one with the least (Python and Rust means both). Overlapping roles are
+    counted once. Not the model's call.
     """
     requirement = identified.requirement
     assert requirement.years_min is not None
-    terms = sorted(terms_in(requirement.text))
-    wanted = {spelling for name in terms for spelling in term_spellings(name)}
-    chosen = [role for role in roles if not wanted or wanted & {t.casefold() for t in role.tags}]
-    tenure = compute_tenure([Period(r.period_start, r.period_end) for r in chosen], as_of=as_of)
-    label = ", ".join(terms) if terms else "professional experience"
+    kind = classify_years(requirement)
+    if kind == "qualified":
+        raise ValueError("a qualified years requirement needs the model")
     required = Decimal(str(requirement.years_min))
-    have = Decimal(tenure.total_months) / 12
-    evidence = tuple(r.id for r in chosen)
     needed = format(required.normalize(), "f")
-    facts = f"{tenure.total_years} years of {label} in {len(chosen)} role(s) vs {needed} required"
-    if tenure.total_months >= required * 12:
-        return Match(identified.id, "met", evidence, facts, "dates")
-    if tenure.total_months > 0 and have >= required * PARTIAL_YEARS_SHARE:
-        return Match(identified.id, "partial", evidence, facts, "dates")
-    return Match(identified.id, "gap", (), facts, "dates")
+    if kind == "general":
+        groups = {"professional experience": list(roles)}
+    else:
+        groups = {}
+        for name in sorted(terms_in(requirement.text)):
+            wanted = term_spellings(name)
+            groups[name] = [r for r in roles if wanted & {t.casefold() for t in r.tags}]
+    months = {label: _role_months(group, as_of) for label, group in groups.items()}
+    least = min(months.values())
+    verdict = _years_verdict(least, required)
+    shown = ", ".join(f"{label} {months_to_years(m)}" for label, m in months.items())
+    detail = f"{shown} years" if len(months) == 1 else f"{shown} years (the least counts)"
+    facts = f"{detail} vs {needed} required"
+    if verdict == "gap":
+        return Match(identified.id, "gap", (), facts, "dates")
+    evidence = tuple(dict.fromkeys(r.id for group in groups.values() for r in group))
+    return Match(identified.id, verdict, evidence, facts, "dates")
+
+
+def limit_by_cited_roles(
+    identified: IdentifiedRequirement,
+    match: Match,
+    candidates: Sequence[Candidate],
+    roles: Sequence[RoleItem],
+    *,
+    as_of: date,
+) -> Match:
+    """For a qualified years requirement the model judged from evidence: the years its cited
+    evidence covers cannot be less than the requirement says. The cited items' roles (the item
+    itself if it is a role, else the roles at the same organisation) are measured; short of the
+    requirement met becomes partial, short of half it becomes a gap."""
+    years_min = identified.requirement.years_min
+    if years_min is None or match.verdict == "gap":
+        return match
+    by_id = {c.id: c for c in candidates}
+    orgs = {by_id[i].org.casefold() for i in match.evidence_item_ids if i in by_id and by_id[i].org}
+    cited = [
+        r for r in roles if r.id in match.evidence_item_ids or (r.org and r.org.casefold() in orgs)
+    ]
+    months = _role_months(cited, as_of)
+    required = Decimal(str(years_min))
+    limit = _years_verdict(months, required)
+    order = {"gap": 0, "partial": 1, "met": 2}
+    if order[limit] >= order[match.verdict]:
+        return match
+    needed = format(required.normalize(), "f")
+    note = f"(The cited roles cover {months_to_years(months)} of the {needed} years required.)"
+    reason = f"{match.reason} {note}"
+    if limit == "gap":
+        return Match(match.requirement_id, "gap", (), reason, match.source)
+    return Match(match.requirement_id, limit, match.evidence_item_ids, reason, match.source)
 
 
 def required_years(requirements: Sequence[Requirement]) -> float | None:

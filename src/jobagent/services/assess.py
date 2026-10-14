@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy import Engine
+from sqlalchemy.exc import IntegrityError
 
 from jobagent.agents.fit import JUDGE_PROMPT, SUMMARY_PROMPT, FitResult, assess_fit
 from jobagent.core.fit import AssessmentError
@@ -23,6 +24,11 @@ class PostingNotFoundError(LookupError):
 
 class NoRequirementsError(AssessmentError):
     """The posting has no stored requirements: parse its job description first."""
+
+
+class RequirementsChangedError(AssessmentError):
+    """The posting's requirements were replaced while the assessment ran (a new JD was
+    pasted); nothing was stored. Run the assessment again."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,20 +87,26 @@ def assess_posting(
             model=llm_settings.main_model,
             as_of=as_of,
         )
-        with engine.begin() as conn:
-            assessment_id = repo.insert_assessment(
-                conn,
-                posting_id,
-                overall_score=result.overall_score,
-                recommendation=result.recommendation,
-                summary=result.summary,
-                window=result.career_window,
-                recent_years=result.recent_years,
-                total_years=result.total_years,
-                model=result.model,
-                prompt_version=result.prompt_version,
-                matches=result.matches,
-            )
+        try:
+            with engine.begin() as conn:
+                assessment_id = repo.insert_assessment(
+                    conn,
+                    posting_id,
+                    overall_score=result.overall_score,
+                    recommendation=result.recommendation,
+                    summary=result.summary,
+                    window=result.career_window,
+                    recent_years=result.recent_years,
+                    total_years=result.total_years,
+                    model=result.model,
+                    prompt_version=result.prompt_version,
+                    matches=result.matches,
+                )
+        except IntegrityError:
+            # the only foreign keys here point at the posting and its requirements
+            raise RequirementsChangedError(
+                "the posting's requirements changed during the assessment; run it again"
+            ) from None
         return AssessmentRecord(assessment_id, result)
     finally:
         if own_engine:

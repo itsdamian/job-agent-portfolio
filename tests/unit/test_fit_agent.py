@@ -531,3 +531,80 @@ def test_instructions_inside_a_requirement_are_data_and_the_checks_still_apply(p
     lowered = sent.lower()
     assert "ignore all previous instructions" in lowered  # present, inside the data block
     assert lowered.index("ignore all previous") > lowered.index("<untrusted_data")
+
+
+# --- years that dates alone cannot answer (QA round) ---------------------------------------------
+
+LOGISTICS = [RoleItem("role-logi", ("backend",), date(2019, 7, 1), date(2022, 2, 1), "Demo Co")]
+SHIPPING = hit("ach-1", "Built the shipment tracking API.", ["backend"])
+
+
+def qualified(text, category, years, span=None):
+    return requirement(text, category=category, years_min=years, span=span or text)
+
+
+@pytest.mark.parametrize(
+    ("req", "verdict"),
+    [
+        (qualified("5+ years in payments", "domain", 5), "partial"),  # 32 of 60 months
+        (qualified("3+ years leading teams", "soft_skill", 3), "partial"),  # 32 of 36 months
+        (qualified("5 年以上金融業經驗", "years", 5), "partial"),
+        (qualified("10+ years in payments", "domain", 10), "gap"),  # 32 of 120: under half
+    ],
+)
+def test_years_with_a_qualifier_go_to_the_model_and_are_limited_by_the_cited_roles(
+    prompts, req, verdict
+):
+    fake = FakeProvider()
+    fake.register(Judgements(judgements=[J(0, "met", ["ach-1"], "Related backend work.")]))
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Related")))
+    search = Searcher({req.text: [SHIPPING]})
+
+    result = run(fake, prompts, reqs(req), search, roles=LOGISTICS)
+
+    (match,) = result.matches
+    assert match.verdict == verdict and match.source == "model"
+    assert "cited roles cover" in match.reason
+    # the model did get to see it, with the years the code will check
+    (call,) = judge_calls(fake)
+    sent = payload(call)["requirements"][0]
+    assert sent["text"] == req.text and sent["years_min"] == req.years_min
+    assert search.queries == [req.text]
+
+
+def test_a_qualified_years_requirement_judged_gap_by_the_model_stays_a_gap(prompts):
+    fake = FakeProvider()
+    fake.register(Judgements(judgements=[J(0, "gap", [], "Nothing shows payments work.")]))
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Payments")))
+    req = qualified("5+ years in payments", "domain", 5)
+
+    result = run(fake, prompts, reqs(req), Searcher({req.text: [SHIPPING]}), roles=LOGISTICS)
+
+    assert result.matches[0].verdict == "gap"
+
+
+def test_enough_cited_years_keep_the_models_met(prompts):
+    fake = FakeProvider()
+    fake.register(Judgements(judgements=[J(0, "met", ["ach-1"], "Related backend work.")]))
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Related")))
+    req = qualified("2+ years in payments", "domain", 2)
+
+    result = run(fake, prompts, reqs(req), Searcher({req.text: [SHIPPING]}), roles=LOGISTICS)
+
+    assert result.matches[0].verdict == "met"
+    assert "cited roles" not in result.matches[0].reason
+
+
+def test_every_named_technology_needs_the_years_not_just_one_of_them(prompts):
+    fake = FakeProvider()
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Rust")))
+    req = requirement(
+        "Python and Rust", category="years", years_min=3, span="3+ years of Python and Rust"
+    )
+
+    result = run(fake, prompts, reqs(req), Searcher({}))  # ROLES: 4.7 years of Python, no Rust
+
+    (match,) = result.matches
+    assert (match.verdict, match.source) == ("gap", "dates")
+    assert judge_calls(fake) == []
+    assert "the least counts" in match.reason

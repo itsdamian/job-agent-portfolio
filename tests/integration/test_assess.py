@@ -307,3 +307,38 @@ def test_demo_mode_ignores_include_private(db_url, engine):
             )
         }
     assert private and not (set(judge.offered.get("Kafka", [])) & private)
+
+
+def test_requirements_replaced_while_assessing_give_a_typed_error(db_url, engine):
+    posting_id = add_posting(engine, REQUIREMENTS)
+
+    class ReplacesTheJdMidway(ReadingJudge):
+        def structured(self, system, user_blocks, schema, **kwargs):
+            if schema is Judgements:  # a new JD lands while the model is judging
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("DELETE FROM job_requirement WHERE posting_id = :p"), {"p": posting_id}
+                    )
+            return super().structured(system, user_blocks, schema, **kwargs)
+
+    with pytest.raises(assess_service.RequirementsChangedError, match="run it again"):
+        assess_service.assess_posting(
+            Settings(database_url=db_url),
+            LLMSettings(),
+            ReplacesTheJdMidway(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            engine=engine,
+        )
+
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM fit_assessment")).scalar_one() == 0
+
+
+def test_roles_carry_their_organisation(db_url, engine):
+    with engine.connect() as conn:
+        roles = repo.list_roles(conn, include_private=False)
+
+    assert {r.id: r.org for r in roles}["dfc-role-backend"] == "Demo Freight Co."
