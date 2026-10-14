@@ -1,0 +1,25 @@
+Senior Backend Engineer - Payments Platform
+Northwind Logistics (fictional company), Taipei or remote within Taiwan
+
+About the role
+You will design and run the services that move money between our merchants and carriers.
+
+What you will do
+- Build and operate event-driven services in Python and FastAPI.
+- Design PostgreSQL schemas and keep queries fast under load.
+- Mentor junior engineers and review code.
+
+Requirements
+- 5+ years of professional backend development experience.
+- Strong Python; you must be comfortable with FastAPI or a similar framework.
+- Experience with PostgreSQL and message queues such as Kafka or RabbitMQ.
+- Fluent English, both written and spoken.
+- Must be eligible to work in Taiwan; we do not sponsor visas.
+
+Nice to have
+- Kubernetes experience is a plus.
+- Familiarity with payment systems or fintech is preferred.
+- Experience with Terraform.
+
+Benefits
+Flexible hours, 15 days of annual leave, and a learning budget.
