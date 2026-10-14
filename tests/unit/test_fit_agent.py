@@ -608,3 +608,35 @@ def test_every_named_technology_needs_the_years_not_just_one_of_them(prompts):
     assert (match.verdict, match.source) == ("gap", "dates")
     assert judge_calls(fake) == []
     assert "the least counts" in match.reason
+
+
+# --- 34b: OR wordings are decided by dates alone; unclear ones go to the model -------------------
+
+
+def test_python_or_go_is_met_by_python_alone_without_a_model_call(prompts):
+    fake = FakeProvider()
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Go")))
+    req = requirement(
+        "Python or Go", category="years", years_min=3, span="3+ years of Python or Go"
+    )
+
+    result = run(fake, prompts, reqs(req), Searcher({}))
+
+    (match,) = result.matches
+    assert (match.verdict, match.source) == ("met", "dates")
+    assert judge_calls(fake) == []
+
+
+def test_an_unclear_list_of_technologies_goes_to_the_model_and_is_limited_by_dates(prompts):
+    fake = FakeProvider()
+    fake.register(Judgements(judgements=[J(0, "met", ["ach-1"], "Related backend work.")]))
+    fake.register(Summary(summary=SUMMARY_PY.replace("Python", "Related")))
+    req = requirement("Python, Go", category="years", years_min=5, span="5+ years of Python, Go")
+
+    result = run(fake, prompts, reqs(req), Searcher({req.text: [SHIPPING]}), roles=LOGISTICS)
+
+    (match,) = result.matches
+    assert (
+        match.source == "model" and match.verdict == "partial"
+    )  # 32 of 60 months in the cited role
+    assert len(judge_calls(fake)) == 1

@@ -342,3 +342,32 @@ def test_roles_carry_their_organisation(db_url, engine):
         roles = repo.list_roles(conn, include_private=False)
 
     assert {r.id: r.org for r in roles}["dfc-role-backend"] == "Demo Freight Co."
+
+
+def test_the_requirements_changed_error_leaves_no_database_error_behind(db_url, engine):
+    posting_id = add_posting(engine, REQUIREMENTS)
+
+    class ReplacesTheJdMidway(ReadingJudge):
+        def structured(self, system, user_blocks, schema, **kwargs):
+            if schema is Judgements:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("DELETE FROM job_requirement WHERE posting_id = :p"), {"p": posting_id}
+                    )
+            return super().structured(system, user_blocks, schema, **kwargs)
+
+    with pytest.raises(assess_service.RequirementsChangedError) as caught:
+        assess_service.assess_posting(
+            Settings(database_url=db_url),
+            LLMSettings(),
+            ReplacesTheJdMidway(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            engine=engine,
+        )
+
+    error = caught.value
+    assert error.__cause__ is None and error.__context__ is None
+    assert "INSERT" not in str(error) and "requirement_match" not in str(error)
