@@ -285,3 +285,41 @@ def test_distinct_matches_beat_repeated_matches(postgres_admin_url, tmp_path):
 
     lexical = sorted((h for h in hits if h.lexical_rank), key=lambda h: h.lexical_rank)
     assert [h.id for h in lexical] == ["kafka-redis", "rep-kafka"]
+
+
+# --- Task 11b: English plurals ---------------------------------------------------------------
+
+
+def lexical_ids(conn, query):
+    return {h.id for h in search(conn, query, k=100) if h.lexical_rank}
+
+
+def test_plural_query_finds_singular_text(conn):
+    # skill-messaging says "task queues"; dfc-celery-queue is tagged async-queue.
+    assert {"skill-messaging", "dfc-celery-queue"} <= lexical_ids(conn, "queues")
+
+
+def test_singular_query_finds_plural_text(conn):
+    assert "skill-messaging" in lexical_ids(conn, "queue")
+
+
+def test_mentoring_junior_engineers_finds_engineer_items(conn):
+    # The seed says "Backend engineer ..."; before plural reduction "engineers" matched none.
+    assert "dfc-role-backend" in lexical_ids(conn, "mentoring junior engineers")
+
+
+def test_uppercase_it_is_searchable(conn):
+    from sqlalchemy import text
+
+    from jobagent.retrieval.tokenize import search_text
+
+    conn.execute(
+        text("UPDATE experience_item SET search_text = :t WHERE id = 'skill-docker'"),
+        {"t": search_text("Ran the IT support desk")},
+    )
+
+    assert "skill-docker" in lexical_ids(conn, "IT support")
+    # lower-case "it" is a stop word: only "support" is left, which still matches, but
+    # the query "it" alone matches nothing
+    assert lexical_ids(conn, "it") == set()
+    assert "skill-docker" in lexical_ids(conn, "IT")
