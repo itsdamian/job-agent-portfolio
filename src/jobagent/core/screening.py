@@ -46,7 +46,7 @@ _ONSITE = re.compile(r"\bon[\s-]?site\b|in[\s-]office|現場|到辦公室")
 # "not a fully remote role", "非遠端", "不是遠端", "無遠端", "不提供遠端".
 _NEGATION = re.compile(
     r"(?:\bnot\s+(?:a\s+|an\s+|really\s+)?|\bno\s+|\bnon[-\s]?|\bnever\s+|\bwithout\s+"
-    r"|非|不是|不提供|不接受|不需要|不需|不用|沒有|没有|無|免|不)\s*(?:fully\s+|completely\s+|100%\s*)?$"
+    r"|非|不是|不提供|不接受|不需要|不需|無需|无需|不用|沒有|没有|無|免|不)\s*(?:fully\s+|completely\s+|100%\s*)?$"
 )
 _NEGATION_WINDOW = 24
 

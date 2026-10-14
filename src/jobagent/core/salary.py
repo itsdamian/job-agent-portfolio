@@ -50,7 +50,7 @@ _AMBIGUOUS_SYMBOL = re.compile(r"[¥$]")
 _NOT_PAY = re.compile(r"\b40[13][kb]\b")
 _UNIT_AFTER = re.compile(
     r"\s*(?:%|days?\b|weeks?\b|years?\b|yrs?\b|months\b|hours?\b|hrs?\b|天|日|週|周|個月|"
-    r"年(?!薪)|小時|人|employees?\b|people\b|staff\b)"
+    r"年(?![薪終终資资])|小時|人|employees?\b|people\b|staff\b)"
 )
 
 
@@ -65,26 +65,64 @@ def parse_salary(text: str | None) -> SalaryRange | None:
         return None
     folded = _NOT_PAY.sub(" ", unicodedata.normalize("NFKC", text).casefold())
     currencies = {code for code, pattern in _CURRENCIES if pattern.search(folded)}
-    periods = {name for name, pattern in _PERIODS if pattern.search(folded)}
-    if len(currencies) != 1 or len(periods) != 1:
+    if len(currencies) != 1:
+        return None
+    found = _amounts(folded)
+    periods = _periods(folded, found)
+    if len(periods) != 1:
         return None
     (currency,) = currencies
     (period,) = periods
-    amounts: list[Decimal] = []
-    for match in _AMOUNT.finditer(folded):
-        if folded[: match.start()].rstrip().endswith("+"):  # "+ 15 days", "+ 401k"
-            continue
-        if _UNIT_AFTER.match(folded, match.end()):
-            continue
-        value = Decimal(match.group(1).replace(",", ""))
-        unit = match.group(2)
-        if unit:
-            value *= _SCALE[unit.lower()]
-        if 0 < value < MAX_PLAUSIBLE and _plausible(value, period, currency):
-            amounts.append(value)
+    amounts = [v for _, v in found if 0 < v < MAX_PLAUSIBLE and _plausible(v, period, currency)]
     if not amounts:
         return None
     return SalaryRange(min(amounts), max(amounts), currency, period)
+
+
+# Clause breaks: punctuation, but not the comma inside "60,000".
+_CLAUSE_BREAK = re.compile(r"(?<!\d),|,(?!\d)|[，。;；、\n|]")
+_RANGE_SEPARATOR = re.compile(r"\s*(?:-|–|—|~|〜|至|到|to)\s*$")
+
+
+def _amounts(folded: str) -> list[tuple[int, Decimal]]:
+    """(position, value) of every figure that can be pay. "60-80k" is 60k to 80k."""
+    matches = [
+        m
+        for m in _AMOUNT.finditer(folded)
+        if not folded[: m.start()].rstrip().endswith("+")  # "+ 15 days", "+ 401k"
+        and not _UNIT_AFTER.match(folded, m.end())
+    ]
+    found: list[tuple[int, Decimal]] = []
+    for i, match in enumerate(matches):
+        unit = match.group(2)
+        if unit is None and i + 1 < len(matches) and "," not in match.group(1):
+            following = matches[i + 1]
+            if following.group(2) and _RANGE_SEPARATOR.search(
+                folded[match.end() : following.start()]
+            ):
+                unit = following.group(2)  # the unit written once, after the range
+        value = Decimal(match.group(1).replace(",", ""))
+        if unit:
+            value *= _SCALE[unit.lower()]
+        found.append((match.start(), value))
+    return found
+
+
+def _periods(folded: str, found: list[tuple[int, Decimal]]) -> set[str]:
+    """The pay periods named in clauses that contain a figure: "每年調薪" or "review yearly"
+    next to the pay say nothing about the pay itself. When no such clause names one, any
+    period in the text counts (unusual punctuation)."""
+    positions = [pos for pos, _ in found]
+    in_pay_clauses: set[str] = set()
+    start = 0
+    for end in [m.start() for m in _CLAUSE_BREAK.finditer(folded)] + [len(folded)]:
+        if any(start <= pos < end for pos in positions):
+            clause = folded[start:end]
+            in_pay_clauses |= {n for n, pattern in _PERIODS if pattern.search(clause)}
+        start = end + 1
+    if in_pay_clauses:
+        return in_pay_clauses
+    return {name for name, pattern in _PERIODS if pattern.search(folded)}
 
 
 def _plausible(amount: Decimal, period: str, currency: str) -> bool:

@@ -13,9 +13,9 @@ from functools import cache
 # (code, aliases). Aliases are matched after 臺 -> 台; longer ones win over shorter ones.
 CITIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("newtaipei", ("new taipei", "newtaipei", "新北")),
-    ("taipei", ("taipei", "台北")),
+    ("taipei", ("taipei", "台北", "neihu", "內湖", "内湖", "nangang", "南港")),
     ("taoyuan", ("taoyuan", "桃園")),
-    ("hsinchu", ("hsinchu", "新竹")),
+    ("hsinchu", ("hsinchu", "zhubei", "新竹", "竹北")),
     ("taichung", ("taichung", "台中")),
     ("tainan", ("tainan", "台南")),
     ("kaohsiung", ("kaohsiung", "高雄")),

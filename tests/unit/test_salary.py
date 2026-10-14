@@ -116,11 +116,62 @@ def test_clock_times_and_abbreviations_are_not_periods(text):
     assert parse_salary(text) is None
 
 
-def test_a_monthly_amount_with_yearly_wording_elsewhere_is_unknown():
-    assert parse_salary("NT$60,000 per month, annual review") is None
+def test_yearly_wording_in_another_clause_does_not_change_the_pay_period():
+    parsed = parse_salary("NT$60,000 per month, annual review")
+
+    assert parsed is not None and parsed.period == "month"
 
 
 def test_an_annual_figure_written_with_the_year_sign_after_it_still_reads():
     parsed = parse_salary("NT$1,200,000/年")
 
     assert parsed is not None and parsed.period == "year" and parsed.high == Decimal(1200000)
+
+
+# --- QA round 3: readings that regressed ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "low", "high", "period"),
+    [
+        ("年薪 NT$ 1,000,000 年終另計", 1000000, 1000000, "year"),
+        ("年薪 100萬 年終 2 個月 新台幣", 1000000, 1000000, "year"),
+        ("月薪 NT$ 60,000，每年調薪", 60000, 60000, "month"),
+        ("NT$ 50,000 monthly, review yearly", 50000, 50000, "month"),
+        ("US$60-80k per year", 60000, 80000, "year"),
+        ("月薪 NT$ 5-8萬", 50000, 80000, "month"),
+        ("NT$60,000 - 80,000 per month", 60000, 80000, "month"),
+        ("NT$ 60,000 per month; salary reviewed annually", 60000, 60000, "month"),
+        ("月薪 6萬至8萬 新台幣", 60000, 80000, "month"),
+    ],
+)
+def test_regressed_readings_are_read_again(text, low, high, period):
+    parsed = parse_salary(text)
+
+    assert parsed is not None
+    assert (parsed.low, parsed.high, parsed.period) == (Decimal(low), Decimal(high), period)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "月薪 6萬，年薪 72萬 新台幣",  # two pay clauses with two periods
+        "NT$50,000 monthly, NT$600,000 yearly",
+        "月薪 NT$ 60,000 年薪 NT$ 720,000",
+    ],
+)
+def test_two_pay_clauses_with_different_periods_stay_unknown(text):
+    assert parse_salary(text) is None
+
+
+def test_a_pay_with_the_period_in_an_odd_place_still_reads():
+    parsed = parse_salary("NT$60,000，月薪")  # the period has no figure in its clause
+
+    assert parsed is not None and parsed.period == "month"
+
+
+def test_a_year_sign_after_a_real_count_is_still_not_pay():
+    # "5 年" is a duration, but "年薪" and "年終" are not
+    parsed = parse_salary("月薪 NT$60,000，5 年經驗")
+
+    assert parsed is not None and parsed.high == Decimal(60000)
