@@ -13,14 +13,15 @@ from decimal import Decimal
 _CURRENCIES = (
     ("TWD", re.compile(r"nt\s*\$|\bntd\b|\btwd\b|新台幣|新臺幣|台幣|臺幣|nt元")),
     ("USD", re.compile(r"us\s*\$|\busd\b|美金|美元")),
-    ("JPY", re.compile(r"\bjpy\b|¥|日圓|日元")),
+    ("JPY", re.compile(r"\bjpy\b|日圓|日元|日幣")),
+    ("CNY", re.compile(r"\bcny\b|\brmb\b|人民幣")),
     ("EUR", re.compile(r"\beur\b|€")),
     ("GBP", re.compile(r"\bgbp\b|£")),
 )
 _PERIODS = (
     ("hour", re.compile(r"/\s*h(?:ou)?r\b|per\s+hour|hourly|時薪|每小時|/\s*小時")),
-    ("month", re.compile(r"/\s*mo(?:nth)?\b|per\s+month|monthly|月薪|每月|/\s*月|\bpm\b")),
-    ("year", re.compile(r"/\s*y(?:ea)?r\b|per\s+year|annual|yearly|年薪|每年|/\s*年|\bpa\b")),
+    ("month", re.compile(r"/\s*mo(?:nth)?\b|per\s+month|monthly|月薪|每月|/\s*月")),
+    ("year", re.compile(r"/\s*y(?:ea)?r\b|per\s+year|annual|yearly|年薪|每年|/\s*年")),
 )
 _AMOUNT = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|萬|万|千)?", re.IGNORECASE)
 _SCALE = {"k": Decimal(1000), "千": Decimal(1000), "萬": Decimal(10000), "万": Decimal(10000)}
@@ -43,26 +44,44 @@ class SalaryRange:
         return None
 
 
+# A yen sign could be Japanese yen or Chinese yuan: without a code or a word it names nothing.
+_AMBIGUOUS_SYMBOL = re.compile(r"[¥$]")
+# Numbers that are not pay: retirement plans, and amounts followed by a unit of something else.
+_NOT_PAY = re.compile(r"\b40[13][kb]\b")
+_UNIT_AFTER = re.compile(
+    r"\s*(?:%|days?\b|weeks?\b|years?\b|yrs?\b|months\b|hours?\b|hrs?\b|天|日|週|周|個月|"
+    r"年(?!薪)|小時|人|employees?\b|people\b|staff\b)"
+)
+
+
 def parse_salary(text: str | None) -> SalaryRange | None:
     """Currency, period and range from text such as "NT$60,000 - 80,000 per month",
-    "月薪 6萬至8萬 新台幣", "$100k/yr" (a bare "$" has no currency, so None)."""
+    "月薪 6萬至8萬 新台幣", "USD 100k/yr".
+
+    Unknown rather than wrong: None when the currency or the period is missing or when the
+    text names more than one of either ("月薪 6萬 年薪 72萬", "NT$60,000 or US$2,000"), and a
+    bare "$" or "¥" names no currency."""
     if not text:
         return None
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    currency = next((code for code, pattern in _CURRENCIES if pattern.search(folded)), None)
-    period = next((name for name, pattern in _PERIODS if pattern.search(folded)), None)
-    if currency is None or period is None:
+    folded = _NOT_PAY.sub(" ", unicodedata.normalize("NFKC", text).casefold())
+    currencies = {code for code, pattern in _CURRENCIES if pattern.search(folded)}
+    periods = {name for name, pattern in _PERIODS if pattern.search(folded)}
+    if len(currencies) != 1 or len(periods) != 1:
         return None
+    (currency,) = currencies
+    (period,) = periods
     amounts: list[Decimal] = []
     for match in _AMOUNT.finditer(folded):
+        if folded[: match.start()].rstrip().endswith("+"):  # "+ 15 days", "+ 401k"
+            continue
+        if _UNIT_AFTER.match(folded, match.end()):
+            continue
         value = Decimal(match.group(1).replace(",", ""))
         unit = match.group(2)
         if unit:
             value *= _SCALE[unit.lower()]
-        if 0 < value < MAX_PLAUSIBLE:
+        if 0 < value < MAX_PLAUSIBLE and _plausible(value, period, currency):
             amounts.append(value)
-    # Digits that belong to other words ("5 years", "2 days") must not read as pay.
-    amounts = [a for a in amounts if _plausible(a, period, currency)]
     if not amounts:
         return None
     return SalaryRange(min(amounts), max(amounts), currency, period)

@@ -60,3 +60,67 @@ def test_monthly_conversion():
         Decimal(80000),
     )
     assert SalaryRange(Decimal(50), Decimal(60), "USD", "hour").monthly() is None
+
+
+# --- QA round: readings that were wrong ----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "月薪 6萬 年薪 72萬 新台幣",  # two periods
+        "NT$60,000 per month, NT$720,000 per year",
+        "NT$5,000/hr or NT$60,000 per month",
+        "NT$60,000 per month (about US$2,000 per month)",  # two currencies
+        "NT$60,000 or USD 2,000 per month",
+        "¥300,000 per month",  # yen or yuan: no code, no currency
+        "￥300,000 月薪",
+        "¥ 25,000 per month 人民幣 and 日圓",  # two explicit currencies
+        "月薪 30萬 日圓 人民幣",
+    ],
+)
+def test_ambiguous_texts_are_unknown(text):
+    assert parse_salary(text) is None
+
+
+def test_a_yen_amount_with_a_code_is_still_read():
+    parsed = parse_salary("JPY 400,000 per month ¥")
+    assert parsed is not None and parsed.currency == "JPY"
+    assert parse_salary("人民幣 25,000 月薪").currency == "CNY"
+
+
+@pytest.mark.parametrize(
+    ("text", "high"),
+    [
+        ("NT$60,000 per month + 401k", 60000),
+        ("NT$60,000 per month, 401k match", 60000),
+        ("NT$60,000 per month + 403b", 60000),
+        ("NT$60,000 per month + 15 days leave", 60000),
+        ("NT$60,000 per month, 12 months guaranteed", 60000),
+        ("NT$60,000 per month + 10% bonus", 60000),
+        ("NT$60,000 per month, 5 years experience, 2 days remote, 3 weeks leave", 60000),
+        ("NT$60,000 per month for 8 hours", 60000),
+        ("月薪 NT$60,000 另有 20 天年假", 60000),
+        ("NT$60,000 per month, 1000 employees", 60000),
+    ],
+)
+def test_numbers_that_are_not_pay_are_ignored(text, high):
+    parsed = parse_salary(text)
+
+    assert parsed is not None
+    assert (parsed.low, parsed.high) == (Decimal(high), Decimal(high))
+
+
+@pytest.mark.parametrize("text", ["NT$60,000 6pm start", "NT$60,000 start at 6 pm", "NT$60,000 pa"])
+def test_clock_times_and_abbreviations_are_not_periods(text):
+    assert parse_salary(text) is None
+
+
+def test_a_monthly_amount_with_yearly_wording_elsewhere_is_unknown():
+    assert parse_salary("NT$60,000 per month, annual review") is None
+
+
+def test_an_annual_figure_written_with_the_year_sign_after_it_still_reads():
+    parsed = parse_salary("NT$1,200,000/年")
+
+    assert parsed is not None and parsed.period == "year" and parsed.high == Decimal(1200000)

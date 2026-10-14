@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from jobagent.core.dedupe import normalize_company
+from jobagent.core.places import canonical_place
 from jobagent.core.preference import JobPreference
 from jobagent.core.requirements import (
     looks_like_instruction,
@@ -41,6 +42,29 @@ NEUTRAL = 50  # a direction component the posting does not let us judge
 _REMOTE = re.compile(r"\bremote\b|work\s+from\s+home|\bwfh\b|遠端|远程|遠距|居家")
 _HYBRID = re.compile(r"\bhybrid\b|混合辦公|混合式|彈性遠端")
 _ONSITE = re.compile(r"\bon[\s-]?site\b|in[\s-]office|現場|到辦公室")
+# What may stand right before a word to deny it: "not remote", "No remote work", "non-remote",
+# "not a fully remote role", "非遠端", "不是遠端", "無遠端", "不提供遠端".
+_NEGATION = re.compile(
+    r"(?:\bnot\s+(?:a\s+|an\s+|really\s+)?|\bno\s+|\bnon[-\s]?|\bnever\s+|\bwithout\s+"
+    r"|非|不是|不提供|不接受|不需要|不需|不用|沒有|没有|無|免|不)\s*(?:fully\s+|completely\s+|100%\s*)?$"
+)
+_NEGATION_WINDOW = 24
+
+
+def _affirmed(pattern: re.Pattern[str] | str, text: str) -> bool:
+    """The pattern occurs in ``text`` at least once without a negation right before it.
+    ``pattern`` as a string is a plain phrase (word boundaries at ASCII edges)."""
+    folded = normalize_for_match(text)
+    if isinstance(pattern, str):
+        phrase = normalize_for_match(pattern)
+        before = r"(?<![a-z0-9])" if re.fullmatch(r"[a-z0-9]", phrase[:1] or "-") else ""
+        after = r"(?![a-z0-9])" if re.fullmatch(r"[a-z0-9]", phrase[-1:] or "-") else ""
+        pattern = re.compile(f"{before}{re.escape(phrase)}{after}")
+    for match in pattern.finditer(folded):
+        prefix = folded[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
+        if not _NEGATION.search(prefix):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,14 +99,12 @@ def _text(*parts: str | None) -> str:
 
 def work_mode(posting: PostingFacts) -> str | None:
     """ "remote", "hybrid", "onsite" if the posting says so, else None. Hybrid is looked for
-    first: "hybrid, some remote days" is hybrid."""
-    folded = normalize_for_match(_text(posting.location, posting.title, posting.snippet))
-    if _HYBRID.search(folded):
-        return "hybrid"
-    if _REMOTE.search(folded):
-        return "remote"
-    if _ONSITE.search(folded):
-        return "onsite"
+    first ("hybrid, some remote days" is hybrid). A mode that is only mentioned to deny it
+    ("This role is not remote", "No remote work") says nothing and gives None."""
+    text = _text(posting.location, posting.title, posting.snippet)
+    for mode, pattern in (("hybrid", _HYBRID), ("remote", _REMOTE), ("onsite", _ONSITE)):
+        if _affirmed(pattern, text):
+            return mode
     return None
 
 
@@ -100,12 +122,15 @@ def _mode_fits(preference: str, mode: str | None) -> bool | None:
 
 def _location_fits(preference: JobPreference, posting: PostingFacts) -> bool | None:
     """True/False for a stated location, None when the posting gives none. A remote posting
-    is not tied to a place and fits unless the user wants on-site work."""
+    is not tied to a place and fits unless the user wants on-site work. Places are compared
+    after 臺/台 and the Taiwanese city names (台北 = Taipei, 新北 = New Taipei ...) are made
+    one spelling."""
     if not posting.location or not posting.location.strip():
         return None
-    if _REMOTE.search(normalize_for_match(posting.location)):
+    if _affirmed(_REMOTE, posting.location):
         return preference.remote_preference != "onsite"
-    return any(span_in_text(wanted, posting.location) for wanted in preference.locations)
+    place = canonical_place(posting.location)
+    return any(span_in_text(canonical_place(wanted), place) for wanted in preference.locations)
 
 
 def _salary_fits(preference: JobPreference, posting: PostingFacts) -> bool | None:
@@ -139,7 +164,7 @@ def hard_filter(preference: JobPreference, posting: PostingFacts) -> FilterResul
         reasons.append("the title has none of the wanted keywords")
     if "exclude_keywords" in active:
         for keyword in preference.exclude_keywords:
-            if span_in_text(keyword, haystack):
+            if _affirmed(keyword, haystack):
                 reasons.append(f"mentions the excluded keyword {keyword!r}")
     if "exclude_companies" in active:
         company = normalize_company(posting.company)
@@ -168,11 +193,8 @@ def direction_score(preference: JobPreference, posting: PostingFacts) -> int:
     if preference.title_keywords:
         add(any(span_in_text(k, posting.title) for k in preference.title_keywords))
     if preference.exclude_keywords:
-        hit = any(
-            span_in_text(k, _text(posting.title, posting.snippet))
-            for k in preference.exclude_keywords
-        )
-        add(not hit)
+        haystack = _text(posting.title, posting.snippet)
+        add(not any(_affirmed(k, haystack) for k in preference.exclude_keywords))
     if preference.locations:
         add(_location_fits(preference, posting))
     if preference.remote_preference != "any":
