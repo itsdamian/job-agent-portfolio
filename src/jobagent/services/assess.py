@@ -16,6 +16,7 @@ from jobagent.services.experience import search
 from jobagent.settings import LLMSettings, Settings
 from jobagent.storage.db import make_engine
 from jobagent.storage.repos import fit as repo
+from jobagent.storage.repos import jd as jd_repo
 
 
 class PostingNotFoundError(LookupError):
@@ -24,6 +25,11 @@ class PostingNotFoundError(LookupError):
 
 class NoRequirementsError(AssessmentError):
     """The posting has no stored requirements: parse its job description first."""
+
+
+class JDNotParsedError(AssessmentError):
+    """The posting's requirements are not in a trusted state (no JD parsed yet, or the parse
+    needs a person's review), so no assessment is made from them."""
 
 
 class RequirementsChangedError(AssessmentError):
@@ -60,8 +66,14 @@ def assess_posting(
     engine = engine or make_engine(settings.database_url)
     try:
         with engine.connect() as conn:
-            if not repo.posting_exists(conn, posting_id):
+            posting = jd_repo.get_posting(conn, posting_id)
+            if posting is None:
                 raise PostingNotFoundError(f"no job posting with id {posting_id}")
+            if posting.jd_parse_status != "parsed":
+                raise JDNotParsedError(
+                    f"the job description is {posting.jd_parse_status}; "
+                    "assess only after its requirements were parsed cleanly"
+                )
             requirements = repo.list_requirements(conn, posting_id)
             roles = repo.list_roles(conn, include_private=include_private)
         if not requirements:

@@ -97,8 +97,9 @@ def add_posting(engine, requirements: list[dict]) -> int:
         posting_id = conn.execute(
             text(
                 "INSERT INTO job_posting "
-                "(source, company, title, dedupe_key, jd_text, jd_status) "
-                "VALUES ('manual', 'Acme', 'Backend Engineer', :k, 'Full JD text.', 'full') "
+                "(source, company, title, dedupe_key, jd_text, jd_status, jd_parse_status) "
+                "VALUES ('manual', 'Acme', 'Backend Engineer', :k, 'Full JD text.', 'full', "
+                "'parsed') "
                 "RETURNING id"
             ),
             {"k": f"acme|backend|{len(requirements)}"},

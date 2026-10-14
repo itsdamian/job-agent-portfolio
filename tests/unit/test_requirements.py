@@ -433,3 +433,24 @@ def test_short_names_do_not_swallow_a_following_digit():
     problems = check_requirement(req(text="Go", source_span=span), span)
 
     assert problems == ["text names Go, which source_span does not"]
+
+
+@pytest.mark.parametrize(
+    ("text", "visible"),
+    [
+        ("", False),
+        ("  \n\t", False),
+        ("​", False),
+        ("​‌‍", False),
+        ("﻿", False),
+        ("⁠ ­", False),
+        ("a", True),
+        ("​ a ​", True),
+        ("中", True),
+        ("-", True),
+    ],
+)
+def test_has_visible_text(text, visible):
+    from jobagent.core.requirements import has_visible_text
+
+    assert has_visible_text(text) is visible

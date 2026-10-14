@@ -39,19 +39,27 @@ def get_posting(conn: Connection, posting_id: int) -> PostingJD | None:
     )
 
 
-def save_jd(conn: Connection, posting_id: int, jd_text: str) -> None:
-    """Store the pasted JD and mark the posting as having a full JD that is not parsed yet.
-    Requirements and assessments of an earlier JD stay until ``replace_requirements``."""
+def save_jd(conn: Connection, posting_id: int, jd_text: str) -> bool:
+    """Store the pasted JD; True if it differs from the one stored before.
+
+    A different JD invalidates everything derived from the old one, so in the same
+    transaction its requirements and assessments (and their matches) are deleted and the
+    parse status goes back to pending. If the parse then fails, the posting holds the new JD
+    and nothing from the old one. Pasting the same text again changes nothing.
+    """
+    current = conn.execute(
+        select(job_posting.c.jd_text).where(job_posting.c.id == posting_id).with_for_update()
+    ).scalar_one()
+    if current == jd_text:
+        return False
+    conn.execute(delete(fit_assessment).where(fit_assessment.c.posting_id == posting_id))
+    conn.execute(delete(job_requirement).where(job_requirement.c.posting_id == posting_id))
     conn.execute(
         update(job_posting)
         .where(job_posting.c.id == posting_id)
-        .values(
-            jd_text=jd_text,
-            jd_status="full",
-            jd_parse_status="pending",
-            jd_parse_issues=[],
-        )
+        .values(jd_text=jd_text, jd_status="full", jd_parse_status="pending", jd_parse_issues=[])
     )
+    return True
 
 
 class JDChangedError(Exception):

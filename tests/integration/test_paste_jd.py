@@ -10,6 +10,7 @@ from jobagent.agents.parse import MAX_JD_CHARS, JDRequirements
 from jobagent.core.requirements import Requirement
 from jobagent.llm import LLMRefusalError, PromptLibrary
 from jobagent.retrieval.embedder import FakeEmbedder
+from jobagent.services import assess as assess_service
 from jobagent.services import database
 from jobagent.services import experience as experience_service
 from jobagent.services import jd as jd_service
@@ -335,3 +336,116 @@ def test_unusable_text_is_refused_before_anything_is_written(db_url, engine, bad
 def test_unknown_posting(db_url, engine):
     with pytest.raises(jd_service.PostingNotFoundError):
         submit(db_url, engine, Pipeline(answer(*GOOD)), 999999, JD_EN)
+
+
+# --- QA round: a failed re-parse must not leave the old JD's requirements behind ---------------
+
+RUST_JD = "Embedded Engineer\nRequirements\n- Strong Rust for firmware\n"
+
+
+def test_a_failed_parse_after_a_new_jd_leaves_nothing_from_the_old_one(db_url, engine):
+    posting_id = add_posting(engine)
+    submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+    assert count(engine, "job_requirement", posting_id) == 4
+    assert count(engine, "fit_assessment", posting_id) == 1
+
+    with pytest.raises(ConnectionError):
+        submit(db_url, engine, Pipeline(ConnectionError("down")), posting_id, RUST_JD)
+
+    row = posting_row(engine, posting_id)
+    assert (row["jd_text"], row["jd_status"], row["jd_parse_status"]) == (
+        RUST_JD.strip(),
+        "full",
+        "pending",
+    )
+    assert count(engine, "job_requirement", posting_id) == 0
+    assert count(engine, "fit_assessment", posting_id) == 0
+    assert count(engine, "requirement_match") == 0
+    # and nothing can be assessed against the old requirements any more
+    with pytest.raises(assess_service.JDNotParsedError, match="pending"):
+        assess_service.assess_posting(
+            Settings(database_url=db_url),
+            LLMSettings(),
+            ReadingJudge(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            engine=engine,
+        )
+
+
+def test_pasting_the_same_jd_again_keeps_what_was_parsed(db_url, engine):
+    posting_id = add_posting(engine)
+    submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+
+    with pytest.raises(ConnectionError):
+        submit(db_url, engine, Pipeline(ConnectionError("down")), posting_id, JD_EN)
+
+    assert count(engine, "job_requirement", posting_id) == 4
+    assert count(engine, "fit_assessment", posting_id) == 1
+    assert posting_row(engine, posting_id)["jd_parse_status"] == "parsed"
+
+
+def test_assessing_a_posting_that_needs_review_is_refused(db_url, engine):
+    posting_id = add_posting(engine)
+    submit(db_url, engine, Pipeline(answer(GOOD[1], BAD)), posting_id, JD_EN)
+    assert posting_row(engine, posting_id)["jd_parse_status"] == "needs_review"
+
+    with pytest.raises(assess_service.JDNotParsedError, match="needs_review"):
+        assess_service.assess_posting(
+            Settings(database_url=db_url),
+            LLMSettings(),
+            ReadingJudge(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            engine=engine,
+        )
+
+
+def test_assessing_a_posting_with_no_jd_yet_is_refused(db_url, engine):
+    posting_id = add_posting(engine)
+
+    with pytest.raises(assess_service.JDNotParsedError, match="pending"):
+        assess_service.assess_posting(
+            Settings(database_url=db_url),
+            LLMSettings(),
+            ReadingJudge(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            engine=engine,
+        )
+
+
+@pytest.mark.parametrize(
+    "invisible",
+    ["\u200b", "\u200b\u200c\u200d", "\ufeff", "\u2060 \n\u200b", "  \ufeff \t"],
+)
+def test_text_with_no_visible_character_is_refused_before_the_model(db_url, engine, invisible):
+    posting_id = add_posting(engine)
+    provider = Pipeline(answer(*GOOD))
+
+    with pytest.raises(ValueError, match="empty"):
+        submit(db_url, engine, provider, posting_id, invisible)
+
+    assert provider.parse_calls == 0
+    assert posting_row(engine, posting_id)["jd_text"] is None
+
+
+def test_invisible_characters_around_real_text_are_fine(db_url, engine):
+    posting_id = add_posting(engine)
+
+    result = submit(
+        db_url,
+        engine,
+        Pipeline(answer(*GOOD)),
+        posting_id,
+        "\ufeff" + JD_EN + "\u200b",
+        assess=False,
+    )
+
+    assert result.parse_status == "parsed"

@@ -15,6 +15,7 @@ from sqlalchemy import Engine
 
 from jobagent.agents.parse import MAX_JD_CHARS, PROMPT_NAME, JDTooLongError, ParsedJD, parse_jd
 from jobagent.core.fit import IdentifiedRequirement
+from jobagent.core.requirements import has_visible_text
 from jobagent.llm.base import LLMProvider
 from jobagent.llm.prompts import PromptLibrary
 from jobagent.retrieval.embedder import Embedder
@@ -108,7 +109,7 @@ def submit_jd(
 
 def _clean(jd_text: str) -> str:
     text = jd_text.replace("\r\n", "\n").strip()
-    if not text:
+    if not has_visible_text(text):
         raise ValueError("the job description is empty")
     if len(text) > MAX_JD_CHARS:
         raise JDTooLongError(f"the job description is longer than {MAX_JD_CHARS} characters")

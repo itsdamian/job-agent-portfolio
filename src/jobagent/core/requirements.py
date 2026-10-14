@@ -55,6 +55,12 @@ def _find(needle: str, haystack: str) -> bool:
     return re.search(f"{before}{re.escape(needle)}{after}", haystack) is not None
 
 
+def has_visible_text(text: str) -> bool:
+    """Not empty after dropping whitespace and invisible format characters (zero-width
+    spaces, BOM, word joiner: Unicode category Cf)."""
+    return any(not c.isspace() and unicodedata.category(c) != "Cf" for c in text)
+
+
 def span_in_text(span: str, text: str) -> bool:
     """The span occurs in ``text`` (compared after ``normalize_for_match``, on word
     boundaries for ASCII edges)."""
