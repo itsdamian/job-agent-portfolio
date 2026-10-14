@@ -7,8 +7,13 @@ from typing import Annotated
 
 import typer
 
-from jobagent.services import database, experience, preference
-from jobagent.settings import SettingsError, load_experience_settings, load_settings
+from jobagent.services import database, experience, gmail, preference
+from jobagent.settings import (
+    SettingsError,
+    load_experience_settings,
+    load_gmail_settings,
+    load_settings,
+)
 
 app = typer.Typer(help="Personal job-search agent.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect configuration.", no_args_is_help=True)
@@ -19,6 +24,8 @@ experience_app = typer.Typer(help="Work with the experience YAML files.", no_arg
 app.add_typer(experience_app, name="experience")
 preference_app = typer.Typer(help="Job-search preferences (job_preference).", no_args_is_help=True)
 app.add_typer(preference_app, name="preference")
+gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
+app.add_typer(gmail_app, name="gmail")
 
 
 @app.callback()
@@ -250,3 +257,13 @@ def experience_search(
             f"{position:>2}. {hit.score:.4f}  {hit.id}  [lexical {lexical}, vector {vector}]  "
             f"{snippet}"
         )
+
+
+@gmail_app.command("auth")
+def gmail_auth() -> None:
+    """Authorise read-only (gmail.readonly) access in your browser and store the token."""
+    try:
+        gmail.authorize(load_gmail_settings())
+    except (SettingsError, gmail.GmailError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo("Gmail authorised (read-only). Token stored in the data directory.")

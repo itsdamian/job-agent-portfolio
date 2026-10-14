@@ -4,13 +4,14 @@ No .env file is loaded and no host-specific default (localhost, absolute paths)
 is baked in, so the same code runs locally and on a cloud host.
 """
 
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, StringConstraints, ValidationError, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -163,6 +164,64 @@ class Settings(ExperienceSettings):
         return value
 
 
+_GMAIL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_DOMAIN = re.compile(r"(?=.{1,253}$)[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+")
+
+
+class GmailSettings(BaseSettings):
+    """Gmail alert import (plan D5, D14): label, look-back window, sender allow-list and the
+    OAuth material, all from the environment. Needs no database."""
+
+    model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore")
+
+    # Only mail under this label is read (spec 4.1); the system never changes labels.
+    gmail_label: NonEmptyStr = "job-alerts"
+    # Overlapping windows are harmless: processed message ids are skipped (also catches up
+    # after a laptop slept through the schedule, risk R3).
+    gmail_newer_than_days: int = Field(default=3, ge=1, le=30)
+    # Only mail from these domains (and their subdomains) is downloaded; v1 has parsers for
+    # LinkedIn and Indeed only. Comma separated.
+    gmail_sender_domains: Annotated[list[str], NoDecode] = ["linkedin.com", "indeed.com"]
+    # Authorised-user token JSON as a secret (cloud hosts, plan D14). Unset = the token file
+    # in the data directory written by `jobagent gmail auth`.
+    gmail_token_json: SecretStr | None = None
+    # The OAuth desktop-client file downloaded from Google Cloud; only `gmail auth` needs it.
+    gmail_client_secret_file: Path | None = None
+    data_dir: Path = Path("data")
+
+    @field_validator("gmail_label")
+    @classmethod
+    def _label_is_plain(cls, value: str) -> str:
+        if not _GMAIL_LABEL.fullmatch(value):
+            raise ValueError("must be letters, digits, '-' or '_' (no spaces or search operators)")
+        return value
+
+    @field_validator("gmail_sender_domains", mode="before")
+    @classmethod
+    def _split_domains(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("gmail_sender_domains")
+    @classmethod
+    def _domains_are_hostnames(cls, value: list[str]) -> list[str]:
+        domains = [d.lower().strip(".") for d in value]
+        if not domains:
+            raise ValueError("needs at least one domain")
+        for domain in domains:
+            if not _DOMAIN.fullmatch(domain):
+                raise ValueError("entries must be bare domains such as linkedin.com")
+        return domains
+
+    @field_validator("gmail_token_json", "gmail_client_secret_file", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
 def _load[T: BaseSettings](cls: type[T]) -> T:
     """Build ``cls`` from the environment, turning validation errors into one line.
 
@@ -187,6 +246,10 @@ def _load[T: BaseSettings](cls: type[T]) -> T:
 
 def load_settings() -> Settings:
     return _load(Settings)
+
+
+def load_gmail_settings() -> GmailSettings:
+    return _load(GmailSettings)
 
 
 def load_experience_settings() -> ExperienceSettings:
