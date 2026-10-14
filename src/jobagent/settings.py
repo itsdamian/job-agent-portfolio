@@ -65,6 +65,15 @@ class LLMSettings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
     # Seconds per request; reasoning-heavy calls can take minutes.
     llm_timeout: float = Field(default=300.0, gt=0, le=1800)
+    # Version-controlled prompt files (prompts/*.md); the image must carry them (plan D2).
+    prompts_dir: Path = Path("prompts")
+
+    @field_validator("prompts_dir", mode="before")
+    @classmethod
+    def _prompts_dir_not_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("must not be empty")
+        return value
 
     @field_validator("judge_model", "anthropic_api_key", "openai_api_key", mode="before")
     @classmethod
