@@ -10,7 +10,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, StringConstraints, ValidationError, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -92,6 +99,8 @@ class Settings(ExperienceSettings):
     data_dir: Path = Path("data")
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
+    # Bearer token for the API when auth_mode is "token" (plan D10, D14).
+    api_token: SecretStr | None = Field(default=None, validate_default=True)
     # Demo mode hides private experience items everywhere (plan D3), whatever callers ask.
     demo_mode: bool = False
     # Embedder service base URL, e.g. http://embedder:8000 inside compose. Optional here
@@ -124,6 +133,27 @@ class Settings(ExperienceSettings):
             raise ValueError(f"looks mis-parsed ({_ENCODE_HINT})")
         if url.port is not None and not 1 <= url.port <= 65535:
             raise ValueError("has a port outside 1-65535")
+        return value
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _blank_token_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("api_token")
+    @classmethod
+    def _token_when_required(
+        cls, value: SecretStr | None, info: ValidationInfo
+    ) -> SecretStr | None:
+        if info.data.get("auth_mode") == "token":
+            if value is None:
+                raise ValueError("is required when JOBAGENT_AUTH_MODE=token")
+            if len(value.get_secret_value()) < 16:
+                raise ValueError(
+                    "must be at least 16 characters (generate one with `openssl rand -hex 24`)"
+                )
         return value
 
     @field_validator("ingest_time")

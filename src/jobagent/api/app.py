@@ -1,0 +1,353 @@
+"""The REST API for the front end (plan D10): the daily list, triage, pasting a full job
+description, the import status and the search preferences.
+
+Handlers are thin: everything is done by ``services``. Failures become one JSON shape,
+``{"error": {"code", "message"}}``, with messages that never carry input, tokens, SQL or model
+output. Run: ``uvicorn --factory jobagent.api.app:create_app``.
+"""
+
+import logging
+import threading
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import Annotated
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from jobagent.api import auth, schemas
+from jobagent.core.preference import JobPreference
+from jobagent.services import daily, jd, jobs, status
+from jobagent.services import preference as preference_service
+from jobagent.services.runtime import (
+    Embedder,
+    EmbedderError,
+    LLMError,
+    LLMProvider,
+    PromptError,
+    PromptLibrary,
+    build_runtime,
+)
+from jobagent.settings import (
+    LLMSettings,
+    Settings,
+    load_gmail_settings,
+    load_llm_settings,
+    load_settings,
+)
+
+log = logging.getLogger("jobagent.api")
+
+
+@dataclass(slots=True)
+class ApiDeps:
+    """Everything the handlers use besides the services; tests pass scripted ones."""
+
+    settings: Settings
+    llm_settings: LLMSettings
+    provider: LLMProvider
+    library: PromptLibrary
+    get_embedder: Callable[[], Embedder]
+    engine: Engine
+    # Starts a manual import in the background; the default runs daily.run_daily in a thread.
+    start_ingest: Callable[[], None]
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    today: Callable[[], date] | None = None
+
+    def as_of(self) -> date:
+        if self.today is not None:
+            return self.today()
+        return self.now().astimezone(ZoneInfo(self.settings.timezone)).date()
+
+
+class ApiError(Exception):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code, self.code, self.message = status_code, code, message
+
+
+def _error(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status_code)
+
+
+def default_deps() -> ApiDeps:
+    """Dependencies from the environment (the uvicorn factory path)."""
+    settings = load_settings()
+    llm_settings = load_llm_settings()
+    gmail_settings = load_gmail_settings()
+    runtime = build_runtime(settings, llm_settings)
+    daily_deps = daily.build_daily_deps(settings, llm_settings, gmail_settings)
+    runner = _BackgroundImport(
+        lambda: daily.run_daily(settings, llm_settings, daily_deps, trigger="manual")
+    )
+    return ApiDeps(
+        settings=settings,
+        llm_settings=llm_settings,
+        provider=runtime.provider,
+        library=runtime.library,
+        get_embedder=runtime.get_embedder,
+        engine=runtime.engine,
+        start_ingest=runner.start,
+    )
+
+
+class _BackgroundImport:
+    """Runs one import at a time in a thread so the request can return at once."""
+
+    def __init__(self, run: Callable[[], object]) -> None:
+        self._run = run
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            raise ApiError(409, "import_running", "an import is already running")
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self) -> None:
+        try:
+            self._run()
+        except Exception as exc:  # recorded on the ingest_run row; never crash the thread loudly
+            detail = f" ({exc})" if isinstance(exc, daily.SAFE_ERRORS) else ""
+            log.error("manual import failed: %s%s", type(exc).__name__, detail)
+        finally:
+            self._lock.release()
+
+
+def create_app(deps: ApiDeps | None = None) -> FastAPI:
+    """Build the app. Without ``deps`` everything comes from the environment."""
+    resolved = deps or default_deps()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        if deps is None:  # only an engine we created ourselves
+            resolved.engine.dispose()
+
+    app = FastAPI(title="jobagent", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.deps = resolved
+
+    if resolved.settings.auth_mode == "token":
+        token = resolved.settings.api_token
+        assert token is not None  # Settings refuses auth_mode=token without a token
+        secret = token.get_secret_value()
+
+        @app.middleware("http")
+        async def _auth(request: Request, call_next):
+            return await auth.require_token(request, call_next, token=secret)
+
+    _register_errors(app)
+
+    def get_deps() -> ApiDeps:
+        return resolved
+
+    Deps = Annotated[ApiDeps, Depends(get_deps)]
+
+    def private_ok() -> bool:
+        return not resolved.settings.demo_mode
+
+    @app.get("/api/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    # --- the daily list -------------------------------------------------------------------
+
+    @app.get("/api/jobs", response_model=schemas.JobListOut)
+    def list_jobs(
+        d: Deps,
+        days: Annotated[int, Query(ge=1, le=jobs.MAX_DAYS)] = 1,
+        min_score: Annotated[int | None, Query(ge=0, le=100)] = None,
+        include_filtered: bool = False,
+        include_dismissed: bool = False,
+        limit: Annotated[int, Query(ge=1, le=jobs.MAX_LIMIT)] = jobs.MAX_LIMIT,
+    ) -> schemas.JobListOut:
+        result = jobs.list_jobs(
+            d.engine,
+            now=d.now(),
+            days=days,
+            min_score=min_score,
+            include_filtered=include_filtered,
+            include_dismissed=include_dismissed,
+            limit=limit,
+            include_private=private_ok(),
+        )
+        items = [schemas.job_out(j) for j in result.jobs]
+        return schemas.JobListOut(jobs=items, count=len(items), filtered_out=result.filtered_out)
+
+    @app.get("/api/jobs/{posting_id}", response_model=schemas.JobDetailOut)
+    def job_detail(posting_id: int, d: Deps) -> schemas.JobDetailOut:
+        return schemas.detail_out(
+            jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
+        )
+
+    @app.patch("/api/jobs/{posting_id}", response_model=schemas.JobOut)
+    def triage(posting_id: int, body: schemas.TriageIn, d: Deps) -> schemas.JobOut:
+        try:
+            job = jobs.set_triage(
+                d.engine, posting_id, body.triage_status, include_private=private_ok()
+            )
+        except ValueError:
+            raise ApiError(
+                422, "invalid_triage_status",
+                f"triage_status must be one of {', '.join(jobs.TRIAGE_STATUSES)}",
+            ) from None  # fmt: skip
+        return schemas.job_out(job)
+
+    # --- pasting a full job description -------------------------------------------------------
+
+    @app.put("/api/jobs/{posting_id}/jd", response_model=schemas.PasteJDOut)
+    def paste_jd(posting_id: int, body: schemas.PasteJDIn, d: Deps) -> schemas.PasteJDOut:
+        job = jobs.get_job(d.engine, posting_id)
+        if job.triage_status != "shortlisted":
+            # spec 4.1: the full flow starts after the posting is added to the candidates
+            raise ApiError(409, "not_shortlisted", "add the posting to the candidates first")
+        result = jd.submit_jd(
+            d.settings,
+            d.llm_settings,
+            d.provider,
+            d.library,
+            d.get_embedder(),
+            posting_id,
+            body.jd_text,
+            as_of=d.as_of(),
+            include_private=private_ok(),
+            engine=d.engine,
+        )
+        detail = jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
+        return schemas.PasteJDOut(reused=result.reused, detail=schemas.detail_out(detail))
+
+    @app.post("/api/jobs/{posting_id}/accept-requirements", response_model=schemas.JobDetailOut)
+    def accept_requirements(posting_id: int, d: Deps) -> schemas.JobDetailOut:
+        jd.accept_requirements(
+            d.settings,
+            d.llm_settings,
+            d.provider,
+            d.library,
+            d.get_embedder(),
+            posting_id,
+            as_of=d.as_of(),
+            include_private=private_ok(),
+            engine=d.engine,
+        )
+        return schemas.detail_out(
+            jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
+        )
+
+    # --- the import ---------------------------------------------------------------------------
+
+    @app.post("/api/ingest/run", status_code=202, response_model=schemas.IngestStartedOut)
+    def run_ingest(d: Deps) -> schemas.IngestStartedOut:
+        if status.import_is_running(d.engine):
+            raise ApiError(409, "import_running", "an import is already running")
+        d.start_ingest()
+        return schemas.IngestStartedOut(started=True)
+
+    @app.get("/api/ingest/status", response_model=schemas.IngestStatusOut)
+    def ingest_status(d: Deps) -> schemas.IngestStatusOut:
+        return schemas.status_out(status.ingest_status(d.engine))
+
+    # --- search preferences -------------------------------------------------------------------
+
+    @app.get("/api/preference", response_model=schemas.PreferenceOut)
+    def get_preference(d: Deps) -> schemas.PreferenceOut:
+        stored = preference_service.get_preference(d.settings, engine=d.engine)
+        return schemas.PreferenceOut(
+            exists=stored is not None, preference=stored or JobPreference()
+        )
+
+    @app.put("/api/preference", response_model=schemas.PreferenceOut)
+    def put_preference(body: JobPreference, d: Deps) -> schemas.PreferenceOut:
+        preference_service.save_preference(d.settings, body, engine=d.engine)
+        return schemas.PreferenceOut(exists=True, preference=body)
+
+    return app
+
+
+def _register_errors(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError):
+        return _error(exc.status_code, exc.code, exc.message)
+
+    @app.exception_handler(jobs.JobNotFoundError)
+    async def _not_found(_: Request, exc: jobs.JobNotFoundError):
+        return _error(404, "not_found", "no such job posting")
+
+    @app.exception_handler(jd.PostingNotFoundError)
+    async def _posting_not_found(_: Request, exc: jd.PostingNotFoundError):
+        return _error(404, "not_found", "no such job posting")
+
+    @app.exception_handler(jd.JDTooLongError)
+    async def _too_long(_: Request, exc: jd.JDTooLongError):
+        return _error(413, "jd_too_long", str(exc))
+
+    @app.exception_handler(jd.JDChangedError)
+    async def _changed(_: Request, exc: jd.JDChangedError):
+        return _error(409, "jd_changed", "the job description was replaced while it was parsed")
+
+    @app.exception_handler(jd.NotInReviewError)
+    async def _not_in_review(_: Request, exc: jd.NotInReviewError):
+        return _error(409, "not_in_review", str(exc))
+
+    @app.exception_handler(jd.NothingToAcceptError)
+    async def _nothing(_: Request, exc: jd.NothingToAcceptError):
+        return _error(409, "nothing_to_accept", str(exc))
+
+    @app.exception_handler(ValueError)
+    async def _value(_: Request, exc: ValueError):
+        # services raise ValueError for input they refuse, with messages free of the input
+        return _error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(LLMError)
+    async def _llm(_: Request, exc: LLMError):
+        return _error(502, "llm_failed", f"the language model call failed ({type(exc).__name__})")
+
+    @app.exception_handler(PromptError)
+    async def _prompt(_: Request, exc: PromptError):
+        return _error(500, "prompt_unavailable", "a required prompt file is missing or unusable")
+
+    @app.exception_handler(EmbedderError)
+    async def _embedder(_: Request, exc: EmbedderError):
+        return _error(503, "embedder_unavailable", "the embedding service is not available")
+
+    @app.exception_handler(SQLAlchemyError)
+    async def _database(_: Request, exc: SQLAlchemyError):
+        log.error("database error: %s", type(exc).__name__)
+        return _error(503, "database_unavailable", "the database is not available")
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError):
+        # Only where and what, never the submitted value.
+        details = [
+            {"loc": [str(p) for p in e.get("loc", ())], "msg": str(e.get("msg", ""))}
+            for e in exc.errors()
+        ]
+        return JSONResponse(
+            {
+                "error": {
+                    "code": "validation_error",
+                    "message": "invalid request",
+                    "details": details,
+                }
+            },
+            status_code=422,
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_: Request, exc: StarletteHTTPException):
+        return _error(exc.status_code, "http_error", "request not accepted")
+
+    @app.exception_handler(ValidationError)
+    async def _pydantic(_: Request, exc: ValidationError):
+        return _error(422, "validation_error", "invalid data")
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception):
+        log.error("unexpected error: %s", type(exc).__name__)
+        return _error(500, "internal_error", "something went wrong")

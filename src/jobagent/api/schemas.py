@@ -1,0 +1,242 @@
+"""Response and request bodies of the API (plan D10).
+
+The daily list (``JobOut``) deliberately has no apply / skip recommendation: the first-pass
+screening only ranks (spec 4.1). The recommendation exists only in the fit assessment of a
+posting that has a full job description (``AssessmentOut``).
+"""
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from jobagent.core.preference import JobPreference
+from jobagent.services import jobs as jobs_service
+from jobagent.services.status import IngestStatus
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class MatchedItemOut(Model):
+    id: str
+    kind: str
+    org: str | None
+    tags: list[str]
+
+
+class ScreeningOut(Model):
+    score: int
+    reason: str | None
+    hard_filter_passed: bool
+    hard_filter_reasons: list[str]
+    matched_items: list[MatchedItemOut]
+
+
+class JobOut(Model):
+    id: int
+    source: str
+    url: str | None
+    company: str
+    title: str
+    location: str | None
+    salary_text: str | None
+    first_seen_at: datetime
+    seen_count: int
+    triage_status: str
+    jd_status: str
+    jd_parse_status: str
+    screening: ScreeningOut | None
+
+
+class JobListOut(Model):
+    jobs: list[JobOut]
+    count: int
+    filtered_out: int
+
+
+class TriageIn(Model):
+    triage_status: str
+
+
+class RequirementOut(Model):
+    id: int
+    text: str
+    source_span: str
+    type: str
+    category: str
+    years_min: float | None
+
+
+class MatchOut(Model):
+    requirement_id: int
+    verdict: str
+    evidence_item_ids: list[str]
+    reason: str
+
+
+class AssessmentOut(Model):
+    id: int
+    overall_score: int
+    recommendation: str
+    recruiter_summary: str
+    career_window: str
+    recent_years: float
+    total_years: float
+    created_at: datetime
+    matches: list[MatchOut]
+    manual_checks: list[int]
+
+
+class JobDetailOut(Model):
+    job: JobOut
+    has_jd: bool
+    requirements: list[RequirementOut]
+    parse_issues: list[dict[str, Any]]
+    assessment: AssessmentOut | None
+
+
+class PasteJDIn(Model):
+    jd_text: str = Field(min_length=1, max_length=200_000)
+
+
+class PasteJDOut(Model):
+    reused: bool
+    detail: JobDetailOut
+
+
+class IngestRunOut(Model):
+    id: int
+    trigger: str
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    emails_processed: int
+    new_jobs: int
+    duplicate_jobs: int
+    error: str | None
+
+
+class IngestStatusOut(Model):
+    running: bool
+    last_run: IngestRunOut | None
+    last_success_at: datetime | None
+    parser_alert: dict[str, Any] | None
+    needs_reauth: bool
+
+
+class IngestStartedOut(Model):
+    started: bool
+
+
+class PreferenceOut(Model):
+    exists: bool
+    preference: JobPreference
+
+
+class ErrorBody(Model):
+    code: str
+    message: str
+
+
+class ErrorOut(Model):
+    error: ErrorBody
+
+
+def job_out(job: jobs_service.Job) -> JobOut:
+    screening = None
+    if job.screening is not None:
+        s = job.screening
+        screening = ScreeningOut(
+            score=s.score,
+            reason=s.reason,
+            hard_filter_passed=s.hard_filter_passed,
+            hard_filter_reasons=list(s.hard_filter_reasons),
+            matched_items=[
+                MatchedItemOut(id=i.id, kind=i.kind, org=i.org, tags=list(i.tags))
+                for i in s.matched_items
+            ],
+        )
+    return JobOut(
+        id=job.id,
+        source=job.source,
+        url=job.url,
+        company=job.company,
+        title=job.title,
+        location=job.location,
+        salary_text=job.salary_text,
+        first_seen_at=job.first_seen_at,
+        seen_count=job.seen_count,
+        triage_status=job.triage_status,
+        jd_status=job.jd_status,
+        jd_parse_status=job.jd_parse_status,
+        screening=screening,
+    )
+
+
+def detail_out(detail: jobs_service.JobDetail) -> JobDetailOut:
+    assessment = None
+    if detail.assessment is not None:
+        a = detail.assessment
+        assessment = AssessmentOut(
+            id=a.id,
+            overall_score=a.overall_score,
+            recommendation=a.recommendation,
+            recruiter_summary=a.recruiter_summary,
+            career_window=a.career_window,
+            recent_years=a.recent_years,
+            total_years=a.total_years,
+            created_at=a.created_at,
+            matches=[
+                MatchOut(
+                    requirement_id=m.requirement_id,
+                    verdict=m.verdict,
+                    evidence_item_ids=list(m.evidence_item_ids),
+                    reason=m.reason,
+                )
+                for m in a.matches
+            ],
+            manual_checks=list(a.manual_checks),
+        )
+    return JobDetailOut(
+        job=job_out(detail.job),
+        has_jd=detail.has_jd,
+        requirements=[
+            RequirementOut(
+                id=r.id,
+                text=r.text,
+                source_span=r.source_span,
+                type=r.type,
+                category=r.category,
+                years_min=r.years_min,
+            )
+            for r in detail.requirements
+        ],
+        parse_issues=list(detail.parse_issues),
+        assessment=assessment,
+    )
+
+
+def status_out(status: IngestStatus) -> IngestStatusOut:
+    run = None
+    if status.last_run is not None:
+        r = status.last_run
+        run = IngestRunOut(
+            id=r.id,
+            trigger=r.trigger,
+            status=r.status,
+            started_at=r.started_at,
+            finished_at=r.finished_at,
+            emails_processed=r.emails_processed,
+            new_jobs=r.new_jobs,
+            duplicate_jobs=r.duplicate_jobs,
+            error=r.error,
+        )
+    return IngestStatusOut(
+        running=status.running,
+        last_run=run,
+        last_success_at=status.last_success_at,
+        parser_alert=status.parser_alert,
+        needs_reauth=status.needs_reauth,
+    )

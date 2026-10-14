@@ -28,7 +28,24 @@ from jobagent.storage.repos.jd import JDChangedError
 
 EXCERPT_CHARS = 120
 
-__all__ = ["JDChangedError", "JDTooLongError", "PastedJD", "PostingNotFoundError", "submit_jd"]
+__all__ = [
+    "JDChangedError",
+    "JDTooLongError",
+    "NotInReviewError",
+    "NothingToAcceptError",
+    "PastedJD",
+    "PostingNotFoundError",
+    "accept_requirements",
+    "submit_jd",
+]
+
+
+class NotInReviewError(RuntimeError):
+    """The posting's parse is not waiting for a person (only needs_review can be accepted)."""
+
+
+class NothingToAcceptError(RuntimeError):
+    """The parse found no verified requirement: there is nothing to accept."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,3 +203,41 @@ def _issues(parsed: ParsedJD) -> list[dict[str, Any]]:
             }
         )
     return issues
+
+
+def accept_requirements(
+    settings: Settings,
+    llm_settings: LLMSettings,
+    provider: LLMProvider,
+    library: PromptLibrary,
+    embedder: Embedder,
+    posting_id: int,
+    *,
+    as_of: date,
+    assess: bool = True,
+    include_private: bool = False,
+    engine: Engine | None = None,
+) -> AssessmentRecord | None:
+    """A person accepts the verified requirements of a ``needs_review`` parse as they are
+    (the refused ones stay refused), then the fit is assessed from them. Returns the
+    assessment, or None with ``assess=False``."""
+    own_engine = engine is None
+    engine = engine or make_engine(settings.database_url)
+    try:
+        with engine.begin() as conn:
+            if repo.get_posting(conn, posting_id) is None:
+                raise PostingNotFoundError(f"no job posting with id {posting_id}")
+            outcome = repo.accept_requirements(conn, posting_id)
+        if outcome == "not_in_review":
+            raise NotInReviewError("the requirements are not waiting for review")
+        if outcome == "no_requirements":
+            raise NothingToAcceptError("no requirement was verified, so there is nothing to accept")
+        if not assess:
+            return None
+        return _assess(
+            settings, llm_settings, provider, library, embedder, posting_id,
+            as_of, include_private, engine,
+        )  # fmt: skip
+    finally:
+        if own_engine:
+            engine.dispose()

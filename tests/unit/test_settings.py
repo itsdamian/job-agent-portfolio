@@ -37,6 +37,7 @@ def test_overrides_from_env(monkeypatch, tmp_path):
     monkeypatch.setenv("JOBAGENT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("JOBAGENT_TIMEZONE", "UTC")
     monkeypatch.setenv("JOBAGENT_AUTH_MODE", "token")
+    monkeypatch.setenv("JOBAGENT_API_TOKEN", "a-long-enough-test-token")
 
     settings = load_settings()
 

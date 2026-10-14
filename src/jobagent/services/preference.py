@@ -164,6 +164,23 @@ def get_preference(settings: Settings, *, engine: Engine | None = None) -> JobPr
             engine.dispose()
 
 
+def save_preference(
+    settings: Settings, preference: JobPreference, *, engine: Engine | None = None
+) -> None:
+    """Replace the stored preference (the frontend's edit). The database is the source of
+    truth, so this wins over the YAML file, which only ever initialises an empty database."""
+    own_engine = engine is None
+    engine = engine or make_engine(settings.database_url)
+    try:
+        with engine.begin() as conn:
+            repo.save(conn, preference)
+    except (SQLAlchemyError, psycopg.Error) as exc:
+        raise _database_error(exc, settings) from None
+    finally:
+        if own_engine:
+            engine.dispose()
+
+
 def to_yaml(preference: JobPreference) -> str:
     """The preference in the same YAML shape the file uses."""
     return yaml.safe_dump(preference.model_dump(mode="json"), allow_unicode=True, sort_keys=False)

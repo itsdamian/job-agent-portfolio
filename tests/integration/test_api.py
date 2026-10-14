@@ -1,0 +1,778 @@
+# ruff: noqa: E501  (long assertions and section rules read best on one line)
+"""The REST API end to end: real FastAPI app, real services, a real database."""
+
+import threading
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from jobagent.agents.parse import MAX_JD_CHARS
+from jobagent.api.app import ApiDeps, ApiError, create_app
+from jobagent.llm import LLMRefusalError, PromptLibrary
+from jobagent.retrieval.embedder import FakeEmbedder
+from jobagent.services import database
+from jobagent.services import experience as experience_service
+from jobagent.settings import LLMSettings, Settings
+from jobagent.storage.db import make_engine
+from tests.integration.conftest import create_database
+from tests.integration.test_paste_jd import BAD, GOOD, JD_EN, Pipeline, R, answer
+
+pytestmark = pytest.mark.integration
+
+REPO = Path(__file__).resolve().parents[2]
+DEMO_SEED = REPO / "seed" / "demo" / "experience.yaml"
+NOW = datetime(2026, 10, 14, 6, 40, tzinfo=UTC)
+TODAY = date(2026, 10, 14)
+TOKEN = "tok-0123456789abcdef0123"
+
+
+@pytest.fixture(scope="module")
+def db_url(postgres_admin_url: str) -> str:
+    url = create_database(postgres_admin_url)
+    database.upgrade(url=url)
+    experience_service.import_experience(
+        DEMO_SEED, Settings(database_url=url), embedder=FakeEmbedder()
+    )
+    return url
+
+
+@pytest.fixture
+def engine(db_url):
+    engine = make_engine(db_url)
+    yield engine
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE ingest_run CASCADE"))
+        conn.execute(text("TRUNCATE job_posting, alert_email CASCADE"))
+        conn.execute(text("DELETE FROM job_preference"))
+    engine.dispose()
+
+
+class Started:
+    def __init__(self) -> None:
+        self.count = 0
+        self.error: ApiError | None = None
+
+    def __call__(self) -> None:
+        if self.error:
+            raise self.error
+        self.count += 1
+
+
+def make_client(db_url, engine, provider=None, *, started=None, **settings_kw):
+    started = started or Started()
+    settings = Settings(database_url=db_url, **settings_kw)
+    deps = ApiDeps(
+        settings=settings,
+        llm_settings=LLMSettings(),
+        provider=provider or Pipeline(answer(*GOOD)),
+        library=PromptLibrary(REPO / "prompts"),
+        get_embedder=lambda: FakeEmbedder(),
+        engine=engine,
+        start_ingest=started,
+        now=lambda: NOW,
+        today=lambda: TODAY,
+    )
+    client = TestClient(create_app(deps), raise_server_exceptions=False)
+    client.started = started
+    return client
+
+
+@pytest.fixture
+def client(db_url, engine):
+    return make_client(db_url, engine)
+
+
+def add_posting(engine, title, *, seen=NOW - timedelta(hours=2), triage="new", score=None,
+                passed=True, reasons=(), matched=(), company="Acme", reason="Matches.") -> int:  # fmt: skip
+    with engine.begin() as conn:
+        posting_id = conn.execute(
+            text(
+                "INSERT INTO job_posting (source, company, title, url, location, dedupe_key, "
+                "triage_status, first_seen_at) VALUES ('linkedin', :c, :t, 'https://x.example/1', "
+                "'Taipei', :k, :tr, :seen) RETURNING id"
+            ),
+            {"c": company, "t": title, "k": f"{company}|{title}", "tr": triage, "seen": seen},
+        ).scalar_one()
+        if score is not None:
+            conn.execute(
+                text(
+                    "INSERT INTO job_screening (posting_id, score, hard_filter_passed, "
+                    "hard_filter_reasons, matched_item_ids, reason, screen_version) "
+                    "VALUES (:p, :s, :ok, :r, :m, :why, '1:0.6')"
+                ),
+                {"p": posting_id, "s": score, "ok": passed, "r": list(reasons),
+                 "m": list(matched), "why": reason},
+            )  # fmt: skip
+    return posting_id
+
+
+def scalar(engine, sql, **params):
+    """One value; the connection is closed (a leaked one would hold a lock the teardown's
+    TRUNCATE waits for)."""
+    with engine.connect() as conn:
+        return conn.execute(text(sql), params).scalar_one()
+
+
+def titles(response):
+    return [j["title"] for j in response.json()["jobs"]]
+
+
+# --- health and the error shape ----------------------------------------------------------------
+
+
+def test_healthz(client):
+    assert client.get("/api/healthz").json() == {"status": "ok"}
+
+
+def test_unknown_paths_and_methods_use_the_error_shape(client):
+    missing = client.get("/api/nope")
+    wrong = client.delete("/api/jobs")
+
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "http_error"
+    assert wrong.status_code == 405 and "error" in wrong.json()
+
+
+def test_validation_errors_say_where_but_never_echo_the_input(client, engine):
+    posting_id = add_posting(engine, "Backend Engineer")
+
+    response = client.patch(f"/api/jobs/{posting_id}", json={"triage_status": 12345, "x": "SECRET"})
+
+    assert response.status_code == 422
+    body = response.json()["error"]
+    assert body["code"] == "validation_error"
+    assert "SECRET" not in response.text and "12345" not in response.text
+    assert all(set(d) == {"loc", "msg"} for d in body["details"])
+
+
+def test_an_unexpected_error_is_generic(db_url, engine, monkeypatch):
+    client = make_client(db_url, engine)
+    from jobagent.services import jobs
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("SECRET connection string postgresql://u:pw@h/db")
+
+    monkeypatch.setattr(jobs, "list_jobs", boom)
+
+    response = client.get("/api/jobs")
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {"code": "internal_error", "message": "something went wrong"}
+    }
+    assert "SECRET" not in response.text
+
+
+def test_a_database_that_is_down_is_a_503_without_details(db_url):
+    dead = make_engine(db_url.rsplit(":", 1)[0] + ":1/nope")  # nothing listens on port 1
+    client = make_client(db_url, dead)
+
+    response = client.get("/api/jobs")
+
+    assert (
+        response.status_code == 503 and response.json()["error"]["code"] == "database_unavailable"
+    )
+    assert "nope" not in response.text and "pw" not in response.text
+
+
+# --- the daily list ------------------------------------------------------------------------------
+
+
+def test_the_list_is_the_last_24_hours_best_score_first_unscreened_last(client, engine):
+    add_posting(engine, "Mid", score=60)
+    add_posting(engine, "Best", score=90)
+    add_posting(engine, "Unscreened")
+    add_posting(engine, "Low", score=10)
+    add_posting(engine, "Yesterday+", seen=NOW - timedelta(hours=30), score=99)
+
+    response = client.get("/api/jobs")
+
+    assert response.status_code == 200
+    assert titles(response) == ["Best", "Mid", "Low", "Unscreened"]
+    assert response.json()["count"] == 4
+
+
+def test_ties_go_to_the_newest_first(client, engine):
+    add_posting(engine, "Older", seen=NOW - timedelta(hours=5), score=50)
+    add_posting(engine, "Newer", seen=NOW - timedelta(hours=1), score=50)
+
+    assert titles(client.get("/api/jobs")) == ["Newer", "Older"]
+
+
+def test_seven_days_widens_the_window(client, engine):
+    add_posting(engine, "Today", score=50)
+    add_posting(engine, "Last week", seen=NOW - timedelta(days=6), score=70)
+    add_posting(engine, "Too old", seen=NOW - timedelta(days=8), score=99)
+
+    assert titles(client.get("/api/jobs?days=7")) == ["Last week", "Today"]
+    assert titles(client.get("/api/jobs?days=1")) == ["Today"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["days=0", "days=31", "days=abc", "min_score=101", "min_score=-1", "limit=0", "limit=501"],
+)
+def test_bad_query_values_are_rejected(client, query):
+    response = client.get(f"/api/jobs?{query}")
+
+    assert response.status_code == 422 and response.json()["error"]["code"] == "validation_error"
+
+
+def test_min_score(client, engine):
+    add_posting(engine, "A", score=80)
+    add_posting(engine, "B", score=40)
+    add_posting(engine, "Unscreened")
+
+    assert titles(client.get("/api/jobs?min_score=50")) == ["A"]
+    assert titles(client.get("/api/jobs?min_score=0")) == ["A", "B"]
+
+
+def test_filtered_postings_are_hidden_but_counted_and_can_be_shown(client, engine):
+    add_posting(engine, "Fine", score=70)
+    add_posting(
+        engine,
+        "Excluded",
+        score=80,
+        passed=False,
+        reasons=["mentions the excluded keyword 'intern'"],
+    )
+
+    hidden = client.get("/api/jobs").json()
+    shown = client.get("/api/jobs?include_filtered=true").json()
+
+    assert [j["title"] for j in hidden["jobs"]] == ["Fine"] and hidden["filtered_out"] == 1
+    assert [j["title"] for j in shown["jobs"]] == ["Excluded", "Fine"] and shown[
+        "filtered_out"
+    ] == 0
+    excluded = shown["jobs"][0]["screening"]
+    assert excluded["hard_filter_passed"] is False
+    assert excluded["hard_filter_reasons"] == ["mentions the excluded keyword 'intern'"]
+
+
+def test_dismissed_postings_are_hidden_unless_asked_for(client, engine):
+    add_posting(engine, "Kept", score=50)
+    add_posting(engine, "Dismissed", score=90, triage="dismissed")
+
+    assert titles(client.get("/api/jobs")) == ["Kept"]
+    assert titles(client.get("/api/jobs?include_dismissed=true")) == ["Dismissed", "Kept"]
+
+
+def test_each_row_has_what_the_list_shows(client, engine):
+    add_posting(engine, "Backend Engineer", score=77, matched=["skill-python", "dfc-celery-queue"])
+
+    (job,) = client.get("/api/jobs").json()["jobs"]
+
+    assert {"id", "title", "company", "location", "salary_text", "source", "url", "triage_status",
+            "first_seen_at", "seen_count", "jd_status", "jd_parse_status", "screening"} <= set(job)  # fmt: skip
+    assert (
+        job["company"] == "Acme"
+        and job["source"] == "linkedin"
+        and job["jd_status"] == "snippet_only"
+    )
+    screening = job["screening"]
+    assert screening["score"] == 77 and screening["reason"] == "Matches."
+    assert [i["id"] for i in screening["matched_items"]] == ["skill-python", "dfc-celery-queue"]
+    assert screening["matched_items"][0]["tags"]
+
+
+def test_matched_items_that_no_longer_exist_or_are_private_in_demo_mode_are_left_out(
+    db_url, engine
+):
+    private = "sal-private-review"
+    add_posting(engine, "Backend", score=50, matched=["skill-python", private, "gone-item"])
+
+    local = make_client(db_url, engine).get("/api/jobs").json()["jobs"][0]["screening"]
+    demo = (
+        make_client(db_url, engine, demo_mode=True).get("/api/jobs").json()["jobs"][0]["screening"]
+    )
+
+    assert [i["id"] for i in local["matched_items"]] == ["skill-python", private]
+    assert [i["id"] for i in demo["matched_items"]] == ["skill-python"]
+
+
+def test_the_list_carries_no_apply_or_skip_recommendation(client, engine):
+    add_posting(engine, "Backend", score=77)
+
+    schemas = client.app.openapi()["components"]["schemas"]
+
+    for name in ("JobListOut", "JobOut", "ScreeningOut", "MatchedItemOut"):
+        assert not any(
+            "recommend" in p or "apply" in p or "skip" in p for p in schemas[name]["properties"]
+        ), name
+    text_ = client.get("/api/jobs").text.lower()
+    assert "recommend" not in text_ and '"apply' not in text_ and '"skip' not in text_
+
+
+# --- triage ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["seen", "shortlisted", "dismissed", "new"])
+def test_triage_changes_are_stored_and_returned(client, engine, status):
+    posting_id = add_posting(engine, "Backend", score=50)
+
+    response = client.patch(f"/api/jobs/{posting_id}", json={"triage_status": status})
+
+    assert response.status_code == 200 and response.json()["triage_status"] == status
+    stored = scalar(engine, "SELECT triage_status FROM job_posting WHERE id = :i", i=posting_id)
+    assert stored == status
+
+
+@pytest.mark.parametrize("status", ["apply", "skip", "", "SEEN", "done"])
+def test_unknown_triage_values_are_refused(client, engine, status):
+    posting_id = add_posting(engine, "Backend")
+
+    response = client.patch(f"/api/jobs/{posting_id}", json={"triage_status": status})
+
+    assert (
+        response.status_code == 422 and response.json()["error"]["code"] == "invalid_triage_status"
+    )
+
+
+def test_triage_of_an_unknown_posting(client):
+    response = client.patch("/api/jobs/999999", json={"triage_status": "seen"})
+
+    assert response.status_code == 404 and response.json()["error"]["code"] == "not_found"
+
+
+def test_extra_fields_in_a_triage_request_are_refused(client, engine):
+    posting_id = add_posting(engine, "Backend")
+
+    assert (
+        client.patch(
+            f"/api/jobs/{posting_id}", json={"triage_status": "seen", "score": 1}
+        ).status_code
+        == 422
+    )
+
+
+def test_dismissing_removes_the_posting_from_the_default_list(client, engine):
+    posting_id = add_posting(engine, "Backend", score=50)
+    client.patch(f"/api/jobs/{posting_id}", json={"triage_status": "dismissed"})
+
+    assert titles(client.get("/api/jobs")) == []
+
+
+# --- pasting a full job description ----------------------------------------------------------------
+
+
+def shortlisted(client, engine, title="Senior Backend Engineer"):
+    posting_id = add_posting(engine, title, triage="shortlisted", score=60)
+    return posting_id
+
+
+def test_a_posting_must_be_shortlisted_before_a_jd_is_accepted(client, engine):
+    posting_id = add_posting(engine, "Backend", triage="new")
+
+    response = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+
+    assert response.status_code == 409 and response.json()["error"]["code"] == "not_shortlisted"
+    row = scalar(engine, "SELECT jd_text FROM job_posting WHERE id=:i", i=posting_id)
+    assert row is None
+
+
+def test_pasting_a_jd_parses_stores_and_assesses(client, engine):
+    posting_id = shortlisted(client, engine)
+
+    response = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reused"] is False
+    detail = body["detail"]
+    assert detail["job"]["jd_status"] == "full" and detail["job"]["jd_parse_status"] == "parsed"
+    assert detail["has_jd"] is True and detail["parse_issues"] == []
+    assert [r["text"] for r in detail["requirements"]] == [g.text for g in GOOD]
+    assessment = detail["assessment"]
+    assert assessment["recommendation"] in {"apply", "apply_as_practice", "skip"}
+    assert len(assessment["matches"]) == 4 and all(m["reason"] for m in assessment["matches"])
+    assert assessment["career_window"] in {"recent_only", "full_history"}
+
+
+def test_pasting_the_same_jd_again_calls_no_model(db_url, engine):
+    provider = Pipeline(answer(*GOOD))
+    client = make_client(db_url, engine, provider)
+    posting_id = shortlisted(client, engine)
+    first = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN}).json()
+    calls = provider.calls
+
+    again = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": "  " + JD_EN + "\n"}).json()
+
+    assert provider.calls == calls and again["reused"] is True
+    assert again["detail"]["requirements"] == first["detail"]["requirements"]
+    assert again["detail"]["assessment"]["id"] == first["detail"]["assessment"]["id"]
+
+
+def test_a_parse_that_needs_review_lists_why_and_is_not_assessed(db_url, engine):
+    client = make_client(db_url, engine, Pipeline(answer(GOOD[1], BAD)))
+    posting_id = shortlisted(client, engine)
+
+    detail = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN}).json()["detail"]
+
+    assert detail["job"]["jd_parse_status"] == "needs_review" and detail["assessment"] is None
+    assert [r["text"] for r in detail["requirements"]] == ["Python"]
+    issues = detail["parse_issues"]
+    assert any(
+        i["type"] == "refused_requirement" and i["span"] == "Strong Go and Rust" for i in issues
+    )
+
+
+def test_location_and_visa_requirements_come_back_as_manual_checks(db_url, engine):
+    reqs = [GOOD[1], R("Eligible to work in Taiwan", "we do not sponsor visas", category="visa")]
+    client = make_client(db_url, engine, Pipeline(answer(*reqs)))
+    posting_id = shortlisted(client, engine)
+
+    detail = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN}).json()["detail"]
+
+    visa = next(r for r in detail["requirements"] if r["category"] == "visa")
+    assert detail["assessment"]["manual_checks"] == [visa["id"]]
+    assert visa["id"] not in {m["requirement_id"] for m in detail["assessment"]["matches"]}
+
+
+def test_jd_input_errors(client, engine):
+    posting_id = shortlisted(client, engine)
+
+    for body, status, code in [
+        ({"jd_text": ""}, 422, "validation_error"),
+        ({"jd_text": "​​"}, 422, "invalid_input"),
+        ({"jd_text": "x" * (MAX_JD_CHARS + 1)}, 413, "jd_too_long"),
+        ({}, 422, "validation_error"),
+        ({"jd_text": JD_EN, "extra": 1}, 422, "validation_error"),
+    ]:
+        response = client.put(f"/api/jobs/{posting_id}/jd", json=body)
+        assert (response.status_code, response.json()["error"]["code"]) == (status, code), body
+
+
+def test_a_jd_for_an_unknown_posting(client):
+    assert client.put("/api/jobs/999999/jd", json={"jd_text": JD_EN}).status_code == 404
+
+
+def test_a_model_failure_is_a_502_that_keeps_the_pasted_jd(db_url, engine):
+    client = make_client(db_url, engine, Pipeline(LLMRefusalError("m", "cyber")))
+    posting_id = shortlisted(client, engine)
+
+    response = client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+
+    assert response.status_code == 502
+    assert response.json()["error"] == {
+        "code": "llm_failed",
+        "message": "the language model call failed (LLMRefusalError)",
+    }
+    detail = client.get(f"/api/jobs/{posting_id}").json()
+    assert detail["has_jd"] is True and detail["job"]["jd_parse_status"] == "pending"
+
+
+def test_the_detail_of_an_unknown_posting(client):
+    assert client.get("/api/jobs/999999").status_code == 404
+
+
+def test_the_detail_of_a_posting_without_a_jd(client, engine):
+    posting_id = add_posting(engine, "Backend", score=50)
+
+    detail = client.get(f"/api/jobs/{posting_id}").json()
+
+    assert (
+        detail["has_jd"] is False and detail["requirements"] == [] and detail["assessment"] is None
+    )
+
+
+# --- accepting the verified part of a parse -----------------------------------------------------------
+
+
+def test_accepting_the_requirements_of_a_review_assesses_the_posting(db_url, engine):
+    client = make_client(db_url, engine, Pipeline(answer(GOOD[1], BAD)))
+    posting_id = shortlisted(client, engine)
+    client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+
+    response = client.post(f"/api/jobs/{posting_id}/accept-requirements")
+
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["job"]["jd_parse_status"] == "parsed"
+    assert detail["assessment"] is not None and len(detail["assessment"]["matches"]) == 1
+    assert any(
+        i["type"] == "refused_requirement" for i in detail["parse_issues"]
+    )  # the record stays
+
+
+def test_only_a_review_can_be_accepted(client, engine):
+    posting_id = shortlisted(client, engine)
+    client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})  # a clean parse
+
+    clean = client.post(f"/api/jobs/{posting_id}/accept-requirements")
+    fresh = client.post(f"/api/jobs/{shortlisted(client, engine, 'Another')}/accept-requirements")
+
+    assert clean.status_code == 409 and clean.json()["error"]["code"] == "not_in_review"
+    assert fresh.status_code == 409 and fresh.json()["error"]["code"] == "not_in_review"
+
+
+def test_nothing_verified_means_nothing_to_accept(db_url, engine):
+    client = make_client(db_url, engine, Pipeline(answer(BAD)))
+    posting_id = shortlisted(client, engine)
+    client.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+
+    response = client.post(f"/api/jobs/{posting_id}/accept-requirements")
+
+    assert response.status_code == 409 and response.json()["error"]["code"] == "nothing_to_accept"
+
+
+def test_accepting_for_an_unknown_posting(client):
+    assert client.post("/api/jobs/999999/accept-requirements").status_code == 404
+
+
+# --- the import ------------------------------------------------------------------------------------
+
+
+def test_a_manual_import_is_started_and_returns_at_once(client):
+    response = client.post("/api/ingest/run")
+
+    assert response.status_code == 202 and response.json() == {"started": True}
+    assert client.started.count == 1
+
+
+def test_a_second_import_while_one_holds_the_lock_is_refused(db_url, engine):
+    client = make_client(db_url, engine)
+    holder = psycopg.connect(db_url.replace("+psycopg", ""), autocommit=True)
+    try:
+        holder.execute("SELECT pg_advisory_lock(hashtext('jobagent.ingest'))")
+
+        response = client.post("/api/ingest/run")
+    finally:
+        holder.close()
+
+    assert response.status_code == 409 and response.json()["error"]["code"] == "import_running"
+    assert client.started.count == 0
+    assert client.post("/api/ingest/run").status_code == 202  # the lock was released
+
+
+def test_a_second_manual_start_in_the_same_process_is_refused(db_url, engine):
+    started = Started()
+    started.error = ApiError(409, "import_running", "an import is already running")
+    client = make_client(db_url, engine, started=started)
+
+    response = client.post("/api/ingest/run")
+
+    assert response.status_code == 409 and response.json()["error"]["code"] == "import_running"
+
+
+def insert_run(engine, status, *, error=None, stats=None, at=NOW, finished=True):
+    import json
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO ingest_run (trigger, started_at, finished_at, status, "
+                "emails_processed, new_jobs, duplicate_jobs, error, source_stats) "
+                "VALUES ('scheduled', :t, :f, :s, 4, 3, 2, :e, CAST(:st AS jsonb))"
+            ),
+            {
+                "t": at,
+                "f": at if finished else None,
+                "s": status,
+                "e": error,
+                "st": json.dumps(stats or {}),
+            },
+        )
+
+
+def test_status_before_any_import(client):
+    body = client.get("/api/ingest/status").json()
+
+    assert body == {"running": False, "last_run": None, "last_success_at": None,
+                    "parser_alert": None, "needs_reauth": False}  # fmt: skip
+
+
+def test_status_after_a_good_run_carries_the_parser_alert(client, engine):
+    alert = {"failed": 1, "total": 4, "rate": 0.25}
+    insert_run(engine, "succeeded", stats={"parser_alert": alert})
+
+    body = client.get("/api/ingest/status").json()
+
+    assert body["last_run"]["status"] == "succeeded" and body["last_run"]["new_jobs"] == 3
+    assert body["last_success_at"] == "2026-10-14T06:40:00Z"
+    assert (
+        body["parser_alert"] == alert and body["needs_reauth"] is False and body["running"] is False
+    )
+
+
+def test_a_token_failure_asks_for_reauthorisation_until_a_later_success(client, engine):
+    insert_run(engine, "succeeded", at=NOW - timedelta(days=1))
+    insert_run(engine, "failed", error="the Gmail token was refused; run `jobagent gmail auth`")
+
+    failed = client.get("/api/ingest/status").json()
+
+    assert failed["needs_reauth"] is True and failed["last_run"]["status"] == "failed"
+    assert failed["last_success_at"] == "2026-10-13T06:40:00Z"  # the home page can show it
+
+    insert_run(engine, "succeeded", at=NOW + timedelta(hours=1))
+    assert client.get("/api/ingest/status").json()["needs_reauth"] is False
+
+
+def test_other_failures_do_not_ask_for_reauthorisation(client, engine):
+    insert_run(
+        engine, "failed", error="Google could not refresh the token right now; try again later"
+    )
+
+    assert client.get("/api/ingest/status").json()["needs_reauth"] is False
+
+
+def test_a_running_import_is_reported(client, engine):
+    insert_run(engine, "running", finished=False)
+
+    body = client.get("/api/ingest/status").json()
+
+    assert body["running"] is True and body["last_run"]["finished_at"] is None
+
+
+# --- search preferences -----------------------------------------------------------------------------
+
+
+def test_preference_before_anything_is_saved(client):
+    body = client.get("/api/preference").json()
+
+    assert body["exists"] is False and body["preference"]["remote_preference"] == "any"
+    assert body["preference"]["hard_filters"] == []
+
+
+def test_saving_and_reading_a_preference(client):
+    wanted = {
+        "title_keywords": ["backend", "後端"],
+        "exclude_keywords": ["intern"],
+        "locations": ["Taipei"],
+        "remote_preference": "hybrid",
+        "min_salary": {"amount": 70000, "currency": "TWD", "period": "month"},
+        "exclude_companies": ["Evil Corp"],
+        "preferred_domains": ["payments"],
+        "hard_filters": ["exclude_keywords", "min_salary"],
+    }
+
+    saved = client.put("/api/preference", json=wanted)
+    read = client.get("/api/preference").json()
+
+    assert saved.status_code == 200 and saved.json()["exists"] is True
+    assert read["exists"] is True and read["preference"] == wanted
+
+
+def test_saving_again_replaces_the_preference(client):
+    client.put("/api/preference", json={"title_keywords": ["backend"]})
+    client.put("/api/preference", json={"locations": ["Tokyo"]})
+
+    assert client.get("/api/preference").json()["preference"]["title_keywords"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"hard_filters": ["locations"]},  # a hard filter with nothing to filter on
+        {"remote_preference": "sometimes"},
+        {"title_keywords": ["a", "A"]},  # duplicates
+        {"min_salary": {"amount": -1, "currency": "TWD", "period": "month"}},
+        {"min_salary": {"amount": 1, "currency": "twd", "period": "month"}},
+        {"unknown_field": 1},
+        {"title_keywords": "backend"},
+    ],
+)
+def test_invalid_preferences_are_refused_and_nothing_is_stored(client, body):
+    response = client.put("/api/preference", json=body)
+
+    assert response.status_code == 422 and response.json()["error"]["code"] == "validation_error"
+    assert client.get("/api/preference").json()["exists"] is False
+
+
+# --- access control ---------------------------------------------------------------------------------
+
+
+def token_client(db_url, engine):
+    return make_client(db_url, engine, auth_mode="token", api_token=TOKEN)
+
+
+PROTECTED = [
+    ("GET", "/api/jobs"),
+    ("GET", "/api/jobs/1"),
+    ("PATCH", "/api/jobs/1"),
+    ("PUT", "/api/jobs/1/jd"),
+    ("POST", "/api/jobs/1/accept-requirements"),
+    ("POST", "/api/ingest/run"),
+    ("GET", "/api/ingest/status"),
+    ("GET", "/api/preference"),
+    ("PUT", "/api/preference"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), PROTECTED)
+def test_token_mode_refuses_requests_without_a_token(db_url, engine, method, path):
+    response = token_client(db_url, engine).request(method, path, json={})
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {"code": "unauthorized", "message": "a valid bearer token is required"}
+    }
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        f"Bearer {TOKEN}x",
+        f"Bearer {TOKEN[:-1]}",
+        "Bearer ",
+        "Bearer",
+        TOKEN,  # no scheme
+        f"Basic {TOKEN}",
+        f"bearer-{TOKEN}",
+        "Bearer wrong",
+        f"Bearer  {TOKEN}  extra",
+    ],
+)
+def test_token_mode_refuses_wrong_tokens(db_url, engine, header):
+    response = token_client(db_url, engine).get("/api/jobs", headers={"Authorization": header})
+
+    assert response.status_code == 401
+
+
+def test_token_mode_accepts_the_right_token(db_url, engine):
+    client = token_client(db_url, engine)
+
+    assert client.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    assert client.get("/api/jobs", headers={"Authorization": f"bearer {TOKEN}"}).status_code == 200
+
+
+def test_the_health_check_needs_no_token(db_url, engine):
+    assert token_client(db_url, engine).get("/api/healthz").status_code == 200
+
+
+def test_the_token_never_appears_in_a_response(db_url, engine):
+    client = token_client(db_url, engine)
+
+    texts = [
+        client.get("/api/jobs").text,
+        client.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).text,
+        client.get("/api/jobs", headers={"Authorization": "Bearer nope"}).text,
+    ]
+
+    assert all(TOKEN not in t for t in texts)
+
+
+def test_without_token_mode_no_header_is_needed(client):
+    assert client.get("/api/jobs").status_code == 200
+
+
+def test_the_mode_none_ignores_an_authorization_header(client):
+    assert client.get("/api/jobs", headers={"Authorization": "Bearer whatever"}).status_code == 200
+
+
+def test_concurrent_requests_share_one_engine_safely(client, engine):
+    for i in range(5):
+        add_posting(engine, f"Job {i}", score=i)
+    results: list[int] = []
+
+    def fetch():
+        results.append(client.get("/api/jobs").status_code)
+
+    threads = [threading.Thread(target=fetch) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+
+    assert results == [200] * 8
