@@ -13,11 +13,13 @@ No assistant prefill and no forced ``tool_choice``: newer models answer both wit
 from collections.abc import Sequence
 
 import anthropic
+from anthropic.types.beta import BetaMessage
 from pydantic import BaseModel, ValidationError
 
 from jobagent.llm.base import (
     Effort,
     LLMConnectionError,
+    LLMError,
     LLMMaxTokensError,
     LLMProvider,
     LLMRefusalError,
@@ -29,6 +31,7 @@ from jobagent.llm.base import (
     describe_validation_error,
     render_blocks,
     status_error,
+    system_with_notice,
 )
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -83,11 +86,14 @@ class AnthropicProvider(LLMProvider):
             extra = {"fallbacks": "default", "betas": [FALLBACK_BETA]}
 
         texts = render_blocks(user_blocks)
+        # Errors are built inside the except blocks but raised after them, so the SDK
+        # exception (it carries the response body) is not left on __context__.
+        failure: LLMError | None = None
         try:
             response = self._client.beta.messages.create(
                 model=model,
                 max_tokens=max_tokens,
-                system=system,
+                system=system_with_notice(system, user_blocks),
                 messages=[
                     {
                         "role": "user",
@@ -98,43 +104,66 @@ class AnthropicProvider(LLMProvider):
                 **extra,  # type: ignore[arg-type]
             )
         except anthropic.APIStatusError as exc:
-            raise status_error("Anthropic", exc.status_code, exc.body) from None
+            failure = status_error("Anthropic", exc.status_code, exc.body)
         except anthropic.APIConnectionError as exc:  # includes timeouts
-            raise LLMConnectionError(
-                f"cannot reach the Anthropic API ({type(exc).__name__})"
-            ) from None
+            failure = LLMConnectionError(f"cannot reach the Anthropic API ({type(exc).__name__})")
+        if failure is not None:
+            raise failure
+
+        served, fallback_used = _serving_model(response)
 
         # Check why generation stopped before reading any content.
         stop_reason = response.stop_reason or "unknown"
         if stop_reason == "refusal":
             category = response.stop_details.category if response.stop_details else None
-            raise LLMRefusalError(response.model, category)
+            raise LLMRefusalError(served, category)
         if stop_reason == "max_tokens":
-            raise LLMMaxTokensError(response.model, max_tokens)
+            raise LLMMaxTokensError(served, max_tokens)
         if stop_reason != "end_turn":
-            raise LLMResponseError(f"{response.model} stopped with unexpected reason {stop_reason}")
+            raise LLMResponseError(f"{served} stopped with unexpected reason {stop_reason}")
 
         # After a refusal fallback, only what follows the last fallback block is the answer.
         blocks = list(response.content)
         last_fallback = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
         text = "".join(b.text for b in blocks[last_fallback + 1 :] if b.type == "text")
         if not text.strip():
-            raise LLMResponseError(f"{response.model} returned no text content")
+            raise LLMResponseError(f"{served} returned no text content")
         try:
             output = schema.model_validate_json(text)
         except ValidationError as exc:
-            problems = describe_validation_error(exc)
-            raise LLMResponseError(
-                f"{response.model} output does not match {schema.__name__}: {problems}"
-            ) from None
+            failure = LLMResponseError(
+                f"{served} output does not match {schema.__name__}: "
+                f"{describe_validation_error(exc)}"
+            )
+        if failure is not None:
+            raise failure
 
         return StructuredResult(
             output=output,
             usage=LLMUsage(
                 input_tokens=response.usage.input_tokens,
                 output_tokens=response.usage.output_tokens,
-                model=response.model,
+                model=served,
                 stop_reason=stop_reason,
-                fallback_used=last_fallback >= 0,
+                fallback_used=fallback_used,
             ),
         )
+
+
+def _serving_model(response: BetaMessage) -> tuple[str, bool]:
+    """(model that actually answered, whether a refusal fallback happened).
+
+    The top-level ``model`` is not reliable after a fallback. A refusal in the middle of
+    the output keeps the primary model there and marks the hand-over with a ``fallback``
+    block whose ``to.model`` is the new model. A refusal before any output leaves no such
+    block; ``usage.iterations`` then holds a ``fallback_message`` entry for the serving
+    model. Order: last fallback block, then that iteration entry, then ``model``.
+    """
+    seams = [b for b in response.content if b.type == "fallback"]
+    if seams:
+        return seams[-1].to.model, True
+    iterations = response.usage.iterations or []
+    served = [i for i in iterations if i.type == "fallback_message"]
+    if served:
+        return served[-1].model, True
+    return response.model, False

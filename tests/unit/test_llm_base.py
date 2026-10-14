@@ -3,6 +3,7 @@ from pydantic import BaseModel, ValidationError
 
 from jobagent.llm import DataBlock, Instruction
 from jobagent.llm.base import (
+    DATA_NOTICE,
     LLMRateLimitError,
     LLMRequestError,
     LLMServerError,
@@ -10,6 +11,7 @@ from jobagent.llm.base import (
     describe_validation_error,
     render_block,
     status_error,
+    system_with_notice,
 )
 
 
@@ -112,3 +114,18 @@ def test_validation_error_description_is_capped():
     with pytest.raises(ValidationError) as caught:
         Out.model_validate({})
     assert describe_validation_error(caught.value).endswith("; +2 more")
+
+
+def test_notice_is_added_once_when_a_data_block_is_present():
+    system = system_with_notice("Extract.", [Instruction("go"), DataBlock("jd", "text")])
+
+    assert system == f"Extract.\n\n{DATA_NOTICE}"
+    assert system_with_notice(system, [DataBlock("jd", "text")]) == system  # not doubled
+
+
+def test_notice_is_not_added_without_data_blocks():
+    assert system_with_notice("Extract.", [Instruction("go")]) == "Extract."
+
+
+def test_notice_mentions_the_tag_name_used_for_wrapping():
+    assert "<untrusted_data>" in DATA_NOTICE

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from jobagent.llm.base import (
     Effort,
     LLMConnectionError,
+    LLMError,
     LLMMaxTokensError,
     LLMProvider,
     LLMRefusalError,
@@ -25,6 +26,7 @@ from jobagent.llm.base import (
     describe_validation_error,
     render_blocks,
     status_error,
+    system_with_notice,
 )
 
 
@@ -62,13 +64,17 @@ class OpenAIProvider(LLMProvider):
         # Models without a reasoning setting reject reasoning_effort, so only send it on request.
         extra: dict[str, object] = {} if effort is None else {"reasoning_effort": effort}
         texts = render_blocks(user_blocks)
+        # Errors are built inside the except blocks but raised after them, so the SDK or
+        # pydantic exception (they carry the response body or the model output) is not left
+        # on __context__.
+        failure: LLMError | None = None
         try:
             completion = self._client.chat.completions.parse(
                 model=model,
                 max_completion_tokens=max_tokens,
                 response_format=schema,
                 messages=[
-                    {"role": "system", "content": system},
+                    {"role": "system", "content": system_with_notice(system, user_blocks)},
                     {
                         "role": "user",
                         "content": [{"type": "text", "text": t} for t in texts],
@@ -77,19 +83,19 @@ class OpenAIProvider(LLMProvider):
                 **extra,  # type: ignore[arg-type]
             )
         except openai.LengthFinishReasonError:
-            raise LLMMaxTokensError(model, max_tokens) from None
+            failure = LLMMaxTokensError(model, max_tokens)
         except openai.ContentFilterFinishReasonError:
-            raise LLMRefusalError(model, "content_filter") from None
+            failure = LLMRefusalError(model, "content_filter")
         except ValidationError as exc:  # the SDK parsing the content against the schema
-            raise LLMResponseError(
+            failure = LLMResponseError(
                 f"{model} output does not match {schema.__name__}: {describe_validation_error(exc)}"
-            ) from None
+            )
         except openai.APIStatusError as exc:
-            raise status_error("OpenAI", exc.status_code, exc.body) from None
+            failure = status_error("OpenAI", exc.status_code, exc.body)
         except openai.APIConnectionError as exc:  # includes timeouts
-            raise LLMConnectionError(
-                f"cannot reach the OpenAI API ({type(exc).__name__})"
-            ) from None
+            failure = LLMConnectionError(f"cannot reach the OpenAI API ({type(exc).__name__})")
+        if failure is not None:
+            raise failure
 
         if len(completion.choices) != 1:
             raise LLMResponseError(
