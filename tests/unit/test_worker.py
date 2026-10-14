@@ -8,13 +8,18 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from jobagent.ingest.gmail import GmailAuthError
+from jobagent.retrieval.embedder import EmbedderError
+from jobagent.services import daily
 from jobagent.services.ingest import IngestAlreadyRunningError
 from jobagent.settings import Settings
 from jobagent.worker import main as worker
 from jobagent.worker.main import (
     CATCH_UP_JOB_ID,
     DAILY_JOB_ID,
+    WATCHDOG_JOB_ID,
     GuardedRun,
+    Watchdog,
+    add_watchdog,
     build_scheduler,
     needs_catch_up,
     next_run,
@@ -259,6 +264,18 @@ def test_unexpected_errors_are_logged_by_type_only(caplog):
     assert "RuntimeError" in caplog.text and "SECRET" not in caplog.text
 
 
+def test_embedder_errors_are_logged_by_type_only(caplog):
+    # the embedder's error detail may echo posting content from the server's response
+    def failing(trigger):
+        raise EmbedderError("server said: <posting text that must not be logged>")
+
+    assert not isinstance(EmbedderError("x"), daily.SAFE_ERRORS)
+    with caplog.at_level(logging.ERROR, logger="jobagent.worker"):
+        assert GuardedRun(failing)("scheduled") is False
+
+    assert "EmbedderError" in caplog.text and "posting text" not in caplog.text
+
+
 def test_the_lock_is_released_after_a_failure():
     runner = GuardedRun(lambda trigger: (_ for _ in ()).throw(RuntimeError("x")))
 
@@ -318,3 +335,115 @@ def test_a_run_missed_by_more_than_the_grace_period_is_dropped():
     _run_scheduler_for_a_moment(scheduler, fired)
 
     assert not fired.is_set()
+
+
+# --- the 30-minute catch-up check (a sleeping laptop can drop the 06:30 run) ----------
+
+
+def make_watchdog(last_success, clock, calls, **kw) -> Watchdog:
+    return Watchdog(
+        lambda trigger: calls.append(trigger), lambda: last_success[0], hours=20, clock=clock, **kw
+    )
+
+
+def test_the_check_runs_every_30_minutes_without_overlapping_itself():
+    scheduler = build_scheduler(settings(), noop)
+
+    add_watchdog(scheduler, lambda: None)
+
+    job = scheduler.get_job(WATCHDOG_JOB_ID)
+    assert job.trigger.interval == timedelta(minutes=30)
+    assert job.max_instances == 1 and job.coalesce is True
+    assert {j.id for j in scheduler.get_jobs()} == {DAILY_JOB_ID, WATCHDOG_JOB_ID}
+
+
+def test_waking_after_the_grace_period_catches_up_at_the_next_check():
+    calls, clock = [], [NOW]
+    last = [NOW - timedelta(hours=26)]  # 06:30 was missed by more than the 6 hours of grace
+    watchdog = make_watchdog(last, lambda: clock[0], calls)
+
+    assert watchdog() is True
+    assert calls == ["scheduled"]
+
+
+def test_nothing_runs_when_the_last_import_is_fresh():
+    calls = []
+    watchdog = make_watchdog([NOW - timedelta(hours=2)], lambda: NOW, calls)
+
+    assert watchdog() is False
+    assert calls == []
+
+
+def test_the_threshold_is_exclusive_at_exactly_20_hours():
+    calls = []
+
+    assert make_watchdog([NOW - timedelta(hours=20)], lambda: NOW, calls)() is False
+    assert make_watchdog([NOW - timedelta(hours=20, seconds=1)], lambda: NOW, calls)() is True
+
+
+def test_no_import_ever_means_catch_up():
+    calls = []
+
+    assert make_watchdog([None], lambda: NOW, calls)() is True
+
+
+def test_a_run_that_succeeded_stops_the_checks_from_running_again():
+    calls, clock, last = [], [NOW], [None]
+    watchdog = make_watchdog(last, lambda: clock[0], calls)
+
+    assert watchdog() is True
+    last[0] = clock[0]  # the import recorded its success
+    clock[0] += timedelta(minutes=30)
+
+    assert watchdog() is False
+    assert calls == ["scheduled"]
+
+
+def test_a_failing_import_is_not_retried_every_30_minutes():
+    calls, clock = [], [NOW]
+    watchdog = make_watchdog([None], lambda: clock[0], calls)  # the success never arrives
+
+    assert watchdog() is True
+    clock[0] += timedelta(minutes=30)
+    assert watchdog() is False
+    clock[0] += timedelta(hours=2, minutes=29)  # 2h59 after the first try
+    assert watchdog() is False
+    clock[0] += timedelta(minutes=1)  # exactly 3h
+    assert watchdog() is True
+    assert len(calls) == 2
+
+
+def test_an_unreadable_last_import_is_logged_by_type_and_does_not_raise(caplog):
+    calls = []
+
+    def broken():
+        raise RuntimeError("postgresql://user:secret@db/x refused")
+
+    watchdog = Watchdog(lambda t: calls.append(t), broken, hours=20, clock=lambda: NOW)
+    with caplog.at_level(logging.ERROR, logger="jobagent.worker"):
+        assert watchdog() is False
+
+    assert calls == []
+    assert "RuntimeError" in caplog.text and "secret" not in caplog.text
+
+
+def test_the_check_goes_through_the_guard_so_it_cannot_overlap_the_daily_run():
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow(trigger):
+        calls.append(trigger)
+        entered.set()
+        assert release.wait(10)
+
+    guard = GuardedRun(slow)
+    first = threading.Thread(target=guard, args=("scheduled",))
+    first.start()
+    assert entered.wait(10)
+
+    watchdog = Watchdog(guard, lambda: None, hours=20, clock=lambda: NOW)
+    assert watchdog() is True  # it tried; the guard skipped the run itself
+    release.set()
+    first.join(10)
+
+    assert calls == ["scheduled"]

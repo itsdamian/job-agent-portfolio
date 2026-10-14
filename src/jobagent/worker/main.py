@@ -3,7 +3,9 @@
 APScheduler fires the job every day at ``JOBAGENT_INGEST_TIME`` in ``JOBAGENT_TIMEZONE`` (not
 the host's). A laptop that slept through 06:30 still runs the job when it wakes (misfire
 grace, coalesced into one run), and at start the worker imports at once if the last success is
-more than ``JOBAGENT_INGEST_CATCH_UP_HOURS`` old. The job never overlaps itself: in this
+more than ``JOBAGENT_INGEST_CATCH_UP_HOURS`` old; a 30-minute check does the same while the
+worker runs (a run missed beyond the grace period, e.g. by a sleeping laptop, is otherwise lost).
+The job never overlaps itself: in this
 process a lock, across processes the import's database advisory lock.
 """
 
@@ -17,6 +19,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from jobagent.services import daily
 from jobagent.services.ingest import IngestAlreadyRunningError
@@ -32,6 +35,14 @@ log = logging.getLogger("jobagent.worker")
 
 DAILY_JOB_ID = "daily-ingest"
 CATCH_UP_JOB_ID = "catch-up-ingest"
+WATCHDOG_JOB_ID = "catch-up-watchdog"
+# How often a running worker asks "is the last import too old?". Docker Desktop on a laptop
+# freezes containers during sleep, so a 06:30 run missed by more than MISFIRE_GRACE is dropped
+# by APScheduler and nothing else would ever notice.
+WATCHDOG_INTERVAL = timedelta(minutes=30)
+# After the watchdog starts a run it waits this long before starting another (a failing
+# import, e.g. an expired Gmail token, must not be retried every 30 minutes).
+WATCHDOG_RETRY_AFTER = timedelta(hours=3)
 # A run missed by up to this long (machine asleep, worker restarting) still happens.
 MISFIRE_GRACE = timedelta(hours=6)
 
@@ -74,6 +85,56 @@ class GuardedRun:
         finally:
             self._lock.release()
         return True
+
+
+class Watchdog:
+    """Periodic check: start an import when the last success is stale (and we did not just try)."""
+
+    def __init__(
+        self,
+        run: Callable[[str], object],
+        last_success: Callable[[], datetime | None],
+        *,
+        hours: int,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        retry_after: timedelta = WATCHDOG_RETRY_AFTER,
+    ) -> None:
+        self._run = run
+        self._last_success = last_success
+        self._hours = hours
+        self._clock = clock
+        self._retry_after = retry_after
+        self._last_attempt: datetime | None = None
+
+    def __call__(self) -> bool:
+        """True if an import was started by this check."""
+        now = self._clock()
+        try:
+            last = self._last_success()
+        except Exception as exc:  # a database hiccup must not stop the checks
+            log.error("catch-up check could not read the last import: %s", type(exc).__name__)
+            return False
+        if not needs_catch_up(last, now, self._hours):
+            return False
+        if self._last_attempt is not None and now - self._last_attempt < self._retry_after:
+            return False
+        self._last_attempt = now
+        log.info("last successful import: %s; importing now to catch up", last or "never")
+        self._run("scheduled")
+        return True
+
+
+def add_watchdog(scheduler: BlockingScheduler, watchdog: Callable[[], object]) -> None:
+    """Run ``watchdog`` every 30 minutes, never two at once."""
+    scheduler.add_job(
+        watchdog,
+        IntervalTrigger(seconds=int(WATCHDOG_INTERVAL.total_seconds())),
+        id=WATCHDOG_JOB_ID,
+        name="catch-up check",
+        coalesce=True,
+        max_instances=1,
+        replace_existing=True,
+    )
 
 
 def build_scheduler(settings: Settings, job: Callable[[str], object]) -> BlockingScheduler:
@@ -147,6 +208,14 @@ def main() -> None:
     deps = daily.build_daily_deps(settings, llm_settings, gmail_settings)
     job = GuardedRun(lambda trigger: daily.run_daily(settings, llm_settings, deps, trigger=trigger))
     scheduler = build_scheduler(settings, job)
+    add_watchdog(
+        scheduler,
+        Watchdog(
+            job,
+            lambda: daily.last_successful_import(settings),
+            hours=settings.ingest_catch_up_hours,
+        ),
+    )
     now = datetime.now(UTC)
     last = daily.last_successful_import(settings)
     if plan_catch_up(

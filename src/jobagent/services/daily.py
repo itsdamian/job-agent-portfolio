@@ -26,7 +26,7 @@ from jobagent.storage.repos import ingest as ingest_repo
 log = logging.getLogger(__name__)
 
 # Errors whose messages are written without tokens, mail content or response bodies.
-SAFE_ERRORS = (GmailError, FileStoreError, LLMError, EmbedderError)
+SAFE_ERRORS = (GmailError, FileStoreError, LLMError)
 
 
 @dataclass(frozen=True, slots=True)
