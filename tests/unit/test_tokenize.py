@@ -38,10 +38,19 @@ def test_tech_terms_stay_whole(text, whole):
         assert term in indexed, (term, indexed)
 
 
-@pytest.mark.parametrize("word", ["analysts", "contents", "going", "cargo", "nodes"])
-def test_short_aliases_do_not_split_ordinary_words(word):
+@pytest.mark.parametrize(
+    ("word", "token"),
+    [
+        ("analysts", "analyst"),
+        ("contents", "content"),
+        ("going", "going"),
+        ("cargo", "cargo"),
+        ("nodes", "node"),
+    ],
+)
+def test_short_aliases_do_not_split_ordinary_words(word, token):
     # "ts", "go", "node" and "js" are aliases; they must not cut English words apart.
-    assert tokenize(f"Used by 150 {word} daily") == ["used", "150", word, "daily"]
+    assert tokenize(f"Used by 150 {word} daily") == ["used", "150", token, "daily"]
 
 
 def test_chinese_is_segmented_and_compounds_index_their_parts():
@@ -213,7 +222,7 @@ def test_full_width_and_half_width_give_the_same_tokens():
 # --- Task 11 review: English stop words ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", ["and", "with", "the", "And the with of to", "IT is"])
+@pytest.mark.parametrize("text", ["and", "with", "the", "And the with of to", "it is", "It is"])
 def test_stop_words_only_give_no_tokens(text):
     assert tokenize(text) == []
     assert index_tokens(text) == []
@@ -223,7 +232,7 @@ def test_stop_words_are_removed_but_meaningful_words_kept():
     assert tokenize("Mentoring junior engineers and code review") == [
         "mentoring",
         "junior",
-        "engineers",
+        "engineer",
         "code",
         "review",
     ]
@@ -244,3 +253,148 @@ def test_stop_word_list_is_postgres_english():
     assert len(words) == 127
     assert {"and", "with", "the", "of"} <= words
     assert "go" not in words and "kafka" not in words
+
+
+# --- Task 11b: English plurals and "IT" ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "token"),
+    [
+        ("engineers", "engineer"),
+        ("queues", "queue"),
+        ("queries", "query"),
+        ("policies", "policy"),
+        ("batches", "batch"),
+        ("indexes", "index"),
+        ("classes", "class"),
+        ("processes", "process"),
+        ("databases", "database"),
+        ("caches", "cache"),
+        ("services", "service"),
+        ("cookies", "cookie"),
+        ("apis", "api"),
+        ("nodes", "node"),
+        ("Engineers", "engineer"),
+        ("ENGINEERS", "engineer"),
+    ],
+)
+def test_english_plurals_reduce_to_the_singular(text, token):
+    assert tokenize(text) == [token]
+    assert index_tokens(text) == [token]
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        # lexicon terms
+        "kubernetes",
+        "redis",
+        "postgres",
+        "aws",
+        "azure",
+        "celery",
+        "prometheus",
+        "k8s",
+        "docker",
+        "kafka",
+        # words that end in s without being plurals
+        "css",
+        "class",
+        "process",
+        "address",
+        "status",
+        "focus",
+        "analysis",
+        "basis",
+        "ios",
+        "macos",
+        "news",
+        "series",
+        "canvas",
+        "bus",
+        "gas",
+        # not plain words at all
+        "k3s",
+        "web3",
+        "s3",
+        "async-queue",
+    ],
+)
+def test_technical_terms_and_non_plurals_are_not_reshaped(word):
+    expected = tokenize(word)
+    assert expected == (["async", "queue"] if word == "async-queue" else [word])
+    assert index_tokens(word) == expected
+
+
+def test_a_lexicon_plural_reduces_to_the_lexicon_spelling():
+    assert tokenize("Kafka nodes and pods") == ["kafka", "node", "pod"]
+
+
+def test_every_single_word_lexicon_spelling_survives_unchanged():
+    from jobagent.core.lexicon.terms import tech_terms
+
+    for term in tech_terms():
+        for spelling in term.spellings:
+            word = spelling.lower()
+            if (
+                word.isascii()
+                and word.isalpha()
+                and word not in tokenize_module.english_stopwords()
+            ):
+                assert tokenize(word) == [word], word
+
+
+def test_plural_and_singular_give_the_same_tokens_on_both_ends():
+    singular = "Mentored a junior engineer on the message queue and the database"
+    plural = "Mentored junior engineers on the message queues and the databases"
+
+    assert index_tokens(singular) == index_tokens(plural)
+    assert tokenize(singular) == tokenize(plural)
+    assert search_text(plural).split() == index_tokens(plural)
+    # a query token is always an index token of the same text
+    assert set(tokenize(plural)) <= set(index_tokens(plural))
+
+
+def test_verb_endings_are_left_alone():
+    assert tokenize("scheduling scheduled testing") == ["scheduling", "scheduled", "testing"]
+
+
+def test_short_words_are_not_reduced():
+    assert tokenize("gas bus yes ios") == ["gas", "bus", "yes", "ios"]
+
+
+def test_uppercase_it_is_a_search_term_but_lowercase_it_is_not():
+    assert tokenize("IT support") == ["it", "support"]
+    assert index_tokens("Worked in IT support") == ["worked", "it", "support"]
+    assert tokenize("it works") == ["work"]
+    assert tokenize("It works") == ["work"]
+    assert tokenize("iT works") == ["work"]
+
+
+def test_uppercase_it_next_to_chinese_and_full_width_input():
+    assert "it" in tokenize("我們做IT產業")
+    assert tokenize("ＩＴ support") == ["it", "support"]  # NFKC makes it upper-case ASCII
+
+
+def test_it_inside_a_longer_word_is_not_the_stop_word():
+    assert tokenize("ITIL and IT") == ["itil", "it"]
+
+
+def test_lowering_keeps_offsets_for_characters_that_change_length():
+    # "İ".lower() is two characters; the original spelling must stay aligned with jieba.
+    assert tokenize("İstanbul IT team") == tokenize("İstanbul IT team")
+    assert "it" in tokenize("İstanbul IT team")
+
+
+def test_segment_offsets_agree_with_the_plain_cut():
+    for text in [
+        "IT support and Kafka queues",
+        "我們做IT產業 and 非同步佇列",
+        "Built Ｃ＃ services",
+    ]:
+        words = [w for w, _ in tokenize_module._segment(text, "default")]
+        normalized = tokenize_module._normalize(text).lower()
+        assert words == tokenize_module._tokenizer().lcut(normalized, HMM=True)
+        searched = [w for w, _ in tokenize_module._segment(text, "search")]
+        assert searched == tokenize_module._tokenizer().lcut_for_search(normalized, HMM=True)

@@ -18,6 +18,7 @@ from importlib.resources import as_file, files
 import jieba
 
 from jobagent.core.lexicon.terms import english_stopwords, tech_terms
+from jobagent.retrieval.stem import reduce_plural
 
 DICTIONARY = "jieba_dict.txt.big"
 DICTIONARY_SHA256 = "b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad"
@@ -77,34 +78,57 @@ def _tokenizer() -> jieba.Tokenizer:
     return tokenizer
 
 
-def _clean(tokens: list[str]) -> list[str]:
-    """Drop blanks, punctuation and English stop words; map unsafe spellings to aliases."""
+# "IT" (information technology) is also the stop word "it"; only the upper-case spelling is
+# kept, so "It works" is still dropped but "IT support" is searchable.
+_UPPERCASE_IT = "IT"
+
+
+def _clean(pairs: list[tuple[str, str]]) -> list[str]:
+    """Drop blanks, punctuation and English stop words; map unsafe spellings to aliases;
+    reduce English plurals. Each pair is (lowercase token, the token as written)."""
     safe = _safe_spellings()
     stop = english_stopwords()
     cleaned = []
-    for token in tokens:
+    for token, written in pairs:
         token = token.strip()
-        if token and _WORDLIKE.search(token) and token not in stop:
-            cleaned.append(safe.get(token, token))
+        if not token or not _WORDLIKE.search(token):
+            continue
+        if token in stop and not (token == "it" and written == _UPPERCASE_IT):
+            continue
+        cleaned.append(reduce_plural(safe.get(token, token)))
     return cleaned
 
 
 def _normalize(text: str) -> str:
-    """NFKC then lowercase: full-width input from Taiwanese IMEs ("Ｃ＃", "ｃ＋＋",
-    "ＦａｓｔＡＰＩ") becomes the ASCII spelling the lexicon and PostgreSQL expect."""
-    return unicodedata.normalize("NFKC", text).lower()
+    """NFKC: full-width input from Taiwanese IMEs ("Ｃ＃", "ｃ＋＋", "ＦａｓｔＡＰＩ") becomes
+    the ASCII spelling the lexicon and PostgreSQL expect."""
+    return unicodedata.normalize("NFKC", text)
+
+
+def _lower(text: str) -> str:
+    # Same length as the input (str.lower() can change it, e.g. "İ"), so jieba's offsets
+    # still point into the original spelling.
+    return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
+
+
+def _segment(text: str, mode: str) -> list[tuple[str, str]]:
+    normalized = _normalize(text)
+    return [
+        (word, normalized[start:end])
+        for word, start, end in _tokenizer().tokenize(_lower(normalized), mode=mode, HMM=True)
+    ]
 
 
 def tokenize(text: str) -> list[str]:
     """Query tokens: lowercased, precise segmentation, punctuation dropped, PostgreSQL-unsafe
-    technical spellings replaced by their plain alias."""
-    return _clean(_tokenizer().lcut(_normalize(text), HMM=True))
+    technical spellings replaced by their plain alias, English plurals reduced."""
+    return _clean(_segment(text, "default"))
 
 
 def index_tokens(text: str) -> list[str]:
     """Index tokens: like tokenize() but compound words also yield their parts, so a query
     for "佇列" finds text that says "非同步佇列"."""
-    return _clean(_tokenizer().lcut_for_search(_normalize(text), HMM=True))
+    return _clean(_segment(text, "search"))
 
 
 def search_text(*parts: str | None) -> str:
