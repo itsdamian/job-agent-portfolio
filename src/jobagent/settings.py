@@ -182,6 +182,8 @@ class GmailSettings(BaseSettings):
     # Only mail from these domains (and their subdomains) is downloaded; v1 has parsers for
     # LinkedIn and Indeed only. Comma separated.
     gmail_sender_domains: Annotated[list[str], NoDecode] = ["linkedin.com", "indeed.com"]
+    # Require Gmail's own DKIM pass for one of those domains (the From header alone is forgeable).
+    gmail_require_dkim: bool = True
     # Authorised-user token JSON as a secret (cloud hosts, plan D14). Unset = the token file
     # in the data directory written by `jobagent gmail auth`.
     gmail_token_json: SecretStr | None = None

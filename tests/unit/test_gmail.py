@@ -1,13 +1,16 @@
+# ruff: noqa: E501  (header tables read best on one line)
 """Gmail client against a scripted Gmail API (Task 22). Fake mail only; no network."""
 
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httplib2
 import pytest
 from gmail_http import (
     ALERT_FROM,
+    auth_results,
     calls,
     message_list,
     metadata,
@@ -35,6 +38,7 @@ from jobagent.ingest.gmail import (
     run_auth_flow,
     sender_domain,
 )
+from jobagent.settings import GmailSettings
 from jobagent.storage.files import LocalFileStore
 
 READONLY = "https://www.googleapis.com/auth/gmail.readonly"
@@ -376,7 +380,12 @@ def test_header_name_case_does_not_matter():
     lower = reply(
         {
             "internalDate": "1760000000000",
-            "payload": {"headers": [{"name": "FROM", "value": "a@linkedin.com"}]},
+            "payload": {
+                "headers": [
+                    {"name": "AUTHENTICATION-RESULTS", "value": auth_results()},
+                    {"name": "FROM", "value": "a@linkedin.com"},
+                ]
+            },
         }
     )
     svc, _ = service(message_list(["m1"]), lower, raw(raw_message()))
@@ -519,7 +528,9 @@ def _service_failing_with(error: BaseException):
 
 
 def test_expired_or_revoked_refresh_token_asks_for_re_authorisation():
-    svc = _service_failing_with(RefreshError(f"invalid_grant: Token has been revoked {SECRET}"))
+    svc = _service_failing_with(
+        RefreshError(f"invalid_grant: revoked {SECRET}", {"error": "invalid_grant"})
+    )
 
     with pytest.raises(
         GmailAuthError, match=r"\(expired or revoked\); run `jobagent gmail auth`"
@@ -807,6 +818,7 @@ def test_junk_header_entries_are_ignored_not_fatal():
                 "headers": [
                     "junk",
                     None,
+                    {"name": "Authentication-Results", "value": auth_results()},
                     {"name": None, "value": "x"},
                     {"name": "From"},
                     {"name": "From", "value": 5},
@@ -928,7 +940,454 @@ def test_token_endpoint_5xx_says_try_later_not_re_authorise():
 
 
 def test_a_non_retryable_refresh_error_still_asks_for_re_authorisation():
-    svc = _service_failing_with(RefreshError("invalid_grant", retryable=False))
+    svc = _service_failing_with(
+        RefreshError("invalid_grant: expired", {"error": "invalid_grant"}, retryable=False)
+    )
 
     with pytest.raises(GmailAuthError, match="jobagent gmail auth"):
         client(svc).list_message_ids()
+
+
+# --- DKIM: the sender header alone proves nothing -----------------------------------------------
+
+from jobagent.ingest.gmail import dkim_pass_domains  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("headers", "domains"),
+    [
+        ([auth_results("linkedin.com")], {"linkedin.com"}),
+        ([auth_results("e.linkedin.com")], {"e.linkedin.com"}),
+        # header.d is preferred over the identity when both are written
+        (
+            [
+                "mx.google.com; dkim=pass header.i=@mail.linkedin.com header.d=linkedin.com header.s=x"
+            ],
+            {"linkedin.com"},
+        ),
+        (["mx.google.com; dkim=pass header.d=Indeed.com"], {"indeed.com"}),
+        (["mx.google.com; dkim=pass header.i=news@indeed.com"], {"indeed.com"}),
+        # several signatures: every passing one counts
+        (
+            [
+                "mx.google.com; dkim=pass header.i=@sendgrid.net header.s=s1;"
+                " dkim=pass header.i=@linkedin.com header.s=s2; spf=pass"
+            ],
+            {"sendgrid.net", "linkedin.com"},
+        ),
+        # only passes count
+        (["mx.google.com; dkim=fail header.i=@linkedin.com"], set()),
+        (["mx.google.com; dkim=neutral header.i=@linkedin.com"], set()),
+        (["mx.google.com; dkim=none"], set()),
+        (
+            [
+                "mx.google.com; spf=pass smtp.mailfrom=a@linkedin.com; dmarc=pass header.from=linkedin.com"
+            ],
+            set(),
+        ),
+        (["mx.google.com; dkim=pass"], set()),  # no domain named
+        (["mx.google.com; DKIM=PASS HEADER.D=linkedin.com"], {"linkedin.com"}),
+        # comments are ignored, also ones that look like results
+        (
+            ["mx.google.com; dkim=fail (dkim=pass header.d=linkedin.com) header.i=@evil.example"],
+            set(),
+        ),
+        (["mx.google.com; dkim=pass (good signature) header.d=linkedin.com"], {"linkedin.com"}),
+        # whose verdict: only Gmail's
+        (["evil.example; dkim=pass header.d=linkedin.com"], set()),
+        (["mx.google.com.evil.example; dkim=pass header.d=linkedin.com"], set()),
+        (["dkim=pass header.d=linkedin.com"], set()),
+        ([""], set()),
+        ([], set()),
+    ],
+)
+def test_dkim_pass_domains(headers, domains):
+    assert dkim_pass_domains(headers) == domains
+
+
+def test_only_the_topmost_authentication_results_header_counts():
+    gmail_says_fail = "mx.google.com; dkim=fail header.i=@linkedin.com"
+    planted_by_the_sender = "mx.google.com; dkim=pass header.d=linkedin.com"
+
+    assert dkim_pass_domains([gmail_says_fail, planted_by_the_sender]) == set()
+    assert (
+        dkim_pass_domains([planted_by_the_sender.replace("pass", "fail"), planted_by_the_sender])
+        == set()
+    )
+    real = auth_results("linkedin.com")
+    assert dkim_pass_domains([real, "mx.google.com; dkim=pass header.d=evil.example"]) == {
+        "linkedin.com"
+    }
+
+
+def fetched(auth, sender=ALERT_FROM, **kwargs):
+    svc, http = service(message_list(["m1"]), metadata(sender, auth=auth), raw(raw_message()))
+    return client(svc, **kwargs).fetch_alerts(), http
+
+
+def test_a_dkim_pass_for_the_senders_domain_is_downloaded():
+    result, _ = fetched(auth_results("linkedin.com"))
+
+    assert [e.message_id for e in result.emails] == ["m1"]
+
+
+def test_a_subdomain_signature_of_an_allowed_domain_is_accepted():
+    result, _ = fetched(auth_results("e.linkedin.com"))
+
+    assert len(result.emails) == 1
+
+
+def test_one_allowed_signature_among_others_is_enough():
+    header = (
+        "mx.google.com; dkim=pass header.i=@sendgrid.net header.s=a;"
+        " dkim=pass header.i=@linkedin.com header.s=b"
+    )
+    result, _ = fetched(header)
+
+    assert len(result.emails) == 1
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,  # no Authentication-Results at all
+        auth_results("linkedin.com", result="fail"),
+        auth_results("linkedin.com", result="neutral"),
+        auth_results("evil.example"),  # signed, but not by an allowed domain
+        auth_results(
+            "linkedin.com", server="evil.example"
+        ),  # verdict from a server we do not trust
+        "mx.google.com; spf=pass smtp.mailfrom=a@linkedin.com; dmarc=pass header.from=linkedin.com",
+        "mx.google.com; dkim=pass header.i=@notlinkedin.com",
+    ],
+)
+def test_a_claimed_sender_without_a_verified_signature_is_never_downloaded(auth):
+    result, http = fetched(auth)
+
+    assert result.emails == []
+    (skipped,) = result.skipped
+    assert (skipped.reason, skipped.sender_domain) == ("dkim_not_passed", "linkedin.com")
+    assert len(calls(http)) == 2  # list and metadata: the body was not requested
+
+
+def test_authentication_results_planted_further_down_the_headers_cannot_vouch_for_a_forgery():
+    real = auth_results("evil.example")  # Gmail verified the forger's own domain
+    planted = {"name": "Authentication-Results", "value": auth_results("linkedin.com")}
+    svc, http = service(
+        message_list(["m1"]), metadata(ALERT_FROM, auth=real, extra_headers=[planted])
+    )
+
+    result = client(svc).fetch_alerts()
+
+    assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
+    assert len(calls(http)) == 2
+
+
+def test_the_metadata_request_asks_for_the_authentication_results():
+    _, http = fetched(auth_results())
+
+    query = parse_qs(urlsplit(http.request_sequence[1][0]).query)
+    assert query["metadataHeaders"] == ["From", "Authentication-Results"]
+
+
+def test_dkim_checking_can_be_switched_off_for_trusted_setups():
+    result, _ = fetched(None, require_dkim=False)
+
+    assert len(result.emails) == 1
+
+
+def test_the_dkim_flag_comes_from_the_settings(tmp_path):
+    from jobagent.services import gmail as gmail_service
+
+    LocalFileStore(tmp_path).put(TOKEN_KEY, json.dumps(token_info()).encode())
+    on = gmail_service.build_gmail_client(GmailSettings(data_dir=tmp_path))
+    off = gmail_service.build_gmail_client(
+        GmailSettings(data_dir=tmp_path, gmail_require_dkim=False)
+    )
+
+    assert on._require_dkim is True and off._require_dkim is False
+
+
+def test_fetch_ids_skips_what_the_caller_already_has():
+    svc, http = service(metadata(ALERT_FROM), raw(raw_message()))
+
+    result = client(svc).fetch_ids(["old", "new"], skip={"old"})
+
+    assert [e.message_id for e in result.emails] == ["new"]
+    assert result.already_processed == 1
+
+
+# --- trouble at the token endpoint, through the real google-auth refresh -------------------------
+
+
+def refreshing_service(*replies):
+    """A service whose credentials need a refresh first: the first scripted answer is the
+    token endpoint's, the rest are Gmail's. Real Credentials / AuthorizedHttp / _client code."""
+    from google.oauth2.credentials import Credentials
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.discovery import build
+    from googleapiclient.http import HttpMockSequence
+
+    credentials = Credentials(
+        token=None,
+        refresh_token=SECRET,
+        token_uri="https://token.example/token",
+        client_id="id",
+        client_secret="secret",
+        scopes=[READONLY],
+    )
+    http = HttpMockSequence(list(replies))
+    return build("gmail", "v1", http=AuthorizedHttp(credentials, http=http), cache_discovery=False)
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (502, "<html><h1>Bad Gateway</h1></html>"),  # not JSON: google-auth says retryable=False
+        (500, "oops"),
+        (503, '{"error": "server_error"}'),
+        (403, "<html>proxy says no</html>"),
+        (500, ""),
+    ],
+)
+def test_a_failing_token_endpoint_says_try_later_not_re_authorise(status, body):
+    # google-auth retries 5xx answers itself, so the endpoint keeps answering the same
+    svc = refreshing_service(*[({"status": str(status)}, body)] * 6)
+
+    with pytest.raises(GmailApiError, match="try again later") as caught:
+        client(svc).list_message_ids()
+
+    assert not isinstance(caught.value, GmailAuthError)
+    assert "gmail auth" not in str(caught.value)
+    assert SECRET not in str(caught.value) and "Bad Gateway" not in str(caught.value)
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"error": "invalid_grant", "error_description": "Token has been expired or revoked."}',
+        '{"error": "invalid_client"}',
+        '{"error": "unauthorized_client"}',
+    ],
+)
+def test_a_json_oauth_rejection_asks_for_re_authorisation(body):
+    svc = refreshing_service(({"status": "400"}, body))
+
+    with pytest.raises(GmailAuthError, match="jobagent gmail auth"):
+        client(svc).list_message_ids()
+
+
+def test_an_unreadable_200_from_the_token_endpoint_is_a_temporary_failure():
+    svc = refreshing_service(({"status": "200"}, "this is not json"))
+
+    with pytest.raises(GmailApiError, match="unreadable answer; try again later") as caught:
+        client(svc).list_message_ids()
+
+    assert caught.value.__context__ is None
+
+
+def test_a_type_error_from_somewhere_else_is_not_hidden():
+    svc = _service_failing_with(TypeError("bug in our own code"))
+
+    with pytest.raises(TypeError, match="bug in our own code"):
+        client(svc).list_message_ids()
+
+
+def test_a_good_refresh_goes_on_to_the_api_call():
+    token = '{"access_token": "ya29.new", "expires_in": 3600, "token_type": "Bearer"}'
+    svc = refreshing_service(({"status": "200"}, token), message_list(["m1"]))
+
+    assert client(svc).list_message_ids() == ["m1"]
+
+
+# --- QA round: the sender controls parts of the header, so it is read as RFC 8601 reads it ------------
+
+
+@pytest.mark.parametrize(
+    ("header", "domains"),
+    [
+        # the reported injection: a fake result hidden in the quoted smtp.mailfrom of an SPF result
+        (
+            'mx.google.com; dkim=pass header.i=@evil.example; spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example',
+            {"evil.example"},
+        ),
+        (
+            'mx.google.com; dkim=fail header.i=@evil.example; spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example',
+            set(),
+        ),
+        # a ")" inside a quoted string does not end a comment (there is no comment here)
+        (
+            'mx.google.com; dkim=fail header.i=@evil.example; spf=pass smtp.mailfrom="x) dkim=pass header.d=linkedin.com (a"@evil.example',
+            set(),
+        ),
+        # an escaped quote does not end the string
+        (
+            'mx.google.com; dkim=fail header.d=evil.example; spf=pass smtp.mailfrom="a\\";dkim=pass header.d=linkedin.com"@x.example',
+            set(),
+        ),
+        # the method must start the result
+        (["mx.google.com; x-dkim=pass header.d=linkedin.com"][0], set()),
+        ("mx.google.com; dkimx=pass header.d=linkedin.com", set()),
+        ("mx.google.com; notdkim=pass header.d=linkedin.com", set()),
+        ("mx.google.com; spf=pass reason=dkim=pass header.d=linkedin.com", set()),
+        # nested comments
+        (
+            "mx.google.com; dkim=fail (outer (inner) dkim=pass header.d=linkedin.com) header.i=@evil.example",
+            set(),
+        ),
+        ("mx.google.com; dkim=pass (a (b) c) header.d=linkedin.com", {"linkedin.com"}),
+        # a quote inside a comment is just a character
+        ('mx.google.com; dkim=pass (an " odd comment) header.d=linkedin.com', {"linkedin.com"}),
+        # a parenthesis inside a comment, escaped
+        ("mx.google.com; dkim=pass (a \\) b) header.d=linkedin.com", {"linkedin.com"}),
+        # open quotes / comments: nothing is believed
+        ('mx.google.com; dkim=pass header.d=linkedin.com; spf=pass smtp.mailfrom="open', set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com (never closed", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com\\", set()),
+        # the signing domain is a plain token, never a quoted string or a path
+        ('mx.google.com; dkim=pass header.d="linkedin.com"', set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com/evil", set()),
+        ("mx.google.com; dkim=pass header.d=-linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com.", {"linkedin.com"}),
+        # folding and spacing
+        (
+            "mx.google.com;\r\n dkim=pass\r\n header.i=@linkedin.com\r\n header.s=s1",
+            {"linkedin.com"},
+        ),
+        ("mx.google.com ; dkim = pass header.d = linkedin.com", {"linkedin.com"}),
+        # only the leading run of dkim results is read: a dkim result after another method
+        # is not looked at (Gmail writes dkim first)
+        (
+            "mx.google.com; spf=pass smtp.mailfrom=a@x.example; dkim=pass header.i=@indeed.com",
+            set(),
+        ),
+        ("mx.google.com; dkim=pass header.i=@indeed.com; dmarc=pass; arc=pass", {"indeed.com"}),
+    ],
+)
+def test_dkim_header_is_read_like_rfc_8601(header, domains):
+    assert dkim_pass_domains([header]) == domains
+
+
+def test_the_reported_forgery_is_not_downloaded():
+    forged = (
+        "mx.google.com; dkim=pass header.i=@evil.example; "
+        'spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example'
+    )
+    svc, http = service(message_list(["m1"]), metadata(ALERT_FROM, auth=forged), raw(raw_message()))
+
+    result = client(svc).fetch_alerts()
+
+    assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
+    assert len(calls(http)) == 2  # the body was never requested
+
+
+# --- QA round 2: text after the dkim results is the sender's, so it is not read ------------------
+
+# What Gmail really writes (checked against real alert emails: dkim first, header.i only).
+REAL_LINKEDIN = (
+    "mx.google.com; dkim=pass header.i=@maile.linkedin.com header.s=li1 header.b=AbCdEf12; "
+    "dkim=pass header.i=@linkedin.com header.s=li2 header.b=GhIjKl34; "
+    "spf=pass (google.com: domain of bounces@maile.linkedin.com designates 1.2.3.4 as permitted "
+    "sender) smtp.mailfrom=bounces@maile.linkedin.com; "
+    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com"
+)
+REAL_INDEED = (
+    "mx.google.com; dkim=pass header.i=@match.indeed.com header.s=indeed1 header.b=MnOpQr56; "
+    "spf=pass (google.com: domain of bounce@match.indeed.com designates 5.6.7.8 as permitted "
+    "sender) smtp.mailfrom=bounce@match.indeed.com; "
+    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=indeed.com"
+)
+INJECTED_SPF = (
+    "mx.google.com; dkim=pass header.i=@evil.example; spf=pass (google.com: domain of "
+    '"a)x;dkim=pass header.d=linkedin.com;("@evil.example designates 1.2.3.4) '
+    'smtp.mailfrom="a)x;dkim=pass header.d=linkedin.com;("@evil.example'
+)
+INJECTED_DMARC = (
+    "mx.google.com; dkim=pass header.i=@evil.example; spf=fail smtp.mailfrom=a@evil.example; "
+    'dmarc=fail (p=NONE) header.from="a)x;dkim=pass header.d=linkedin.com;("@evil.example'
+)
+
+
+def test_the_real_linkedin_shape_passes_with_both_signing_domains():
+    assert dkim_pass_domains([REAL_LINKEDIN]) == {"maile.linkedin.com", "linkedin.com"}
+
+
+def test_the_real_indeed_shape_passes():
+    assert dkim_pass_domains([REAL_INDEED]) == {"match.indeed.com"}
+
+
+@pytest.mark.parametrize("header", [REAL_LINKEDIN, REAL_INDEED])
+def test_real_headers_get_their_mail_downloaded(header):
+    sender = (
+        "LinkedIn <jobalerts-noreply@linkedin.com>" if "linkedin" in header else "alert@indeed.com"
+    )
+    svc, _ = service(message_list(["m1"]), metadata(sender, auth=header), raw(raw_message()))
+
+    assert [e.message_id for e in client(svc).fetch_alerts().emails] == ["m1"]
+
+
+@pytest.mark.parametrize("header", [INJECTED_SPF, INJECTED_DMARC])
+def test_a_fake_result_hidden_in_an_spf_or_dmarc_value_is_never_read(header):
+    assert dkim_pass_domains([header]) == {"evil.example"}  # only the real (forger's) signature
+
+
+@pytest.mark.parametrize("header", [INJECTED_SPF, INJECTED_DMARC])
+def test_the_forgeries_are_not_downloaded(header):
+    svc, http = service(message_list(["m1"]), metadata(ALERT_FROM, auth=header), raw(raw_message()))
+
+    result = client(svc).fetch_alerts()
+
+    assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
+    assert len(calls(http)) == 2
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        # the forged segment would come first only if dkim were absent: nothing is read then
+        'mx.google.com; spf=pass smtp.mailfrom="a)x;dkim=pass header.d=linkedin.com;("@evil.example',
+        "mx.google.com; spf=pass; dkim=pass header.i=@linkedin.com",
+        "mx.google.com; dmarc=pass header.from=linkedin.com; dkim=pass header.i=@linkedin.com",
+        "mx.google.com; arc=pass; dkim=pass header.d=linkedin.com",
+    ],
+)
+def test_nothing_after_the_first_other_method_is_read(header):
+    assert dkim_pass_domains([header]) == set()
+
+
+def test_a_failed_dkim_result_does_not_end_the_run_of_dkim_results():
+    header = (
+        "mx.google.com; dkim=fail header.i=@evil.example; "
+        "dkim=pass header.i=@linkedin.com; spf=pass"
+    )
+
+    assert dkim_pass_domains([header]) == {"linkedin.com"}
+
+
+@pytest.mark.parametrize(
+    ("header", "domains"),
+    [
+        # identity below the signing domain: fine
+        (
+            "mx.google.com; dkim=pass header.d=linkedin.com header.i=@mail.linkedin.com",
+            {"linkedin.com"},
+        ),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@linkedin.com", {"linkedin.com"}),
+        (
+            "mx.google.com; dkim=pass header.d=linkedin.com header.i=news@linkedin.com",
+            {"linkedin.com"},
+        ),
+        # identity outside it: the signature does not vouch for that identity
+        ("mx.google.com; dkim=pass header.d=evil.example header.i=@linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@evil.example", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com header.i=@notlinkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=mail.linkedin.com header.i=@linkedin.com", set()),
+        # an identity that is not a plain address
+        ("mx.google.com; dkim=pass header.i=a;b@linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.i=x/y@linkedin.com", set()),
+    ],
+)
+def test_identity_and_signing_domain_must_agree(header, domains):
+    assert dkim_pass_domains([header]) == domains

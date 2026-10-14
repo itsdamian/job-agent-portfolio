@@ -45,16 +45,56 @@ experience_item = Table(
     Column("updated_at", DateTime(timezone=True)),
 )
 
+ingest_run = Table(
+    "ingest_run",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("trigger", Text, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", Text, nullable=False),
+    Column("emails_processed", Integer, nullable=False),
+    Column("source_stats", JSONB, nullable=False),
+    Column("new_jobs", Integer, nullable=False),
+    Column("duplicate_jobs", Integer, nullable=False),
+    Column("error", Text),
+)
+
+alert_email = Table(
+    "alert_email",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("gmail_message_id", Text, nullable=False),
+    Column("source", Text, nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+    Column("parse_status", Text, nullable=False),
+    Column("job_count", Integer, nullable=False),
+    Column("parser_version", Text, nullable=False),
+    Column("raw_file_key", Text),
+    Column("ingest_run_id", BigInteger),
+)
+
 job_posting = Table(
     "job_posting",
     metadata,
     Column("id", BigInteger, primary_key=True),
+    Column("source", Text, nullable=False),
+    Column("source_job_id", Text),
+    Column("url", Text),
     Column("company", Text, nullable=False),
     Column("title", Text, nullable=False),
+    Column("location", Text),
+    Column("salary_text", Text),
+    Column("snippet", Text),
     Column("jd_text", Text),
     Column("jd_status", Text, nullable=False),
     Column("jd_parse_status", Text, nullable=False),
     Column("jd_parse_issues", JSONB, nullable=False),
+    Column("dedupe_key", Text, nullable=False),
+    Column("first_seen_at", DateTime(timezone=True)),
+    Column("seen_count", Integer, nullable=False),
+    Column("triage_status", Text, nullable=False),
+    Column("alert_email_id", BigInteger),
 )
 
 job_requirement = Table(

@@ -13,7 +13,8 @@ auth``). Errors never include tokens, message content or API response bodies.
 import base64
 import binascii
 import json
-from collections.abc import Collection, Iterable
+import re
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import getaddresses
@@ -84,6 +85,125 @@ def is_allowed_domain(domain: str | None, allowed: Iterable[str]) -> bool:
     if not domain:
         return False
     return any(domain == d or domain.endswith("." + d) for d in allowed)
+
+
+TRUSTED_AUTHSERV_IDS = ("mx.google.com",)
+
+
+_METHOD = re.compile(r"^\s*([A-Za-z0-9-]+)\s*=\s*([A-Za-z0-9-]+)")
+_PROPERTY = re.compile(r'([A-Za-z0-9-]+\.[A-Za-z0-9-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s;"()]*)')
+_DOMAIN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
+
+
+def _split_header(header: str) -> list[str] | None:
+    """Split an Authentication-Results value on ``;`` the way RFC 8601 reads it: not inside a
+    quoted string, not inside a (possibly nested) comment; comments are replaced by a space.
+    None if a quote or a comment is left open. Values the sender controls (``smtp.mailfrom``)
+    can contain ``;``, ``)`` and the text of a fake result: they must stay inside their quotes."""
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quoted = False
+    escaped = False
+    for char in header:
+        if escaped:
+            escaped = False
+            if depth == 0:
+                current.append(char)
+        elif char == "\\" and (quoted or depth):
+            escaped = True
+            if depth == 0:
+                current.append(char)
+        elif quoted:
+            current.append(char)
+            quoted = char != '"'
+        elif depth:
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                current.append(" ")
+        elif char == "(":
+            depth = 1
+        elif char == '"':
+            quoted = True
+            current.append(char)
+        elif char == ";":
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if quoted or depth or escaped:
+        return None
+    parts.append("".join(current))
+    return parts
+
+
+_IDENTITY = re.compile(r"[A-Za-z0-9._%+=-]*@?")
+
+
+def _same_or_below(domain: str, parent: str) -> bool:
+    return domain == parent or domain.endswith("." + parent)
+
+
+def dkim_pass_domains(
+    auth_results: Sequence[str], *, trusted: Collection[str] = TRUSTED_AUTHSERV_IDS
+) -> set[str]:
+    """Domains with a passing DKIM signature, according to Gmail's own verdict.
+
+    Only the topmost ``Authentication-Results`` header counts, and only when its server id is
+    ``mx.google.com``: the sender can add header lines of its own further down, claiming a pass
+    for any domain, but cannot put one above the receiving server's.
+
+    Inside it only the *leading run of dkim results* is read, and reading stops at the first
+    result of any other method (spf, dmarc, arc ...). Gmail writes the dkim results first, and
+    everything after them can carry text the sender chose: Gmail copies the envelope
+    local-part into the spf comment and ``smtp.mailfrom``, where a crafted value can contain
+    quotes and parentheses that make any RFC-conforming reader see a fake result. A result
+    counts only if it begins with ``dkim=pass``, and its signing domain is a plain domain,
+    ``header.d`` or, where Gmail writes only the identity (what it does in practice), the
+    domain of ``header.i``; if both are given the identity's domain must be the signing
+    domain or below it. Anything malformed (an open quote or comment) yields nothing.
+    """
+    if not auth_results:
+        return set()
+    parts = _split_header(auth_results[0])
+    if not parts or not parts[0].split():
+        return set()
+    if parts[0].split()[0].lower() not in {t.lower() for t in trusted}:
+        return set()
+    domains: set[str] = set()
+    for part in parts[1:]:
+        method = _METHOD.match(part)
+        if not method or method.group(1).lower() != "dkim":
+            break  # nothing after the dkim results is read
+        if method.group(2).lower() != "pass":
+            continue
+        values: dict[str, str] = {}
+        for name, value in _PROPERTY.findall(part[method.end() :]):
+            if not value.startswith('"'):  # a signing domain is never a quoted string
+                values.setdefault(name.lower(), value)
+        signer = _signing_domain(values.get("header.d"), values.get("header.i"))
+        if signer:
+            domains.add(signer)
+    return domains
+
+
+def _signing_domain(header_d: str | None, header_i: str | None) -> str | None:
+    identity_domain = None
+    if header_i is not None:
+        local, at, domain = header_i.rpartition("@")
+        if not _IDENTITY.fullmatch(local + at) or not _DOMAIN.fullmatch(domain.strip(".")):
+            return None
+        identity_domain = domain.strip(".").lower()
+    if header_d is not None:
+        signer = header_d.strip(".").lower()
+        if not _DOMAIN.fullmatch(signer):
+            return None
+        if identity_domain is not None and not _same_or_below(identity_domain, signer):
+            return None  # the identity must belong to the signing domain
+        return signer
+    return identity_domain
 
 
 # --- credentials ---------------------------------------------------------------------------
@@ -225,6 +345,7 @@ class GmailClient:
         label: str = "job-alerts",
         newer_than_days: int = 3,
         allowed_domains: Collection[str] = ("linkedin.com", "indeed.com"),
+        require_dkim: bool = True,
     ) -> None:
         if not allowed_domains:
             raise ValueError("allowed_domains is empty")
@@ -238,6 +359,8 @@ class GmailClient:
         self._service = service
         self.query = f"label:{label} newer_than:{newer_than_days}d"
         self._allowed = tuple(d.lower() for d in allowed_domains)
+        # The From header is trivially forged; Gmail's DKIM verdict is not.
+        self._require_dkim = require_dkim
 
     def list_message_ids(self, *, max_messages: int = MAX_MESSAGES) -> list[str]:
         """Ids of all messages under the label in the window, newest first."""
@@ -268,8 +391,13 @@ class GmailClient:
 
     def fetch_alerts(self, *, skip: Collection[str] = ()) -> FetchResult:
         """Download the allow-listed messages whose ids are not in ``skip``."""
+        return self.fetch_ids(self.list_message_ids(), skip=skip)
+
+    def fetch_ids(self, ids: Sequence[str], *, skip: Collection[str] = ()) -> FetchResult:
+        """Like ``fetch_alerts`` for ids already listed (the import lists first to learn which
+        messages it has seen before)."""
         result = FetchResult()
-        for message_id in self.list_message_ids():
+        for message_id in ids:
             if message_id in skip:
                 result = FetchResult(result.emails, result.skipped, result.already_processed + 1)
                 continue
@@ -284,7 +412,10 @@ class GmailClient:
         try:
             meta = _execute(
                 messages.get(
-                    userId="me", id=message_id, format="metadata", metadataHeaders=["From"]
+                    userId="me",
+                    id=message_id,
+                    format="metadata",
+                    metadataHeaders=["From", "Authentication-Results"],
                 )
             )
         except _NotFound:
@@ -297,6 +428,12 @@ class GmailClient:
         domain = sender_domain(senders[0]) if len(senders) == 1 else None
         if not is_allowed_domain(domain, self._allowed):
             return SkippedEmail(message_id, "sender_not_allowed", domain)
+        if self._require_dkim and not any(
+            is_allowed_domain(signer, self._allowed)
+            for signer in dkim_pass_domains(_header_values(meta, "authentication-results"))
+        ):
+            # the message claims an allowed sender but Gmail did not verify a signature of one
+            return SkippedEmail(message_id, "dkim_not_passed", domain)
         received = _received_at(meta.get("internalDate"))
         if received is None or domain is None:
             return SkippedEmail(message_id, "malformed", domain)
@@ -324,6 +461,25 @@ class _Unreadable(GmailApiError):
 
     def __init__(self) -> None:
         super().__init__("Gmail returned a response that is not a JSON object")
+
+
+def _header_values(meta: dict[str, Any], name: str) -> list[str]:
+    """Values of the named headers (any case), in message order; [] if absent or malformed."""
+    headers = (
+        (meta.get("payload") or {}).get("headers")
+        if isinstance(meta.get("payload"), dict)
+        else None
+    )
+    if not isinstance(headers, list):
+        return []
+    return [
+        h["value"]
+        for h in headers
+        if isinstance(h, dict)
+        and isinstance(h.get("name"), str)
+        and h["name"].lower() == name
+        and isinstance(h.get("value"), str)
+    ]
 
 
 def _from_headers(meta: dict[str, Any]) -> list[str] | None:
@@ -361,18 +517,48 @@ def _execute(request: Any) -> dict[str, Any]:
         else:
             failure = GmailApiError(f"Gmail API returned HTTP {status}", status)
     except RefreshError as exc:
-        if getattr(exc, "retryable", False):
-            # Google's token endpoint failed (5xx or a transient error): the token is fine.
-            failure = GmailApiError("Google could not refresh the token right now; try again later")
-        else:
+        if _token_was_rejected(exc):
             failure = GmailAuthError(
                 "the Gmail token was refused (expired or revoked); run `jobagent gmail auth`"
             )
+        else:
+            # The token endpoint failed (5xx, an HTML error page, a proxy): the token itself
+            # may be fine, so do not send the user through authorisation again.
+            failure = GmailApiError("Google could not refresh the token right now; try again later")
     except (TransportError, httplib2.HttpLib2Error, OSError) as exc:
         failure = GmailApiError(f"cannot reach Gmail ({type(exc).__name__})")
     except ValueError:  # the body is not JSON
         failure = _Unreadable()
+    except (TypeError, KeyError, AttributeError) as exc:
+        if not _raised_in_token_refresh(exc):
+            raise
+        # google-auth crashes on an unreadable 200 answer from the token endpoint
+        failure = GmailApiError(
+            "Google's token endpoint sent an unreadable answer; try again later"
+        )
     raise failure
+
+
+_SERVER_SIDE_ERRORS = frozenset({"server_error", "temporarily_unavailable", "internal_failure"})
+
+
+def _token_was_rejected(exc: RefreshError) -> bool:
+    """True only when the token endpoint answered with a JSON OAuth error that blames the
+    credentials (invalid_grant, invalid_client ...). Anything else, including a non-JSON body
+    of any status, a retryable failure and a server_error, is trouble on Google's side."""
+    if getattr(exc, "retryable", False):
+        return False
+    for arg in exc.args:
+        if isinstance(arg, dict) and isinstance(arg.get("error"), str):
+            return arg["error"] not in _SERVER_SIDE_ERRORS
+    return False
+
+
+def _raised_in_token_refresh(exc: BaseException) -> bool:
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb is not None and "google/oauth2" in tb.tb_frame.f_code.co_filename.replace("\\", "/")
 
 
 def _received_at(internal_date: object) -> datetime | None:
