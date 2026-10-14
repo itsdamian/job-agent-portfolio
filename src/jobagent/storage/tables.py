@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     Integer,
     MetaData,
+    Numeric,
     SmallInteger,
     Table,
     Text,
@@ -42,6 +43,55 @@ experience_item = Table(
     Column("embedding", Vector(EMBEDDING_DIM)),
     Column("created_at", DateTime(timezone=True)),
     Column("updated_at", DateTime(timezone=True)),
+)
+
+job_posting = Table(
+    "job_posting",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("company", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("jd_text", Text),
+    Column("jd_status", Text, nullable=False),
+)
+
+job_requirement = Table(
+    "job_requirement",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("source_span", Text, nullable=False),
+    Column("type", Text, nullable=False),
+    Column("category", Text, nullable=False),
+    Column("years_min", Numeric(4, 1)),
+)
+
+fit_assessment = Table(
+    "fit_assessment",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("overall_score", Integer, nullable=False),
+    Column("recommendation", Text, nullable=False),
+    Column("recruiter_summary", Text, nullable=False),
+    Column("career_window", Text, nullable=False),
+    Column("recent_years", Numeric(4, 1), nullable=False),
+    Column("total_years", Numeric(4, 1), nullable=False),
+    Column("model", Text, nullable=False),
+    Column("prompt_version", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True)),
+)
+
+requirement_match = Table(
+    "requirement_match",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("assessment_id", BigInteger, nullable=False),
+    Column("requirement_id", BigInteger, nullable=False),
+    Column("verdict", Text, nullable=False),
+    Column("evidence_item_ids", ARRAY(Text), nullable=False),
+    Column("reason", Text, nullable=False),
 )
 
 resume_version = Table(

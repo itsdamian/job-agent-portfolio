@@ -1,0 +1,334 @@
+"""Fit assessment rules (spec 4.3, plan D7): everything that can be decided without a model.
+
+The model only does what needs reading comprehension: judging whether the candidate evidence
+the program retrieved supports a requirement, and phrasing the recruiter's summary. Code
+decides the rest:
+
+- evidence must be a non-empty subset of the candidates the program retrieved for that
+  requirement (met or partial), and a reason may only name technologies the requirement or
+  the evidence names;
+- evidence that is only "in progress" can support partial at best;
+- requirements stating a number of years are judged from the dates in the experience
+  database, never by the model;
+- location and visa requirements are not experience and are left out of the matching;
+- the score, the recommendation and the career window are computed.
+
+The thresholds below are the first version's choices; they are constants so the fit eval
+(spec section 6) can tune them.
+"""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from jobagent.core.requirements import (
+    Requirement,
+    looks_like_instruction,
+    term_spellings,
+    terms_in,
+)
+from jobagent.core.years import CareerWindow, Period, choose_window, compute_tenure
+
+Verdict = Literal["met", "partial", "gap"]
+Recommendation = Literal["apply", "apply_as_practice", "skip"]
+MatchSource = Literal["model", "dates", "no_candidates", "fallback"]
+
+# Requirement categories that experience cannot answer; they are reported, not scored.
+UNCHECKED_CATEGORIES = frozenset({"location", "visa"})
+
+MAX_EVIDENCE = 6
+MAX_REASON_CHARS = 400
+WEIGHT = {"hard": 3, "preferred": 1}
+VERDICT_VALUE = {"met": Decimal(1), "partial": Decimal("0.5"), "gap": Decimal(0)}
+# A years requirement is partial when at least this share of the years is there.
+PARTIAL_YEARS_SHARE = Decimal("0.5")
+# Recommendation thresholds (score 0-100, share of hard requirements that are gaps).
+APPLY_SCORE = 70
+APPLY_WITH_HARD_GAPS_SCORE = 80
+APPLY_MAX_HARD_GAP_SHARE = Decimal("0.2")
+PRACTICE_SCORE = 40
+SUMMARY_MIN_SENTENCES = 3
+SUMMARY_MAX_SENTENCES = 5
+SUMMARY_MAX_CHARS = 1200
+
+
+class AssessmentError(ValueError):
+    """The assessment cannot be made (e.g. no requirement can be matched)."""
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifiedRequirement:
+    id: int  # job_requirement.id
+    requirement: Requirement
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """An experience item the program retrieved as possible evidence."""
+
+    id: str
+    kind: str
+    org: str | None
+    text: str
+    tags: tuple[str, ...]
+    status: str  # done | in_progress
+
+
+@dataclass(frozen=True, slots=True)
+class RoleItem:
+    """What tenure needs from a role: when, and what it was tagged with."""
+
+    id: str
+    tags: tuple[str, ...]
+    period_start: date
+    period_end: date | None  # None = ongoing
+
+
+class Judgement(BaseModel):
+    """The model's verdict on one requirement."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    requirement_index: int = Field(ge=0)
+    verdict: Verdict
+    evidence_item_ids: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE)
+    reason: str = Field(min_length=1, max_length=MAX_REASON_CHARS)
+
+
+class Judgements(BaseModel):
+    judgements: list[Judgement] = Field(max_length=100)
+
+
+class Summary(BaseModel):
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS * 2)
+
+
+@dataclass(frozen=True, slots=True)
+class Match:
+    """The final, checked verdict on one requirement (one requirement_match row)."""
+
+    requirement_id: int
+    verdict: Verdict
+    evidence_item_ids: tuple[str, ...]
+    reason: str
+    source: MatchSource
+
+    def __post_init__(self) -> None:
+        if self.verdict != "gap" and not self.evidence_item_ids:
+            raise ValueError("met and partial verdicts need evidence")
+        if not self.reason.strip():
+            raise ValueError("a match needs a reason")
+
+
+# --- judging a requirement with retrieved candidates --------------------------------------------
+
+
+def check_judgement(
+    judgement: Judgement, requirement: Requirement, candidates: Sequence[Candidate]
+) -> list[str]:
+    """Why a model verdict cannot be accepted; empty when it can. Messages never repeat
+    the model's text."""
+    problems = []
+    allowed = {c.id for c in candidates}
+    cited = judgement.evidence_item_ids
+    if len(set(cited)) != len(cited):
+        problems.append("evidence_item_ids lists an item twice")
+    outside = [i for i in cited if i not in allowed]
+    if outside:
+        problems.append(f"evidence_item_ids has {len(outside)} id(s) that were not offered")
+    if judgement.verdict != "gap" and not cited:
+        problems.append(f"verdict {judgement.verdict} needs at least one evidence item")
+    if looks_like_instruction(judgement.reason):
+        problems.append("reason reads like an instruction to an AI")
+    known = terms_in(requirement.text) | terms_in(requirement.source_span)
+    for candidate in candidates:
+        if candidate.id in cited:
+            known |= terms_in(f"{candidate.text} {' '.join(candidate.tags)}")
+    invented = terms_in(judgement.reason) - known
+    if invented:
+        problems.append(
+            f"reason names {', '.join(sorted(invented))}, which neither the requirement nor "
+            "the cited evidence does"
+        )
+    return problems
+
+
+def accept_judgement(
+    identified: IdentifiedRequirement, judgement: Judgement, candidates: Sequence[Candidate]
+) -> Match:
+    """Turn a judgement that passed ``check_judgement`` into a Match, applying the rules
+    the model does not get to decide."""
+    verdict = judgement.verdict
+    reason = judgement.reason.strip()
+    if verdict == "gap":
+        return Match(identified.id, "gap", (), reason, "model")
+    evidence = tuple(dict.fromkeys(judgement.evidence_item_ids))
+    by_id = {c.id: c for c in candidates}
+    if verdict == "met" and all(by_id[i].status == "in_progress" for i in evidence):
+        verdict = "partial"
+        reason = f"{reason} (Evidence is in progress, not completed.)"
+    return Match(identified.id, verdict, evidence, reason, "model")
+
+
+def gap_match(identified: IdentifiedRequirement, reason: str, source: MatchSource) -> Match:
+    return Match(identified.id, "gap", (), reason, source)
+
+
+# --- years requirements come from dates ---------------------------------------------------------
+
+
+def years_match(
+    identified: IdentifiedRequirement, roles: Sequence[RoleItem], *, as_of: date
+) -> Match:
+    """Verdict for a requirement that states a number of years, from the roles' dates.
+
+    With a technology named in the requirement only roles tagged with it count; otherwise all
+    roles do. Overlapping roles are counted once. Not the model's call.
+    """
+    requirement = identified.requirement
+    assert requirement.years_min is not None
+    terms = sorted(terms_in(requirement.text))
+    wanted = {spelling for name in terms for spelling in term_spellings(name)}
+    chosen = [role for role in roles if not wanted or wanted & {t.casefold() for t in role.tags}]
+    tenure = compute_tenure([Period(r.period_start, r.period_end) for r in chosen], as_of=as_of)
+    label = ", ".join(terms) if terms else "professional experience"
+    required = Decimal(str(requirement.years_min))
+    have = Decimal(tenure.total_months) / 12
+    evidence = tuple(r.id for r in chosen)
+    needed = format(required.normalize(), "f")
+    facts = f"{tenure.total_years} years of {label} in {len(chosen)} role(s) vs {needed} required"
+    if tenure.total_months >= required * 12:
+        return Match(identified.id, "met", evidence, facts, "dates")
+    if tenure.total_months > 0 and have >= required * PARTIAL_YEARS_SHARE:
+        return Match(identified.id, "partial", evidence, facts, "dates")
+    return Match(identified.id, "gap", (), facts, "dates")
+
+
+def required_years(requirements: Sequence[Requirement]) -> float | None:
+    """The years that decide the career window: the largest years_min among hard
+    requirements, or None when none states one."""
+    values = [r.years_min for r in requirements if r.type == "hard" and r.years_min is not None]
+    return max(values) if values else None
+
+
+def career_window(
+    roles: Sequence[RoleItem], requirements: Sequence[Requirement], *, as_of: date
+) -> tuple[CareerWindow, Decimal, Decimal]:
+    """(window, recent years, total years) over all roles."""
+    tenure = compute_tenure([Period(r.period_start, r.period_end) for r in roles], as_of=as_of)
+    window = choose_window(tenure.recent_months, required_years(requirements))
+    return window, tenure.recent_years, tenure.total_years
+
+
+# --- score and recommendation -------------------------------------------------------------------
+
+
+def overall_score(matches: Sequence[tuple[Requirement, Match]]) -> int:
+    """0-100: hard requirements weigh 3, preferred 1; met counts 1, partial 0.5, gap 0."""
+    if not matches:
+        raise AssessmentError("no requirement was assessed")
+    total = sum(WEIGHT[req.type] for req, _ in matches)
+    earned = sum(WEIGHT[req.type] * VERDICT_VALUE[m.verdict] for req, m in matches)
+    return int((Decimal(100) * earned / total).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def recommend(score: int, matches: Sequence[tuple[Requirement, Match]]) -> Recommendation:
+    hard = [m for req, m in matches if req.type == "hard"]
+    hard_gaps = sum(1 for m in hard if m.verdict == "gap")
+    gap_share = Decimal(hard_gaps) / len(hard) if hard else Decimal(0)
+    if score >= APPLY_SCORE and hard_gaps == 0:
+        return "apply"
+    if score >= APPLY_WITH_HARD_GAPS_SCORE and gap_share <= APPLY_MAX_HARD_GAP_SHARE:
+        return "apply"
+    if score >= PRACTICE_SCORE:
+        return "apply_as_practice"
+    return "skip"
+
+
+def main_gaps(
+    matches: Sequence[tuple[Requirement, Match]],
+) -> list[tuple[Requirement, Match]]:
+    """Gap requirements, hard ones first, in the order of the job description."""
+    gaps = [(req, m) for req, m in matches if m.verdict == "gap"]
+    return sorted(gaps, key=lambda pair: pair[0].type != "hard")
+
+
+# --- the recruiter summary ----------------------------------------------------------------------
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?！？])\s+|(?<=[。！？])")
+
+
+def count_sentences(text: str) -> int:
+    """Sentences, ended by . ! ? followed by a space or 。！？ ("Python 3.12 is used." is one;
+    an unterminated last sentence counts)."""
+    return sum(1 for part in _SENTENCE_SPLIT.split(text.strip()) if part.strip())
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryFacts:
+    """What the summary may talk about; everything it names must come from here."""
+
+    score: int
+    recommendation: Recommendation
+    window: CareerWindow
+    recent_years: Decimal
+    total_years: Decimal
+    rows: tuple[tuple[Requirement, Match], ...]
+    unchecked: tuple[Requirement, ...] = field(default_factory=tuple)
+
+    def known_terms(self) -> set[str]:
+        known: set[str] = set()
+        for req, match in self.rows:
+            known |= terms_in(f"{req.text} {req.source_span} {match.reason}")
+        for req in self.unchecked:
+            known |= terms_in(req.text)
+        return known
+
+
+def check_summary(text: str, facts: SummaryFacts) -> list[str]:
+    problems = []
+    if len(text) > SUMMARY_MAX_CHARS:
+        problems.append(f"summary is longer than {SUMMARY_MAX_CHARS} characters")
+    sentences = count_sentences(text)
+    if not SUMMARY_MIN_SENTENCES <= sentences <= SUMMARY_MAX_SENTENCES:
+        problems.append(
+            f"summary has {sentences} sentences, needs {SUMMARY_MIN_SENTENCES} to "
+            f"{SUMMARY_MAX_SENTENCES}"
+        )
+    if looks_like_instruction(text):
+        problems.append("summary reads like an instruction to an AI")
+    invented = terms_in(text) - facts.known_terms()
+    if invented:
+        problems.append(f"summary names {', '.join(sorted(invented))}, which the facts do not")
+    return problems
+
+
+def template_summary(facts: SummaryFacts) -> str:
+    """A plain summary built from the facts alone: used when the model's summary fails its
+    checks twice."""
+    hard = [(r, m) for r, m in facts.rows if r.type == "hard"]
+    met = sum(1 for _, m in hard if m.verdict == "met")
+    partial = sum(1 for _, m in hard if m.verdict == "partial")
+    first = (
+        f"Score {facts.score} out of 100; recommendation: {facts.recommendation.replace('_', ' ')}."
+    )
+    second = (
+        f"Of {len(hard)} hard requirement(s), {met} are met and {partial} partly met."
+        if hard
+        else "The posting states no hard requirements."
+    )
+    gaps = [r.text for r, _ in main_gaps(facts.rows)][:4]
+    third = f"Main gaps: {'; '.join(gaps)}." if gaps else "No gaps were found."
+    fourth = (
+        f"Experience: {facts.total_years} years in total, {facts.recent_years} recent; the "
+        f"suggested resume window is {facts.window.replace('_', ' ')}."
+    )
+    parts = [first, second, third, fourth]
+    if facts.unchecked:
+        parts.append(f"{len(facts.unchecked)} location or visa requirement(s) need a manual check.")
+    return " ".join(parts)
