@@ -55,6 +55,17 @@ def _find(needle: str, haystack: str) -> bool:
     return re.search(f"{before}{re.escape(needle)}{after}", haystack) is not None
 
 
+# Letters (category Lo) that draw nothing: the Hangul fillers.
+_INVISIBLE_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
+
+
+def has_visible_text(text: str) -> bool:
+    """At least one real letter or digit (Unicode L or N). Whitespace, format characters
+    (zero-width space, BOM), lone combining marks and variation selectors, the Braille blank
+    and the Hangul fillers do not count."""
+    return any(unicodedata.category(c)[0] in "LN" and c not in _INVISIBLE_LETTERS for c in text)
+
+
 def span_in_text(span: str, text: str) -> bool:
     """The span occurs in ``text`` (compared after ``normalize_for_match``, on word
     boundaries for ASCII edges)."""

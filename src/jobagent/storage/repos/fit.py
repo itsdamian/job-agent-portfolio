@@ -134,3 +134,12 @@ def list_matches(conn: Connection, assessment_id: int) -> list[StoredMatch]:
         StoredMatch(r["requirement_id"], r["verdict"], tuple(r["evidence_item_ids"]), r["reason"])
         for r in rows
     ]
+
+
+def latest_assessment_id(conn: Connection, posting_id: int) -> int | None:
+    return conn.execute(
+        select(fit_assessment.c.id)
+        .where(fit_assessment.c.posting_id == posting_id)
+        .order_by(fit_assessment.c.id.desc())
+        .limit(1)
+    ).scalar()

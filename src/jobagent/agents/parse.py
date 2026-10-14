@@ -22,6 +22,7 @@ from jobagent.core.requirements import (
     MAX_SPAN_CHARS,
     Requirement,
     check_requirement,
+    has_visible_text,
     normalize_for_match,
 )
 from jobagent.llm.base import (
@@ -84,7 +85,7 @@ def parse_jd(
     failures other than an unusable answer (refusal, truncation, connection) propagate: the
     caller stops and can retry later. An unusable answer counts as a failed attempt.
     """
-    if not jd_text.strip():
+    if not has_visible_text(jd_text):
         raise ValueError("the job description is empty")
     if len(jd_text) > MAX_JD_CHARS:
         raise JDTooLongError(f"the job description is longer than {MAX_JD_CHARS} characters")

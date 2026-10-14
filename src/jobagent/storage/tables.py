@@ -53,6 +53,8 @@ job_posting = Table(
     Column("title", Text, nullable=False),
     Column("jd_text", Text),
     Column("jd_status", Text, nullable=False),
+    Column("jd_parse_status", Text, nullable=False),
+    Column("jd_parse_issues", JSONB, nullable=False),
 )
 
 job_requirement = Table(
