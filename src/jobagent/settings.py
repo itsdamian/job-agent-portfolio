@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, StringConstraints, ValidationError, field_validator
+from pydantic import Field, SecretStr, StringConstraints, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -41,6 +41,37 @@ class ExperienceSettings(BaseSettings):
     def _experience_dir_not_blank(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             raise ValueError("must not be empty")
+        return value
+
+
+class LLMSettings(BaseSettings):
+    """Models and API keys for the LLM providers (plan D2); needs no database.
+
+    Models come from JOBAGENT_* variables. The keys use the vendors' own variable names
+    (ANTHROPIC_API_KEY, OPENAI_API_KEY) and are only ever read from the environment. They
+    are SecretStr, so they never show up in a repr, and error messages never echo them.
+    """
+
+    model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore")
+
+    # Parsing, fit assessment and resume generation.
+    main_model: NonEmptyStr = "claude-opus-5-5"
+    # Many small jobs: screening reasons, alert fallback parsing.
+    small_model: NonEmptyStr = "claude-haiku-5-5"
+    # claim_supported judge; must differ from the generating model (D2). Unset = the judge
+    # falls back to an Anthropic model, which the judge itself decides and reports.
+    judge_model: NonEmptyStr | None = None
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    # Seconds per request; reasoning-heavy calls can take minutes.
+    llm_timeout: float = Field(default=300.0, gt=0, le=1800)
+
+    @field_validator("judge_model", "anthropic_api_key", "openai_api_key", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        # compose turns an unset ${VAR} into "".
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
 
@@ -133,7 +164,9 @@ def _load[T: BaseSettings](cls: type[T]) -> T:
     except ValidationError as exc:
         problems = []
         for err in exc.errors():
-            name = ENV_PREFIX + str(err["loc"][0]).upper() if err["loc"] else "?"
+            raw = str(err["loc"][0]) if err["loc"] else ""
+            # Fields read through a validation_alias already carry their full env name.
+            name = raw if raw.isupper() else ENV_PREFIX + raw.upper() if raw else "?"
             if err["type"] == "missing":
                 problems.append(f"{name} is required but not set")
             elif err["type"] == "string_too_short":
@@ -150,3 +183,7 @@ def load_settings() -> Settings:
 def load_experience_settings() -> ExperienceSettings:
     """Only the experience settings, so linting YAML does not require a database URL."""
     return _load(ExperienceSettings)
+
+
+def load_llm_settings() -> LLMSettings:
+    return _load(LLMSettings)

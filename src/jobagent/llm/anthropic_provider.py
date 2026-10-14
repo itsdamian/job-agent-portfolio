@@ -1,0 +1,140 @@
+"""Anthropic implementation (plan D2): structured outputs, refusal fallback, typed errors.
+
+Why ``messages.create`` and not ``messages.parse``: ``parse`` validates the text against the
+schema inside the SDK, before the caller can look at ``stop_reason``. A truncated
+(max_tokens) or refused answer then surfaces as a pydantic error that carries the model's
+output. Here the schema goes out as ``output_config.format`` (the same wire format
+``parse`` builds, via the SDK's own ``transform_schema``), ``stop_reason`` is checked
+first, and only then is the text validated.
+
+No assistant prefill and no forced ``tool_choice``: newer models answer both with a 400.
+"""
+
+from collections.abc import Sequence
+
+import anthropic
+from pydantic import BaseModel, ValidationError
+
+from jobagent.llm.base import (
+    Effort,
+    LLMConnectionError,
+    LLMMaxTokensError,
+    LLMProvider,
+    LLMRefusalError,
+    LLMResponseError,
+    LLMUsage,
+    StructuredResult,
+    UserBlock,
+    check_request,
+    describe_validation_error,
+    render_blocks,
+    status_error,
+)
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Models whose requests ask the API to retry a refusal on a fallback model (plan D2).
+_FALLBACK_FAMILIES = ("claude-opus-5-5", "claude-sonnet-5-5")
+
+
+def uses_refusal_fallback(model: str) -> bool:
+    return model.startswith(_FALLBACK_FAMILIES)
+
+
+class AnthropicProvider(LLMProvider):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        max_retries: int = 3,
+        timeout: float = 300.0,
+        base_url: str | None = None,
+        http_client: object | None = None,
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("api_key is empty")
+        # max_retries covers 408/409/429/5xx and connection errors, with exponential
+        # backoff that honours the server's retry-after header.
+        self._client = anthropic.Anthropic(
+            api_key=api_key,
+            max_retries=max_retries,
+            timeout=timeout,
+            base_url=base_url,
+            http_client=http_client,  # type: ignore[arg-type]
+        )
+
+    def structured[T: BaseModel](
+        self,
+        system: str,
+        user_blocks: Sequence[UserBlock],
+        schema: type[T],
+        *,
+        model: str,
+        effort: Effort | None = None,
+        max_tokens: int,
+    ) -> StructuredResult[T]:
+        check_request(system, user_blocks, model, max_tokens)
+        output_config: dict[str, object] = {
+            "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
+        }
+        if effort is not None:
+            output_config["effort"] = effort
+        extra: dict[str, object] = {}
+        if uses_refusal_fallback(model):
+            extra = {"fallbacks": "default", "betas": [FALLBACK_BETA]}
+
+        texts = render_blocks(user_blocks)
+        try:
+            response = self._client.beta.messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": t} for t in texts],
+                    }
+                ],
+                output_config=output_config,  # type: ignore[arg-type]
+                **extra,  # type: ignore[arg-type]
+            )
+        except anthropic.APIStatusError as exc:
+            raise status_error("Anthropic", exc.status_code, exc.body) from None
+        except anthropic.APIConnectionError as exc:  # includes timeouts
+            raise LLMConnectionError(
+                f"cannot reach the Anthropic API ({type(exc).__name__})"
+            ) from None
+
+        # Check why generation stopped before reading any content.
+        stop_reason = response.stop_reason or "unknown"
+        if stop_reason == "refusal":
+            category = response.stop_details.category if response.stop_details else None
+            raise LLMRefusalError(response.model, category)
+        if stop_reason == "max_tokens":
+            raise LLMMaxTokensError(response.model, max_tokens)
+        if stop_reason != "end_turn":
+            raise LLMResponseError(f"{response.model} stopped with unexpected reason {stop_reason}")
+
+        # After a refusal fallback, only what follows the last fallback block is the answer.
+        blocks = list(response.content)
+        last_fallback = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
+        text = "".join(b.text for b in blocks[last_fallback + 1 :] if b.type == "text")
+        if not text.strip():
+            raise LLMResponseError(f"{response.model} returned no text content")
+        try:
+            output = schema.model_validate_json(text)
+        except ValidationError as exc:
+            problems = describe_validation_error(exc)
+            raise LLMResponseError(
+                f"{response.model} output does not match {schema.__name__}: {problems}"
+            ) from None
+
+        return StructuredResult(
+            output=output,
+            usage=LLMUsage(
+                input_tokens=response.usage.input_tokens,
+                output_tokens=response.usage.output_tokens,
+                model=response.model,
+                stop_reason=stop_reason,
+                fallback_used=last_fallback >= 0,
+            ),
+        )

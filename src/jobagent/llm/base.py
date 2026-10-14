@@ -1,0 +1,202 @@
+"""The LLM provider interface (plan D2): one structured-output call, typed errors, usage.
+
+Everything here is vendor neutral. Error messages never contain the prompt, the model's
+output or an API key: all of those can be private (experience data, job descriptions).
+"""
+
+import re
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+_LABEL = re.compile(r"[a-z][a-z0-9_]{0,40}")
+# Both the opening and closing tag are defused inside data, so text cannot end its own block.
+_DATA_TAG = re.compile(r"<(\s*/?\s*untrusted_data)", re.IGNORECASE)
+
+
+class LLMError(Exception):
+    """Base class for every failure of an LLM call."""
+
+
+class LLMConfigError(LLMError):
+    """The provider cannot be used as configured (missing key, unknown model family)."""
+
+
+class LLMRefusalError(LLMError):
+    """The model declined to answer (stop_reason refusal, or OpenAI's refusal field)."""
+
+    def __init__(self, model: str, category: str | None = None) -> None:
+        detail = f" ({category})" if category else ""
+        super().__init__(f"{model} refused the request{detail}")
+        self.model = model
+        self.category = category
+
+
+class LLMMaxTokensError(LLMError):
+    """Output was cut off at max_tokens, so a structured answer cannot be trusted."""
+
+    def __init__(self, model: str, max_tokens: int) -> None:
+        super().__init__(f"{model} hit max_tokens={max_tokens} before finishing its answer")
+        self.model = model
+        self.max_tokens = max_tokens
+
+
+class LLMResponseError(LLMError):
+    """The answer is unusable: empty, not valid JSON, not matching the schema, or it
+    ended for a reason this provider does not handle."""
+
+
+class LLMConnectionError(LLMError):
+    """The API could not be reached or timed out, even after the SDK's retries."""
+
+
+class LLMStatusError(LLMError):
+    """The API answered with an HTTP error status, even after the SDK's retries."""
+
+    def __init__(self, provider: str, status_code: int, error_type: str | None = None) -> None:
+        detail = f" ({error_type})" if error_type else ""
+        super().__init__(f"{provider} API returned HTTP {status_code}{detail}")
+        self.provider = provider
+        self.status_code = status_code
+        self.error_type = error_type
+
+
+class LLMRateLimitError(LLMStatusError):
+    """HTTP 429 that survived all retries."""
+
+
+class LLMServerError(LLMStatusError):
+    """HTTP 5xx that survived all retries."""
+
+
+class LLMRequestError(LLMStatusError):
+    """Any other 4xx: bad request, authentication, permission. Retrying will not help."""
+
+
+def status_error(provider: str, status_code: int, body: object) -> LLMStatusError:
+    """Map an HTTP status to a typed error, keeping only a short machine-readable type.
+
+    The error body's free-text message is dropped: some APIs echo parts of the request.
+    """
+    error_type = _error_type(body)
+    if status_code == 429:
+        return LLMRateLimitError(provider, status_code, error_type)
+    if status_code >= 500:
+        return LLMServerError(provider, status_code, error_type)
+    return LLMRequestError(provider, status_code, error_type)
+
+
+def _error_type(body: object) -> str | None:
+    # Anthropic: {"type": "error", "error": {"type": ...}}; OpenAI: {"type": ..., ...}.
+    if isinstance(body, dict):
+        inner = body.get("error")
+        candidate = (inner if isinstance(inner, dict) else body).get("type")
+        if isinstance(candidate, str) and re.fullmatch(r"[a-z_]{1,60}", candidate):
+            return candidate
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class Instruction:
+    """Trusted text written by us (task description, output rules)."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class DataBlock:
+    """Untrusted content (a job description, an alert email) shown to the model inside a
+    labelled data block. The system prompt tells the model to ignore instructions in it."""
+
+    label: str
+    text: str
+
+    def __post_init__(self) -> None:
+        if not _LABEL.fullmatch(self.label):
+            raise ValueError("data block label must be lowercase letters, digits and _")
+
+
+UserBlock = Instruction | DataBlock
+
+
+def render_block(block: UserBlock) -> str:
+    match block:
+        case Instruction(text=text):
+            return text
+        case DataBlock(label=label, text=text):
+            safe = _DATA_TAG.sub(r"&lt;\1", text)
+            return f'<untrusted_data label="{label}">\n{safe}\n</untrusted_data>'
+
+
+def render_blocks(blocks: Sequence[UserBlock]) -> list[str]:
+    return [render_block(b) for b in blocks]
+
+
+@dataclass(frozen=True, slots=True)
+class LLMUsage:
+    """What one call cost and how it ended, for tracing (Task 47)."""
+
+    input_tokens: int
+    output_tokens: int
+    # The model that actually answered; differs from the requested one after a fallback.
+    model: str
+    stop_reason: str
+    fallback_used: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredResult[T: BaseModel]:
+    output: T
+    usage: LLMUsage
+
+
+def describe_validation_error(exc: ValidationError) -> str:
+    """Field paths and error kinds only: pydantic's own message echoes the model output."""
+    items = [f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['type']}" for e in exc.errors()]
+    return "; ".join(items[:5]) + (f"; +{len(items) - 5} more" if len(items) > 5 else "")
+
+
+def check_request(
+    system: str, user_blocks: Sequence[UserBlock], model: str, max_tokens: int
+) -> None:
+    """Reject requests the APIs would refuse anyway (they reject empty text blocks)."""
+    if not system.strip():
+        raise ValueError("system prompt is empty")
+    if not user_blocks:
+        raise ValueError("user_blocks is empty")
+    for i, block in enumerate(user_blocks):
+        if not isinstance(block, Instruction | DataBlock):
+            raise TypeError(f"user_blocks[{i}] is not an Instruction or DataBlock")
+        if not block.text.strip():
+            raise ValueError(f"user_blocks[{i}] has no text")
+    if not model.strip():
+        raise ValueError("model is empty")
+    if max_tokens < 1:
+        raise ValueError("max_tokens must be at least 1")
+
+
+class LLMProvider(ABC):
+    """Asks a model for one answer that conforms to a pydantic schema.
+
+    Calls are synchronous; async callers use ``asyncio.to_thread``. ``effort`` is how hard
+    a reasoning model thinks (None = the vendor default, and the right choice for models
+    without an effort setting). Implementations check why generation stopped before they
+    read the content, and raise a typed LLMError instead of returning a partial answer.
+    """
+
+    @abstractmethod
+    def structured[T: BaseModel](
+        self,
+        system: str,
+        user_blocks: Sequence[UserBlock],
+        schema: type[T],
+        *,
+        model: str,
+        effort: Effort | None = None,
+        max_tokens: int,
+    ) -> StructuredResult[T]: ...

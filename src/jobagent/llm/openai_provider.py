@@ -1,0 +1,118 @@
+"""OpenAI implementation (plan D2): used for the claim_supported judge.
+
+Uses ``chat.completions.parse``. The SDK raises ``LengthFinishReasonError`` and
+``ContentFilterFinishReasonError`` before it touches the content, and leaves
+``message.refusal`` set (with no parsed value) when the model declines, so the stop
+conditions are known before any output is read.
+"""
+
+from collections.abc import Sequence
+
+import openai
+from pydantic import BaseModel, ValidationError
+
+from jobagent.llm.base import (
+    Effort,
+    LLMConnectionError,
+    LLMMaxTokensError,
+    LLMProvider,
+    LLMRefusalError,
+    LLMResponseError,
+    LLMUsage,
+    StructuredResult,
+    UserBlock,
+    check_request,
+    describe_validation_error,
+    render_blocks,
+    status_error,
+)
+
+
+class OpenAIProvider(LLMProvider):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        max_retries: int = 3,
+        timeout: float = 300.0,
+        base_url: str | None = None,
+        http_client: object | None = None,
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("api_key is empty")
+        self._client = openai.OpenAI(
+            api_key=api_key,
+            max_retries=max_retries,
+            timeout=timeout,
+            base_url=base_url,
+            http_client=http_client,  # type: ignore[arg-type]
+        )
+
+    def structured[T: BaseModel](
+        self,
+        system: str,
+        user_blocks: Sequence[UserBlock],
+        schema: type[T],
+        *,
+        model: str,
+        effort: Effort | None = None,
+        max_tokens: int,
+    ) -> StructuredResult[T]:
+        check_request(system, user_blocks, model, max_tokens)
+        # Models without a reasoning setting reject reasoning_effort, so only send it on request.
+        extra: dict[str, object] = {} if effort is None else {"reasoning_effort": effort}
+        texts = render_blocks(user_blocks)
+        try:
+            completion = self._client.chat.completions.parse(
+                model=model,
+                max_completion_tokens=max_tokens,
+                response_format=schema,
+                messages=[
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": t} for t in texts],
+                    },
+                ],
+                **extra,  # type: ignore[arg-type]
+            )
+        except openai.LengthFinishReasonError:
+            raise LLMMaxTokensError(model, max_tokens) from None
+        except openai.ContentFilterFinishReasonError:
+            raise LLMRefusalError(model, "content_filter") from None
+        except ValidationError as exc:  # the SDK parsing the content against the schema
+            raise LLMResponseError(
+                f"{model} output does not match {schema.__name__}: {describe_validation_error(exc)}"
+            ) from None
+        except openai.APIStatusError as exc:
+            raise status_error("OpenAI", exc.status_code, exc.body) from None
+        except openai.APIConnectionError as exc:  # includes timeouts
+            raise LLMConnectionError(
+                f"cannot reach the OpenAI API ({type(exc).__name__})"
+            ) from None
+
+        if len(completion.choices) != 1:
+            raise LLMResponseError(
+                f"{model} returned {len(completion.choices)} choices, expected 1"
+            )
+        choice = completion.choices[0]
+        message = choice.message
+        if message.refusal:
+            raise LLMRefusalError(completion.model)
+        if choice.finish_reason != "stop":
+            raise LLMResponseError(
+                f"{completion.model} stopped with unexpected reason {choice.finish_reason}"
+            )
+        if message.parsed is None:
+            raise LLMResponseError(f"{completion.model} returned no content")
+
+        usage = completion.usage
+        return StructuredResult(
+            output=message.parsed,
+            usage=LLMUsage(
+                input_tokens=usage.prompt_tokens if usage else 0,
+                output_tokens=usage.completion_tokens if usage else 0,
+                model=completion.model,
+                stop_reason=choice.finish_reason,
+            ),
+        )
