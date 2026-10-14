@@ -195,7 +195,8 @@ YearsKind = Literal["general", "technology", "qualified"]
 _GENERIC_WORDS = frozenset(
     """a an the of in on with using and or for to at least minimum min more than plus over
     year years yr yrs experience experienced professional professionally relevant work working
-    total overall hands-on practical proven strong solid demonstrated extensive""".split()
+    total overall hands-on practical proven strong solid demonstrated extensive
+    such as one any either both all well including like""".split()
 )
 _GENERIC_CJK = (
     "年資",
@@ -209,38 +210,73 @@ _GENERIC_CJK = (
     "具備",
     "擁有",
     "年",
+    "或",
+    "和",
+    "及",
+    "與",
+    "、",
 )
-_CJK = re.compile(r"[\u3400-\u9fff]")
 _WORD = re.compile(r"[a-z][a-z-]*")
 
 
-def _has_qualifier(text: str) -> bool:
-    """Anything in ``text`` besides numbers, years wording, generic words and lexicon terms."""
+def _strip_terms(text: str) -> str:
+    """``text`` normalised, with the lexicon terms in it blanked out."""
     folded = normalize_for_match(text)
     for term in terms_in(text):
         for spelling in sorted(term_spellings(term), key=len, reverse=True):
             folded = re.sub(rf"(?<![a-z0-9]){re.escape(spelling)}(?![a-z0-9])", " ", folded)
+    return folded
+
+
+def _has_qualifier(text: str) -> bool:
+    """Anything in ``text`` besides numbers, years wording, generic words, connectors and
+    lexicon terms. Letters of any script other than plain Latin (Chinese, kana, Hangul,
+    Cyrillic, accented Latin ...) count: they can only be a qualifier or a word we do not know."""
+    folded = _strip_terms(text)
     for word in _GENERIC_CJK:
         folded = folded.replace(word, " ")
     folded = re.sub(r"[一二兩三四五六七八九十]", " ", folded)  # numerals in "三年以上"
-    if _CJK.search(folded):
+    if any(c.isalpha() and not ("a" <= c <= "z") for c in folded):
         return True
     return any(word not in _GENERIC_WORDS for word in _WORD.findall(folded))
+
+
+_OR_CUES = re.compile(r"\bor\b|/|或|、|\bone\s+of\b|\bsuch\s+as\b|\beither\b|\bany\s+of\b")
+_AND_CUES = re.compile(r"\band\b|&|和|及|與|\bboth\b|\ball\s+of\b|\bas\s+well\s+as\b")
+
+
+def technology_join(requirement: Requirement) -> Literal["and", "or"] | None:
+    """How several named technologies combine: "and" (every one needs the years), "or" (any
+    one of them does), or None when the wording does not say (a bare list, "and/or", an
+    "and" mixed with "or"). One technology is always "and". The text and the quote are both
+    read, so a paraphrase that changes the logic makes it ambiguous."""
+    if len(terms_in(requirement.text)) <= 1:
+        return "and"
+    words = f"{_strip_terms(requirement.text)} {_strip_terms(requirement.source_span)}"
+    either, both = bool(_OR_CUES.search(words)), bool(_AND_CUES.search(words))
+    if either and not both:
+        return "or"
+    if both and not either:
+        return "and"
+    return None
 
 
 def classify_years(requirement: Requirement) -> YearsKind:
     """How a requirement with ``years_min`` is judged.
 
     general: only a number of years of work ("5+ years of experience"): all roles count.
-    technology: years of named technologies and nothing else ("3+ years Python and Rust").
-    qualified: years of something dates cannot tell (an industry, leading teams, "backend"):
-    the model judges it from evidence and code then checks the cited roles' dates.
+    technology: years of named technologies and nothing else ("3+ years Python or Go"): dates
+    decide, combining the technologies as the wording says (``technology_join``).
+    qualified: years of something dates cannot tell (an industry, leading teams, "backend"),
+    a qualifier in a script we cannot read, or technologies combined in an unclear way: the
+    model judges it from evidence and code then checks the cited roles' dates.
     Both the short text and the quoted span must be free of qualifiers.
     """
-    terms = terms_in(requirement.text)
     if _has_qualifier(requirement.text) or _has_qualifier(requirement.source_span):
         return "qualified"
-    return "technology" if terms else "general"
+    if not terms_in(requirement.text):
+        return "general"
+    return "technology" if technology_join(requirement) is not None else "qualified"
 
 
 def _role_months(roles: Sequence[RoleItem], as_of: date) -> int:
@@ -262,9 +298,10 @@ def years_match(
 ) -> Match:
     """Verdict for a general or technology years requirement, from the roles' dates.
 
-    General: all roles count. Technology: every named technology must have the years, so the
-    verdict follows the one with the least (Python and Rust means both). Overlapping roles are
-    counted once. Not the model's call.
+    General: all roles count. Technology: "Python and Rust" needs the years in both, so the
+    verdict follows the one with the least; "Python or Go" (also "Python/Django", "Python, Go,
+    or Java", "Python 或 Go") needs them in any one, so it follows the one with the most.
+    Overlapping roles are counted once. Not the model's call.
     """
     requirement = identified.requirement
     assert requirement.years_min is not None
@@ -281,14 +318,24 @@ def years_match(
             wanted = term_spellings(name)
             groups[name] = [r for r in roles if wanted & {t.casefold() for t in r.tags}]
     months = {label: _role_months(group, as_of) for label, group in groups.items()}
-    least = min(months.values())
-    verdict = _years_verdict(least, required)
+    anywhere = kind == "technology" and technology_join(requirement) == "or"
+    counted = max(months.values()) if anywhere else min(months.values())
+    verdict = _years_verdict(counted, required)
     shown = ", ".join(f"{label} {months_to_years(m)}" for label, m in months.items())
-    detail = f"{shown} years" if len(months) == 1 else f"{shown} years (the least counts)"
+    if len(months) == 1:
+        detail = f"{shown} years"
+    else:
+        detail = f"{shown} years ({'the most' if anywhere else 'the least'} counts)"
     facts = f"{detail} vs {needed} required"
     if verdict == "gap":
         return Match(identified.id, "gap", (), facts, "dates")
-    evidence = tuple(dict.fromkeys(r.id for group in groups.values() for r in group))
+    if anywhere:  # evidence: the technologies that reach the verdict
+        used = [
+            g for label, g in groups.items() if _years_verdict(months[label], required) == verdict
+        ]
+    else:
+        used = list(groups.values())
+    evidence = tuple(dict.fromkeys(r.id for group in used for r in group))
     return Match(identified.id, verdict, evidence, facts, "dates")
 
 

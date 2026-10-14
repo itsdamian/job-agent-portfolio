@@ -670,3 +670,158 @@ def test_a_requirement_without_years_or_a_gap_verdict_is_untouched():
     )
     identified, gap, cands = judged("gap", [], years=5)
     assert limit_by_cited_roles(identified, gap, cands, CITED_ROLES, as_of=TODAY) == gap
+
+
+# --- 34b: technologies combined with "or" / "and", scripts we cannot read -------------------------------
+
+from jobagent.core.fit import technology_join  # noqa: E402
+
+
+def tech(text, span=None, years=3):
+    return years_requirement(text, span or text, years=years)
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "join"),
+    [
+        ("Python or Go", "3+ years Python or Go", "or"),
+        ("Python/Django", "3+ years Python/Django", "or"),
+        ("Python, Go or Java", "3+ years of Python, Go, or Java", "or"),
+        ("Python 或 Go", "三年以上 Python 或 Go", "or"),
+        ("Python、Go", "三年以上 Python、Go 經驗", "or"),
+        ("Python Go", "3+ years of one of Python, Go", "or"),
+        ("Python Go", "3+ years of languages such as Python and Go".replace(" and ", ", "), "or"),
+        ("Python and Rust", "3+ years of Python and Rust", "and"),
+        ("Python & Rust", "3+ years Python & Rust", "and"),
+        ("Python 和 Rust", "三年以上 Python 和 Rust 經驗", "and"),
+        ("Python, Go and Rust", "3+ years of Python, Go and Rust", "and"),
+        ("Python and Rust", "3+ years of both Python and Rust", "and"),
+        # the wording does not say
+        ("Python, Go", "3+ years of Python, Go", None),
+        ("Python and/or Go", "3+ years Python and/or Go", None),
+        ("Python and Django or Go", "3+ years of Python and Django or Go", None),
+        ("Python 與 Go 或 Java", "Python 與 Go 或 Java 三年", None),
+        # the text and the quote disagree
+        ("Python and Go", "3+ years of Python or Go", None),
+        # one technology: no combining
+        ("Python", "3+ years of Python", "and"),
+    ],
+)
+def test_technology_join(text, span, join):
+    assert technology_join(tech(text, span)) == join
+
+
+def test_slashes_inside_a_lexicon_term_are_not_an_or():
+    # "CI/CD" is one term; its slash must not turn "Python and CI/CD" into an OR
+    requirement = tech("Python and CI/CD", "3+ years of Python and CI/CD")
+
+    assert technology_join(requirement) == "and"
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("Python, Go", "3+ years of Python, Go"),
+        ("Python and/or Go", "3+ years Python and/or Go"),
+        ("Python and Django or Go", "3+ years of Python and Django or Go"),
+    ],
+)
+def test_unclear_combinations_go_to_the_model(text, span):
+    assert classify_years(tech(text, span)) == "qualified"
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "kind"),
+    [
+        ("Python or Go", "3+ years Python or Go", "technology"),
+        ("Python/Django", "3+ years Python/Django", "technology"),
+        ("Python, Go or Java", "3+ years of Python, Go, or Java", "technology"),
+        ("Python 或 Go", "三年以上 Python 或 Go", "technology"),
+        ("Python、Go", "三年以上 Python、Go 經驗", "technology"),
+        ("Python Go", "3+ years of one of Python, Go", "technology"),
+    ],
+)
+def test_or_wordings_are_still_technology_requirements(text, span, kind):
+    assert classify_years(tech(text, span)) == kind
+
+
+@pytest.mark.parametrize(
+    "span",
+    [
+        "5+ years in финансы",  # Cyrillic
+        "5年以上の金融経験",  # kana
+        "5년 이상 금융 경험",  # Hangul
+        "5+ years café management",  # accented Latin
+        "5+ years of Ελληνικά",  # Greek
+        "5+ years العمل",  # Arabic
+    ],
+)
+def test_text_in_scripts_we_cannot_read_is_a_qualifier(span):
+    assert classify_years(years_requirement("Experience", span, years=5)) == "qualified"
+    assert classify_years(years_requirement(span, "Experience", years=5)) == "qualified"
+
+
+def test_ascii_digits_punctuation_and_fullwidth_forms_are_not_qualifiers():
+    assert (
+        classify_years(years_requirement("５＋ years of experience", "５年以上工作經驗"))
+        == "general"
+    )
+
+
+OR_ROLES = ROLES  # python: 56 months (4.7 years); no Go, no Java
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("Python or Go", "3+ years Python or Go"),
+        ("Python/Django", "3+ years Python/Django"),
+        ("Python, Go or Java", "3+ years of Python, Go, or Java"),
+        ("Python 或 Go", "三年以上 Python 或 Go"),
+    ],
+)
+def test_one_of_the_technologies_is_enough_for_or(text, span):
+    match = years_match(ident_req(1, tech(text, span)), OR_ROLES, as_of=TODAY)
+
+    assert match.verdict == "met" and match.source == "dates"
+    assert match.evidence_item_ids == ("r-mid", "r-now")  # only the roles that count
+    assert "(the most counts)" in match.reason
+
+
+def test_or_follows_the_best_technology_and_and_the_worst():
+    either = years_match(
+        ident_req(1, tech("Python or Rust", "3+ years Python or Rust")), OR_ROLES, as_of=TODAY
+    )
+    both = years_match(
+        ident_req(1, tech("Python and Rust", "3+ years Python and Rust")), OR_ROLES, as_of=TODAY
+    )
+
+    assert either.verdict == "met"
+    assert both.verdict == "gap" and "(the least counts)" in both.reason
+
+
+def test_or_with_no_technology_having_the_years_is_a_gap():
+    match = years_match(
+        ident_req(1, tech("Go or Rust", "3+ years Go or Rust")), OR_ROLES, as_of=TODAY
+    )
+
+    assert match.verdict == "gap" and match.evidence_item_ids == ()
+
+
+def test_or_takes_the_partial_level_of_the_best_technology():
+    roles = [
+        RoleItem("a", ("python",), date(2025, 1, 1), date(2026, 6, 1)),  # 18 months
+        RoleItem("b", ("go",), date(2025, 7, 1), date(2025, 9, 1)),  # 3 months
+    ]
+    match = years_match(
+        ident_req(1, tech("Python or Go", "3+ years Python or Go")), roles, as_of=TODAY
+    )
+
+    assert match.verdict == "partial" and match.evidence_item_ids == ("a",)
+
+
+def test_an_unclear_combination_cannot_be_answered_by_dates():
+    with pytest.raises(ValueError, match="needs the model"):
+        years_match(
+            ident_req(1, tech("Python, Go", "3+ years of Python, Go")), OR_ROLES, as_of=TODAY
+        )

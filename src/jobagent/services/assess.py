@@ -87,6 +87,7 @@ def assess_posting(
             model=llm_settings.main_model,
             as_of=as_of,
         )
+        assessment_id: int | None = None
         try:
             with engine.begin() as conn:
                 assessment_id = repo.insert_assessment(
@@ -103,10 +104,13 @@ def assess_posting(
                     matches=result.matches,
                 )
         except IntegrityError:
-            # the only foreign keys here point at the posting and its requirements
+            pass  # the only foreign keys here point at the posting and its requirements
+        if assessment_id is None:
+            # raised outside the except block: the IntegrityError (it carries the SQL and its
+            # parameters) is on neither __cause__ nor __context__
             raise RequirementsChangedError(
                 "the posting's requirements changed during the assessment; run it again"
-            ) from None
+            )
         return AssessmentRecord(assessment_id, result)
     finally:
         if own_engine:
