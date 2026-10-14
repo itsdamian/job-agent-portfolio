@@ -28,12 +28,27 @@ services:
   app:
     # No `image:` so compose names it <project>-app and `-p` stacks don't clobber each other.
     build: .
-    environment:
+    environment: &app-env
       # Service name, not localhost: the same compose file works on a cloud VM (D14).
       JOBAGENT_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-jobagent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-jobagent}
       JOBAGENT_DATA_DIR: /app/data
       JOBAGENT_TIMEZONE: ${JOBAGENT_TIMEZONE:-Asia/Taipei}
       JOBAGENT_AUTH_MODE: ${JOBAGENT_AUTH_MODE:-none}
+      # Empty is "unset" to the app; required only when JOBAGENT_AUTH_MODE=token.
+      JOBAGENT_API_TOKEN: ${JOBAGENT_API_TOKEN:-}
+      JOBAGENT_DEMO_MODE: ${JOBAGENT_DEMO_MODE:-false}
+      # Fixed service name like the database URL: a host-side URL exported for `uv run` tools
+      # (http://localhost:8001) must not leak into the containers.
+      JOBAGENT_EMBEDDER_URL: http://embedder:8000
+      # Gmail token as a secret (cloud hosts); unset = ./data/gmail_token.json. Bare name:
+      # only passed when set. Other JOBAGENT_GMAIL_* settings likewise.
+      JOBAGENT_GMAIL_TOKEN_JSON:
+      JOBAGENT_GMAIL_LABEL:
+      JOBAGENT_GMAIL_NEWER_THAN_DAYS:
+      JOBAGENT_GMAIL_SENDER_DOMAINS:
+      JOBAGENT_GMAIL_REQUIRE_DKIM:
+      JOBAGENT_INGEST_TIME:
+      JOBAGENT_INGEST_CATCH_UP_HOURS:
       # LLM providers (task 15). Keys default to empty: demo and CI need none.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -62,10 +77,65 @@ services:
     healthcheck:
       # Fails if the JOBAGENT_* environment does not form a valid configuration.
       test: ["CMD", "jobagent", "config", "check"]
-      interval: 30s
-      timeout: 10s
+      interval: 60s
+      # Importing the CLI (Gmail / Google client libraries) takes ~15 s on Docker Desktop.
+      timeout: 60s
+      retries: 3
+      start_period: 30s
+
+  api:
+    # Same image as app (built once per project, cached); uvicorn on the internal network only,
+    # the browser reaches it through the web container.
+    build: .
+    environment: *app-env
+    user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ${JOBAGENT_HOST_DATA_DIR:-./data}:/app/data
+    command: ["uvicorn", "--factory", "jobagent.api.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/healthz', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    # The daily Gmail import and screening on a schedule (plan D5). ./data is writable: raw
+    # alert emails are stored there (the Gmail token is only read, from the file or the env).
+    build: .
+    environment: *app-env
+    user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ${JOBAGENT_HOST_DATA_DIR:-./data}:/app/data
+    command: ["python", "-m", "jobagent.worker"]
+    init: true
+    restart: unless-stopped
+
+  web:
+    # nginx: static site plus /api -> api:8000. Published on the loopback address only.
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${JOBAGENT_BIND_ADDR:-127.0.0.1}:${WEB_HOST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/healthz"]
+      interval: 15s
+      timeout: 5s
       retries: 3
       start_period: 5s
+    restart: unless-stopped
 
   embedder:
     # BGE-M3 loaded once and shared over HTTP by api / worker / mcp (plan alternative 4).

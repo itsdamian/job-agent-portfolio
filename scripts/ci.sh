@@ -79,6 +79,19 @@ run_compose() {
   "${compose[@]}" exec -T app jobagent db upgrade
   step "jobagent db upgrade (idempotent)"
   "${compose[@]}" exec -T app jobagent db upgrade
+  step "compose up api worker web"
+  "${compose[@]}" up -d --build --wait api web
+  "${compose[@]}" up -d worker
+  step "web proxies /api to the api (healthz and /api/jobs through nginx)"
+  web_port="$("${compose[@]}" port web 8080 | sed 's/.*://')"
+  curl -fsS "http://127.0.0.1:${web_port}/api/healthz" | grep -q '"ok"'
+  curl -fsS "http://127.0.0.1:${web_port}/api/jobs" | grep -q '"jobs"'
+  step "worker log shows the next run time"
+  for _ in $(seq 1 30); do
+    "${compose[@]}" logs worker 2>&1 | grep -q 'worker started; daily import at .* next run ' && break
+    sleep 1
+  done
+  "${compose[@]}" logs worker 2>&1 | grep 'worker started; daily import at .* next run '
   step "prompt library loads in the app container"
   "${compose[@]}" exec -T app python -c \
     "from jobagent.llm import prompt_library; from jobagent.settings import load_llm_settings; print('prompts:', prompt_library(load_llm_settings()).names())"
