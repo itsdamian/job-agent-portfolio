@@ -37,6 +37,7 @@ def build_gmail_client(settings: GmailSettings) -> GmailClient:
         label=settings.gmail_label,
         newer_than_days=settings.gmail_newer_than_days,
         allowed_domains=settings.gmail_sender_domains,
+        require_dkim=settings.gmail_require_dkim,
     )
 
 

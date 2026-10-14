@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Scripted Gmail API: the real googleapiclient (bundled discovery document), fake HTTP.
 
 googleapiclient's own HttpMockSequence answers requests in order and records them, so tests
@@ -30,8 +31,37 @@ def message_list(ids: list[str], next_token: str | None = None) -> tuple[dict, s
     return reply(payload)
 
 
-def metadata(sender: str | None, internal_ms: int | str | None = 1_760_000_000_000) -> tuple:
-    headers = [] if sender is None else [{"name": "From", "value": sender}]
+def auth_results(
+    domain: str = "linkedin.com", result: str = "pass", server: str = "mx.google.com"
+) -> str:
+    """The Authentication-Results header Gmail writes (its own, topmost)."""
+    return (
+        f"{server}; dkim={result} header.i=@{domain} header.s=s1 header.b=AbCdEf; "
+        f"spf=pass (google.com: domain of bounce@{domain} designates 1.2.3.4 as permitted sender) "
+        f"smtp.mailfrom=bounce@{domain}; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from={domain}"
+    )
+
+
+AUTO = object()
+
+
+def metadata(
+    sender: str | None,
+    internal_ms: int | str | None = 1_760_000_000_000,
+    auth: object = AUTO,
+    extra_headers: list[dict] | None = None,
+) -> tuple[dict, str]:
+    """A messages.get(format=metadata) answer. ``auth`` is the Authentication-Results value:
+    by default a DKIM pass for the sender's domain; None leaves the header out."""
+    headers: list[dict] = []
+    if auth is AUTO:
+        domain = (sender or "").rpartition("@")[2].rstrip(">").strip().lower() or "linkedin.com"
+        auth = auth_results(domain)
+    if auth is not None:
+        headers.append({"name": "Authentication-Results", "value": auth})
+    if sender is not None:
+        headers.append({"name": "From", "value": sender})
+    headers.extend(extra_headers or [])
     payload: dict = {"id": "x", "payload": {"headers": headers}}
     if internal_ms is not None:
         payload["internalDate"] = str(internal_ms)

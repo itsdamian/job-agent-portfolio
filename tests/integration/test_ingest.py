@@ -1,0 +1,657 @@
+# ruff: noqa: E501  (fixture tables and long assertions read best on one line)
+"""The daily import against a real database, a scripted mailbox and fake parsers."""
+
+import threading
+from collections.abc import Collection, Sequence
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import text
+
+from jobagent.ingest.gmail import AlertEmail, FetchResult, GmailAuthError, SkippedEmail
+from jobagent.ingest.parsers.base import AlertJob, ParseResult, ParserRegistry
+from jobagent.services import database
+from jobagent.services import ingest as ingest_service
+from jobagent.settings import Settings
+from jobagent.storage.db import make_engine
+from jobagent.storage.files import LocalFileStore
+from tests.integration.conftest import create_database
+
+pytestmark = pytest.mark.integration
+
+TAIPEI = ZoneInfo("Asia/Taipei")
+MORNING = datetime(2026, 10, 14, 6, 30, tzinfo=TAIPEI).astimezone(UTC)
+
+
+def eml(body: str, sender: str = "alerts@linkedin.com") -> bytes:
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = "reader@example.test"
+    msg["Subject"] = "Jobs for you"
+    msg.set_content(body)
+    return msg.as_bytes()
+
+
+class LinePrefixParser:
+    """Fake parser: one job per body line `title ; company ; url`; `BAD` lines are dropped
+    entries; `BOOM` makes the parser raise."""
+
+    def __init__(self, source: str, domain: str) -> None:
+        self.name, self.version, self.source = f"fake_{source}", "1.0", source
+        self._domain = domain
+
+    def matches(self, sender_domain: str) -> bool:
+        return sender_domain == self._domain or sender_domain.endswith("." + self._domain)
+
+    def parse(self, html, text_):
+        jobs, dropped = [], 0
+        for line in (text_ or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line == "BOOM":
+                raise RuntimeError("SECRET parser failure")
+            parts = [p.strip() for p in line.split(";")]
+            if line == "BAD" or len(parts) != 3:
+                dropped += 1
+                continue
+            jobs.append(AlertJob(title=parts[0], company=parts[1], url=parts[2]))
+        return ParseResult(jobs, dropped)
+
+
+REGISTRY = ParserRegistry(
+    [LinePrefixParser("linkedin", "linkedin.com"), LinePrefixParser("indeed", "indeed.com")]
+)
+
+
+def li(job_id: str) -> str:
+    return f"https://www.linkedin.com/comm/jobs/view/{job_id}/?trackingId=abc&refId=r"
+
+
+def indeed(key: str) -> str:
+    return f"https://tw.indeed.com/rc/clk?jk={key}&tk=1abc"
+
+
+JK_A, JK_C = "0123456789abcdef", "fedcba9876543210"
+
+
+def email(message_id, body, *, sender_domain="linkedin.com", received=MORNING) -> AlertEmail:
+    return AlertEmail(message_id, sender_domain, received, eml(body, f"alerts@{sender_domain}"))
+
+
+class Mailbox:
+    """Scripted MailSource: records what was listed and fetched."""
+
+    def __init__(self, emails=(), skipped=()) -> None:
+        self.emails = {e.message_id: e for e in emails}
+        self.skipped = {s.message_id: s for s in skipped}
+        self.listed = 0
+        self.fetched: list[str] = []
+
+    def list_message_ids(self) -> list[str]:
+        self.listed += 1
+        return [*self.emails, *self.skipped]
+
+    def fetch_ids(self, ids: Sequence[str], *, skip: Collection[str] = ()) -> FetchResult:
+        result = FetchResult()
+        for message_id in ids:
+            if message_id in skip:
+                continue
+            self.fetched.append(message_id)
+            if message_id in self.skipped:
+                result.skipped.append(self.skipped[message_id])
+            else:
+                result.emails.append(self.emails[message_id])
+        return result
+
+
+FOUR = [
+    email(
+        "aaaa0001",
+        f"Backend Engineer ; Acme Inc. ; {li('3912345678')}\n"
+        f"Data Engineer ; Beta Co., Ltd. ; {li('3912345679')}",
+    ),
+    email(
+        "aaaa0002",
+        f"backend  engineer ; ACME ; {indeed(JK_A)}\nSRE ; Gamma ; {indeed(JK_C)}",
+        sender_domain="mail.indeed.com",
+    ),
+    email("aaaa0003", f"Backend Engineer ; Acme Inc. ; {li('3912345678')}\nBAD\nx ; y ; not a url"),
+    email("aaaa0004", "Nothing we can read here"),
+]
+
+
+@pytest.fixture(scope="module")
+def db_url(postgres_admin_url: str) -> str:
+    url = create_database(postgres_admin_url)
+    database.upgrade(url=url)
+    return url
+
+
+@pytest.fixture
+def engine(db_url):
+    engine = make_engine(db_url)
+    yield engine
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE ingest_run CASCADE"))
+        conn.execute(text("TRUNCATE job_posting, alert_email CASCADE"))
+    engine.dispose()
+
+
+@pytest.fixture
+def store(tmp_path):
+    return LocalFileStore(tmp_path / "data")
+
+
+def run(db_url, engine, store, mailbox, *, registry=REGISTRY, now=MORNING, **kwargs):
+    return ingest_service.run_ingest(
+        Settings(database_url=db_url),
+        mailbox,
+        registry,
+        store,
+        now=lambda: now,
+        engine=engine,
+        **kwargs,
+    )
+
+
+def rows(engine, sql, **params):
+    with engine.connect() as conn:
+        return conn.execute(text(sql), params).mappings().all()
+
+
+def test_four_emails_one_unreadable_gives_the_right_statistics(db_url, engine, store):
+    result = run(db_url, engine, store, Mailbox(FOUR))
+
+    assert result.status == "succeeded"
+    assert result.emails_processed == 4
+    assert (result.new_jobs, result.duplicate_jobs) == (3, 2)
+    assert result.source_stats["sources"]["linkedin"] == {
+        "emails": 3,
+        "parsed": 1,
+        "partial": 1,
+        "failed": 1,
+        "jobs": 3,  # 2 + 1 (the dropped entries are not jobs)
+        "new_jobs": 2,
+        "duplicate_jobs": 1,  # the re-listed Acme job
+        "dropped_jobs": 3,  # "BAD" and the unreadable line (parser), an unusable link (ours)
+    }
+    assert result.source_stats["sources"]["indeed"] == {
+        "emails": 1,
+        "parsed": 1,
+        "jobs": 2,
+        "new_jobs": 1,
+        "duplicate_jobs": 1,  # Acme again, from Indeed
+        "dropped_jobs": 0,
+    }
+    # 1 of the 4 emails failed: 25% is above the 20% line
+    assert result.parser_alert == {"failed": 1, "total": 4, "rate": 0.25}
+
+    statuses = {
+        r["gmail_message_id"]: r["parse_status"] for r in rows(engine, "SELECT * FROM alert_email")
+    }
+    assert statuses == {
+        "aaaa0001": "parsed",
+        "aaaa0002": "parsed",
+        "aaaa0003": "partial",
+        "aaaa0004": "failed",
+    }
+
+
+def test_postings_are_deduplicated_by_id_url_and_across_sources(db_url, engine, store):
+    run(db_url, engine, store, Mailbox(FOUR))
+
+    postings = rows(engine, "SELECT * FROM job_posting ORDER BY id")
+    assert len(postings) == 3
+    acme, beta, gamma = postings
+    # Acme was listed by LinkedIn, repeated by Indeed (same company + title once normalised)
+    # and again by a later LinkedIn email (same id)
+    assert (acme["source"], acme["source_job_id"], acme["seen_count"]) == (
+        "linkedin",
+        "3912345678",
+        3,
+    )
+    assert acme["url"] == "https://www.linkedin.com/jobs/view/3912345678"
+    assert (beta["company"], beta["seen_count"]) == ("Beta Co., Ltd.", 1)
+    assert (gamma["source"], gamma["source_job_id"]) == ("indeed", JK_C)
+    assert gamma["url"] == f"https://tw.indeed.com/viewjob?jk={JK_C}"
+    assert all(p["jd_status"] == "snippet_only" and p["triage_status"] == "new" for p in postings)
+    assert len({p["dedupe_key"] for p in postings}) == 3
+
+
+def test_raw_emails_are_kept_in_the_file_store_and_linked(db_url, engine, store):
+    run(db_url, engine, store, Mailbox(FOUR))
+
+    for original in FOUR:
+        assert store.get(f"alerts/{original.message_id}.eml") == original.raw
+    row = rows(engine, "SELECT * FROM alert_email WHERE gmail_message_id = 'aaaa0001'")[0]
+    assert row["raw_file_key"] == "alerts/aaaa0001.eml"
+    assert row["received_at"] == MORNING
+    assert row["source"] == "linkedin" and row["parser_version"] == "fake_linkedin@1.0"
+    assert row["job_count"] == 2
+    unreadable = rows(engine, "SELECT * FROM alert_email WHERE gmail_message_id = 'aaaa0004'")[0]
+    assert unreadable["job_count"] == 0
+
+
+def test_running_the_same_batch_twice_creates_nothing_new(db_url, engine, store):
+    box = Mailbox(FOUR)
+    run(db_url, engine, store, box)
+    before = rows(engine, "SELECT id, seen_count FROM job_posting ORDER BY id")
+
+    second = run(db_url, engine, store, box, now=MORNING + timedelta(hours=1))
+
+    assert second.emails_processed == 0 and (second.new_jobs, second.duplicate_jobs) == (0, 0)
+    assert rows(engine, "SELECT id, seen_count FROM job_posting ORDER BY id") == before
+    assert len(rows(engine, "SELECT 1 FROM alert_email")) == 4
+    assert box.fetched.count("aaaa0001") == 1  # a processed email is not downloaded again
+    assert len(rows(engine, "SELECT 1 FROM ingest_run")) == 2
+
+
+def test_a_new_email_joins_the_old_ones(db_url, engine, store):
+    box = Mailbox(FOUR[:1])
+    run(db_url, engine, store, box)
+    box.emails["aaaa0009"] = email("aaaa0009", f"Backend Engineer ; Acme ; {li('3912345678')}")
+
+    second = run(db_url, engine, store, box, now=MORNING + timedelta(days=1))
+
+    assert (second.emails_processed, second.new_jobs, second.duplicate_jobs) == (1, 0, 1)
+    assert (
+        rows(engine, "SELECT seen_count FROM job_posting WHERE source_job_id = '3912345678'")[0][
+            "seen_count"
+        ]
+        == 2
+    )
+
+
+def test_the_run_is_recorded(db_url, engine, store):
+    result = run(db_url, engine, store, Mailbox(FOUR), trigger="scheduled")
+
+    (run_row,) = rows(engine, "SELECT * FROM ingest_run")
+    assert run_row["id"] == result.run_id and run_row["trigger"] == "scheduled"
+    assert run_row["status"] == "succeeded" and run_row["error"] is None
+    assert run_row["started_at"] == MORNING and run_row["finished_at"] == MORNING
+    assert (run_row["emails_processed"], run_row["new_jobs"], run_row["duplicate_jobs"]) == (
+        4,
+        3,
+        2,
+    )
+    assert run_row["source_stats"]["parser_alert"]["failed"] == 1
+    assert {r["ingest_run_id"] for r in rows(engine, "SELECT ingest_run_id FROM alert_email")} == {
+        result.run_id
+    }
+
+
+def test_a_bad_trigger_is_refused_before_anything_happens(db_url, engine, store):
+    with pytest.raises(ValueError, match="trigger"):
+        run(db_url, engine, store, Mailbox(FOUR), trigger="cron")
+    assert rows(engine, "SELECT 1 FROM ingest_run") == []
+
+
+# --- a second import while one is running ---------------------------------------------------------
+
+
+class BlockingMailbox(Mailbox):
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.inside = threading.Event()
+        self.release = threading.Event()
+
+    def list_message_ids(self):
+        self.inside.set()
+        assert self.release.wait(10)
+        return super().list_message_ids()
+
+
+def test_a_second_import_while_one_runs_is_refused_and_the_first_completes(db_url, engine, store):
+    first_box = BlockingMailbox(FOUR)
+    outcome: dict = {}
+
+    def first():
+        outcome["result"] = run(db_url, engine, store, first_box)
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert first_box.inside.wait(10)
+
+    second_box = Mailbox(FOUR)
+    with pytest.raises(ingest_service.IngestAlreadyRunningError, match="already running"):
+        run(db_url, engine, store, second_box)
+    assert second_box.listed == 0  # it never touched the mailbox
+    assert len(rows(engine, "SELECT 1 FROM ingest_run")) == 1  # and wrote no run of its own
+
+    first_box.release.set()
+    thread.join(10)
+    assert outcome["result"].emails_processed == 4
+    assert len(rows(engine, "SELECT 1 FROM job_posting")) == 3
+
+
+def test_the_lock_is_released_after_a_run_and_after_a_failure(db_url, engine, store):
+    class Broken(Mailbox):
+        def list_message_ids(self):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        run(db_url, engine, store, Broken())
+
+    assert run(db_url, engine, store, Mailbox(FOUR)).status == "succeeded"
+    assert run(db_url, engine, store, Mailbox(FOUR)).status == "succeeded"
+
+
+def test_a_run_left_running_by_a_crash_is_marked_failed(db_url, engine, store):
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO ingest_run (trigger, started_at, status) "
+                "VALUES ('scheduled', :t, 'running')"
+            ),
+            {"t": MORNING - timedelta(hours=5)},
+        )
+
+    run(db_url, engine, store, Mailbox(FOUR[:1]))
+
+    stale = rows(engine, "SELECT * FROM ingest_run ORDER BY id")[0]
+    assert stale["status"] == "failed" and stale["error"] == "interrupted before it finished"
+    assert stale["finished_at"] == MORNING
+
+
+# --- failures are recorded, never silent ----------------------------------------------------------
+
+
+def test_an_authorisation_failure_is_recorded_and_raised(db_url, engine, store):
+    class NeedsAuth(Mailbox):
+        def list_message_ids(self):
+            raise GmailAuthError("the Gmail token was refused; run `jobagent gmail auth`")
+
+    with pytest.raises(GmailAuthError):
+        run(db_url, engine, store, NeedsAuth())
+
+    (row,) = rows(engine, "SELECT * FROM ingest_run")
+    assert row["status"] == "failed"
+    assert row["error"] == "the Gmail token was refused; run `jobagent gmail auth`"
+    assert row["finished_at"] is not None
+
+
+def test_an_unexpected_error_records_only_its_type(db_url, engine, store):
+    class Leaky(Mailbox):
+        def list_message_ids(self):
+            raise ValueError("SECRET token in the message")
+
+    with pytest.raises(ValueError):
+        run(db_url, engine, store, Leaky())
+
+    (row,) = rows(engine, "SELECT * FROM ingest_run")
+    assert row["error"] == "ValueError" and "SECRET" not in row["error"]
+
+
+def test_emails_done_before_a_failure_are_kept_and_not_repeated(db_url, engine, store):
+    class DiesAfterFirst(Mailbox):
+        def fetch_ids(self, ids, *, skip=()):
+            if self.fetched:
+                raise RuntimeError("network died")
+            return super().fetch_ids(ids[:1], skip=skip)
+
+    box = DiesAfterFirst(FOUR)
+    with pytest.raises(RuntimeError):
+        run(db_url, engine, store, box, batch_size=1)
+
+    assert len(rows(engine, "SELECT 1 FROM alert_email")) == 1
+    (row,) = rows(engine, "SELECT * FROM ingest_run")
+    assert row["status"] == "failed" and row["emails_processed"] == 1
+
+    healthy = Mailbox(FOUR)
+    second = run(db_url, engine, store, healthy, now=MORNING + timedelta(hours=1))
+    assert second.emails_processed == 3 and "aaaa0001" not in healthy.fetched
+
+
+def test_a_parser_that_raises_fails_that_email_only(db_url, engine, store):
+    mails = [
+        email("bbbb0001", "BOOM"),
+        email("bbbb0002", f"Backend Engineer ; Acme ; {li('3912345678')}"),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails))
+
+    assert result.emails_processed == 2 and result.new_jobs == 1
+    statuses = {
+        r["gmail_message_id"]: r["parse_status"] for r in rows(engine, "SELECT * FROM alert_email")
+    }
+    assert statuses == {"bbbb0001": "failed", "bbbb0002": "parsed"}
+
+
+def test_a_sender_without_a_parser_is_recorded_as_failed(db_url, engine, store):
+    other = email(
+        "cccc0001", "Job ; Firm ; https://jobs.example.com/1", sender_domain="jobs.example.com"
+    )
+
+    result = run(db_url, engine, store, Mailbox([other]))
+
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["source"], row["parser_version"]) == (
+        "failed",
+        "jobs.example.com",
+        "none",
+    )
+    assert result.new_jobs == 0 and store.exists("alerts/cccc0001.eml")
+
+
+def test_a_fallback_parser_handles_unknown_senders(db_url, engine, store):
+    registry = ParserRegistry(
+        [LinePrefixParser("linkedin", "linkedin.com")], fallback=LinePrefixParser("fallback", "x")
+    )
+    other = email(
+        "cccc0002", "Job ; Firm ; https://jobs.example.com/1", sender_domain="jobs.example.com"
+    )
+
+    result = run(db_url, engine, store, Mailbox([other]), registry=registry)
+
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert row["parse_status"] == "parsed" and row["source"] == "fallback"
+    assert result.new_jobs == 1
+    posting = rows(engine, "SELECT * FROM job_posting")[0]
+    assert posting["source"] == "fallback" and posting["source_job_id"] is None
+
+
+def test_a_store_that_cannot_write_stops_the_run(db_url, engine, store):
+    class FullDisk(LocalFileStore):
+        def put(self, key, data):
+            from jobagent.storage.files import FileStoreError
+
+            raise FileStoreError("cannot write alerts/aaaa0001.eml")
+
+    with pytest.raises(Exception, match="cannot write"):
+        run(db_url, engine, FullDisk(store._root), Mailbox(FOUR))
+
+    (row,) = rows(engine, "SELECT * FROM ingest_run")
+    assert row["status"] == "failed" and "cannot write" in row["error"]
+    assert rows(engine, "SELECT 1 FROM alert_email") == []
+
+
+# --- what the mailbox leaves out ------------------------------------------------------------------
+
+
+def test_emails_the_mailbox_skipped_are_counted_by_reason_and_domain_only(db_url, engine, store):
+    skipped = [
+        SkippedEmail("dddd0001", "sender_not_allowed", "notlinkedin.com"),
+        SkippedEmail("dddd0002", "dkim_not_passed", "linkedin.com"),
+        SkippedEmail("dddd0003", "dkim_not_passed", "linkedin.com"),
+        SkippedEmail("dddd0004", "malformed", None),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(FOUR[:1], skipped))
+
+    assert result.skipped == {
+        "dkim_not_passed": {"linkedin.com": 2},
+        "malformed": {"unknown": 1},
+        "sender_not_allowed": {"notlinkedin.com": 1},
+    }
+    assert (
+        rows(engine, "SELECT source_stats FROM ingest_run")[0]["source_stats"]["skipped"]
+        == result.skipped
+    )
+    assert result.emails_processed == 1
+    assert len(rows(engine, "SELECT 1 FROM alert_email")) == 1  # skipped mail leaves no row
+
+
+# --- the parser failure alert ----------------------------------------------------------------------
+
+
+def good(n: int, prefix: str):
+    return [
+        email(
+            f"{prefix}{i:04d}", f"Role {prefix}{i} ; Firm {prefix}{i} ; {li(str(4000000000 + i))}"
+        )
+        for i in range(n)
+    ]
+
+
+def bad(n: int, prefix: str):
+    return [email(f"{prefix}{i:04d}", "unreadable") for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("good_count", "bad_count", "alert"),
+    [
+        (4, 1, False),
+        (3, 1, True),
+        (5, 1, False),
+        (4, 2, True),
+        (9, 1, False),
+        (8, 2, False),
+        (0, 1, True),
+        (5, 0, False),
+    ],
+)
+def test_the_alert_threshold_is_strictly_above_twenty_percent(
+    db_url, engine, store, good_count, bad_count, alert
+):
+    box = Mailbox([*good(good_count, "g"), *bad(bad_count, "b")])
+
+    result = run(db_url, engine, store, box)
+
+    assert (result.parser_alert is not None) is alert
+
+
+def test_the_rate_covers_the_whole_local_day_not_just_one_run(db_url, engine, store):
+    first = run(db_url, engine, store, Mailbox(bad(1, "x") + good(3, "g")))  # 1 of 4: alert
+    assert first.parser_alert is not None
+
+    # later the same day 8 good emails arrive: 1 of 12 failed in total
+    later = MORNING + timedelta(hours=6)
+    second = run(db_url, engine, store, Mailbox(good(8, "h")), now=later)
+    assert second.parser_alert is None
+
+    # and the next day starts afresh
+    tomorrow = MORNING + timedelta(days=1)
+    third = run(db_url, engine, store, Mailbox(bad(1, "y") + good(1, "i")), now=tomorrow)
+    assert third.parser_alert == {"failed": 1, "total": 2, "rate": 0.5}
+
+
+def test_a_day_is_the_configured_timezone_day(db_url, engine, store):
+    # 23:30 Taipei and 00:30 Taipei the next morning are different days even though they are
+    # one hour apart
+    late = datetime(2026, 10, 14, 23, 30, tzinfo=TAIPEI).astimezone(UTC)
+    early_next = datetime(2026, 10, 15, 0, 30, tzinfo=TAIPEI).astimezone(UTC)
+    run(db_url, engine, store, Mailbox(bad(5, "x")), now=late)
+
+    result = run(db_url, engine, store, Mailbox(good(5, "g")), now=early_next)
+
+    assert result.parser_alert is None
+
+
+# --- postings: what counts as the same job ----------------------------------------------------------
+
+
+def test_two_listings_of_one_title_at_one_company_in_one_source_stay_two_openings(
+    db_url, engine, store
+):
+    mail = email(
+        "eeee0001",
+        f"Backend Engineer ; Acme ; {li('3912345678')}\nBackend Engineer ; Acme ; {li('3912345999')}",
+    )
+
+    result = run(db_url, engine, store, Mailbox([mail]))
+
+    assert (result.new_jobs, result.duplicate_jobs) == (2, 0)
+
+
+def test_links_without_an_id_are_matched_by_their_normalised_url(db_url, engine, store):
+    mails = [
+        email(
+            "ffff0001",
+            "Dev ; Foo ; https://www.linkedin.com/jobs/search/?keywords=python&utm_medium=email\n"
+            "Dev2 ; Bar ; https://www.linkedin.com/jobs/search/?keywords=go",
+        ),
+        email(
+            "ffff0002",
+            "Dev ; Foo ; https://www.linkedin.com/jobs/search?trk=x&keywords=python",
+        ),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails))
+
+    assert (result.new_jobs, result.duplicate_jobs) == (2, 1)
+    assert all(r["source_job_id"] is None for r in rows(engine, "SELECT * FROM job_posting"))
+
+
+def test_a_job_that_cannot_be_keyed_is_never_merged_across_sources(db_url, engine, store):
+    mails = [
+        email("gggg0001", f"... ; --- ; {li('3912345678')}"),  # no letters: no company+title key
+        email("gggg0002", f"... ; --- ; {indeed(JK_A)}", sender_domain="indeed.com"),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails))
+
+    assert (result.new_jobs, result.duplicate_jobs) == (2, 0)
+    keys = [r["dedupe_key"] for r in rows(engine, "SELECT dedupe_key FROM job_posting")]
+    assert all(k.startswith("nokey:") for k in keys) and len(set(keys)) == 2
+
+
+def test_an_id_from_another_site_is_not_taken_over(db_url, engine, store):
+    # an Indeed email whose link points at LinkedIn: the LinkedIn id means nothing to Indeed
+    mail = email(
+        "hhhh0001", f"Backend Engineer ; Acme ; {li('3912345678')}", sender_domain="indeed.com"
+    )
+
+    run(db_url, engine, store, Mailbox([mail]))
+
+    posting = rows(engine, "SELECT * FROM job_posting")[0]
+    assert posting["source"] == "indeed" and posting["source_job_id"] is None
+
+
+def test_fields_are_tidied_and_bounded(db_url, engine, store):
+    long_company = "C" * 400
+    mail = email(
+        "iiii0001",
+        f"  Senior \t Backend  Engineer  ; {long_company} ; {li('3912345678')}",
+    )
+    run(db_url, engine, store, Mailbox([mail]))
+
+    posting = rows(engine, "SELECT * FROM job_posting")[0]
+    assert posting["title"] == "Senior Backend Engineer"
+    assert len(posting["company"]) == 300
+    assert posting["location"] is None and posting["salary_text"] is None
+
+
+def test_entries_missing_a_company_or_title_are_dropped_and_make_the_email_partial(
+    db_url, engine, store
+):
+    mail = email(
+        "jjjj0001",
+        f"Backend Engineer ; Acme ; {li('3912345678')}\n ; Nobody ; {li('3912345680')}\n"
+        f"Only Title ;  ; {li('3912345681')}",
+    )
+
+    result = run(db_url, engine, store, Mailbox([mail]))
+
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["job_count"]) == ("partial", 1)
+    assert result.new_jobs == 1
+
+
+def test_an_email_of_only_unusable_entries_is_failed(db_url, engine, store):
+    result = run(db_url, engine, store, Mailbox([email("kkkk0001", "x ; y ; not a url")]))
+
+    assert rows(engine, "SELECT parse_status FROM alert_email")[0]["parse_status"] == "failed"
+    assert result.new_jobs == 0
