@@ -7,6 +7,7 @@ Pure functions only: the YAML files are read elsewhere and handed in as plain da
 
 import math
 import re
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -162,8 +163,11 @@ def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str,
     versions right after one of ``tags`` (``Python 3.12`` when tags include python). An
     integer after a tag is still a quantity ("Kafka 1000 topics"); write versions as v17 or
     17.x. ``10k`` / ``5M`` / ``2B`` match either the written or the scaled value; ``3/4``
-    matches 0.75 or 75 (percent).
+    matches 0.75 or 75 (percent). The text is NFKC-normalised first (like ``search_text``), so
+    full-width digits, commas and signs (``１２，０００``, ``３０％``) count as the ASCII
+    quantities they look like; ``as written`` is then the normalised form.
     """
+    text = unicodedata.normalize("NFKC", text)
     tag_words = {t.casefold() for t in tags}
     found = []
     for match in _NUMBER.finditer(text):
