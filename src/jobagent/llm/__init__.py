@@ -22,6 +22,14 @@ from jobagent.llm.base import (
 )
 from jobagent.llm.fake import FakeProvider, RecordedCall, UnregisteredCallError
 from jobagent.llm.openai_provider import OpenAIProvider
+from jobagent.llm.prompts import (
+    Prompt,
+    PromptError,
+    PromptFormatError,
+    PromptLibrary,
+    PromptNotFoundError,
+    prompt_library,
+)
 from jobagent.llm.router import RoutingProvider, build_provider
 
 __all__ = [
@@ -43,10 +51,16 @@ __all__ = [
     "LLMStatusError",
     "LLMUsage",
     "OpenAIProvider",
+    "Prompt",
+    "PromptError",
+    "PromptFormatError",
+    "PromptLibrary",
+    "PromptNotFoundError",
     "RecordedCall",
     "RoutingProvider",
     "StructuredResult",
     "UnregisteredCallError",
     "UserBlock",
     "build_provider",
+    "prompt_library",
 ]
