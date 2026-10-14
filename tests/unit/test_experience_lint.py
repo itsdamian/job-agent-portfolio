@@ -252,6 +252,52 @@ def test_numbers_backed_by_metrics_accepted(text, metrics):
     assert problems(text=text, metrics=metrics) == []
 
 
+@pytest.mark.parametrize(
+    ("text", "metrics"),
+    [
+        ("處理１２，０００筆資料。", {"jobs": 12000}),
+        ("處理12,000筆資料。", {"jobs": 12000}),
+        ("將延遲降低３０％。", {"pct": 30}),
+        ("Served １０ｋ users.", {"users": 10000}),
+        ("延遲從３００ｍｓ降到２５ｍｓ。", {"latency_ms": [300, 25]}),
+        ("完成了３／４的服務。", {"ratio": 0.75}),
+    ],
+)
+def test_full_width_numbers_match_metrics(text, metrics):
+    assert problems(text=text, metrics=metrics) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "metrics", "reported"),
+    [
+        ("處理１２，０００筆資料。", {}, "'12,000'"),
+        ("處理１２，０００筆資料。", {"jobs": 12}, "'12,000'"),
+        ("將延遲降低３０％。", {"pct": 3}, "'30%'"),
+        ("Served １０ｋ users.", {"users": 5}, "'10k'"),
+    ],
+)
+def test_full_width_numbers_not_in_metrics_are_still_reported(text, metrics, reported):
+    found = problems(text=text, metrics=metrics)
+
+    assert found == [f"text mentions {reported} but metrics has no matching value"]
+
+
+def test_full_width_year_lookalike_count_is_still_reported():
+    found = problems(text="處理２０００筆資料。")
+
+    assert len(found) == 1
+    assert found[0].startswith("text mentions '2000' but metrics has no matching value")
+
+
+def test_full_width_year_is_still_a_year():
+    assert problems(text="自２０１９年起負責後端。") == []
+    assert problems(text="Since ２０１９ owned the backend.") == []
+
+
+def test_numbers_in_text_reports_the_normalised_form():
+    assert numbers_in_text("處理１２，０００筆") == [("12,000", [12000.0])]
+
+
 def test_only_unmatched_numbers_are_reported():
     found = problems(text="Moved 12 services to 3 clusters.", metrics={"services": 12})
 
