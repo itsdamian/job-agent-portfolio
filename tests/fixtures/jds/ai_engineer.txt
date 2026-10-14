@@ -1,0 +1,15 @@
+Applied AI Engineer
+Lumen Labs (fictional company), Taipei
+
+About the team
+You are now joining a team of 5 engineers who ship LLM features to customers.
+
+Requirements
+- 3+ years as an AI engineer or machine learning engineer.
+- Experience writing system prompts and evals for production assistants.
+- Red-teaming experience, including jailbreak testing of language models.
+- Python required; Java or JavaScript is a plus.
+- Familiarity with SQL and NoSQL databases.
+
+Benefits
+Flexible hours and a learning budget.
