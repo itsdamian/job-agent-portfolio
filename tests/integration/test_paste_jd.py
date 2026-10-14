@@ -375,16 +375,75 @@ def test_a_failed_parse_after_a_new_jd_leaves_nothing_from_the_old_one(db_url, e
         )
 
 
-def test_pasting_the_same_jd_again_keeps_what_was_parsed(db_url, engine):
+def test_pasting_the_same_jd_again_calls_no_model_and_changes_nothing(db_url, engine):
     posting_id = add_posting(engine)
-    submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+    first = submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+    ids_before = [r.id for r in first.requirements]
+    assessment_before = first.assessment.assessment_id
 
-    with pytest.raises(ConnectionError):
-        submit(db_url, engine, Pipeline(ConnectionError("down")), posting_id, JD_EN)
+    # the same text with different spacing and CRLF line endings
+    again_text = "\n\n  " + JD_EN.replace("\n", "\r\n") + "  \r\n"
+    provider = Pipeline(ConnectionError("must not be called"))
+    again = submit(db_url, engine, provider, posting_id, again_text)
 
+    assert provider.parse_calls == 0 and provider.calls == 0  # no parse, no judge, no summary
+    assert again.reused is True and again.parse_status == "parsed"
+    assert [r.id for r in again.requirements] == ids_before
+    assert again.assessment is None and again.assessment_id == assessment_before
     assert count(engine, "job_requirement", posting_id) == 4
     assert count(engine, "fit_assessment", posting_id) == 1
     assert posting_row(engine, posting_id)["jd_parse_status"] == "parsed"
+
+
+def test_pasting_the_same_jd_again_after_a_review_returns_the_stored_issues(db_url, engine):
+    posting_id = add_posting(engine)
+    first = submit(db_url, engine, Pipeline(answer(GOOD[1], BAD)), posting_id, JD_EN)
+    ids_before = [r.id for r in first.requirements]
+    provider = Pipeline(ConnectionError("must not be called"))
+
+    again = submit(db_url, engine, provider, posting_id, JD_EN)
+
+    assert provider.parse_calls == 0
+    assert (again.reused, again.parse_status) == (True, "needs_review")
+    assert again.issues == first.issues and [r.id for r in again.requirements] == ids_before
+    assert again.assessment_id is None
+
+
+def test_pasting_the_same_jd_after_a_failed_parse_parses_it_again(db_url, engine):
+    posting_id = add_posting(engine)
+    with pytest.raises(ConnectionError):
+        submit(db_url, engine, Pipeline(ConnectionError("down")), posting_id, JD_EN)
+    assert posting_row(engine, posting_id)["jd_parse_status"] == "pending"
+
+    result = submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+
+    assert result.reused is False and result.parse_status == "parsed"
+    assert len(result.requirements) == 4 and result.assessment is not None
+
+
+def test_pasting_the_same_clean_jd_again_assesses_if_that_never_happened(db_url, engine):
+    posting_id = add_posting(engine)
+    first = submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN, assess=False)
+    assert first.assessment_id is None
+    provider = Pipeline(ConnectionError("must not be called"))
+
+    again = submit(db_url, engine, provider, posting_id, JD_EN)
+
+    assert provider.parse_calls == 0  # nothing was parsed again
+    assert again.reused is True and again.assessment is not None
+    assert again.assessment_id == again.assessment.assessment_id
+    assert [r.id for r in again.requirements] == [r.id for r in first.requirements]
+
+
+def test_a_changed_jd_is_not_a_repeat(db_url, engine):
+    posting_id = add_posting(engine)
+    first = submit(db_url, engine, Pipeline(answer(*GOOD)), posting_id, JD_EN)
+    provider = Pipeline(answer(*GOOD))
+
+    changed = submit(db_url, engine, provider, posting_id, JD_EN + "\nOne more line.")
+
+    assert provider.parse_calls == 1 and changed.reused is False
+    assert {r.id for r in changed.requirements}.isdisjoint({r.id for r in first.requirements})
 
 
 def test_assessing_a_posting_that_needs_review_is_refused(db_url, engine):
@@ -423,7 +482,18 @@ def test_assessing_a_posting_with_no_jd_yet_is_refused(db_url, engine):
 
 @pytest.mark.parametrize(
     "invisible",
-    ["\u200b", "\u200b\u200c\u200d", "\ufeff", "\u2060 \n\u200b", "  \ufeff \t"],
+    [
+        "\u200b",
+        "\u200b\u200c\u200d",
+        "\ufeff",
+        "\u2060 \n\u200b",
+        "  \ufeff \t",
+        "\u3164",
+        "\u2800",
+        "\u0301",
+        "\ufe0f",
+        "\u115f\u1160",
+    ],
 )
 def test_text_with_no_visible_character_is_refused_before_the_model(db_url, engine, invisible):
     posting_id = add_posting(engine)

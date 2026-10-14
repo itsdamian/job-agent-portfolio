@@ -447,7 +447,8 @@ def test_short_names_do_not_swallow_a_following_digit():
         ("a", True),
         ("​ a ​", True),
         ("中", True),
-        ("-", True),
+        ("-", False),  # punctuation alone is not a job description
+        ("...", False),
     ],
 )
 def test_has_visible_text(text, visible):

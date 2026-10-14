@@ -7,7 +7,7 @@ and requirements stay). Only requirements that passed the grounding checks are s
 """
 
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -22,6 +22,7 @@ from jobagent.retrieval.embedder import Embedder
 from jobagent.services.assess import AssessmentRecord, PostingNotFoundError, assess_posting
 from jobagent.settings import LLMSettings, Settings
 from jobagent.storage.db import make_engine
+from jobagent.storage.repos import fit as fit_repo
 from jobagent.storage.repos import jd as repo
 from jobagent.storage.repos.jd import JDChangedError
 
@@ -35,7 +36,9 @@ class PastedJD:
     parse_status: str  # parsed | needs_review
     requirements: list[IdentifiedRequirement]
     issues: list[dict[str, Any]]  # why a person must look (empty when parsed)
-    assessment: AssessmentRecord | None  # None unless the parse was clean and assess=True
+    assessment: AssessmentRecord | None  # None unless an assessment was made by this call
+    assessment_id: int | None = None  # the posting's latest assessment, made now or before
+    reused: bool = False  # the same JD was pasted again: nothing was parsed or replaced
 
 
 def submit_jd(
@@ -54,6 +57,9 @@ def submit_jd(
 ) -> PastedJD:
     """Store ``jd_text`` for the posting, parse it and (if the parse is clean) assess the fit.
 
+    Pasting the same text again (whitespace and line endings aside) changes nothing and
+    calls no model: the stored requirements, issues and latest assessment are returned
+    (``reused``), unless the earlier parse never finished (pending), which is parsed again.
     A parse that needed a person (some requirement was refused, or none was found) is stored
     as ``needs_review`` with its reasons and is not assessed automatically: a partial list
     would give a misleading score. A new JD replaces the posting's requirements and its
@@ -63,11 +69,34 @@ def submit_jd(
     own_engine = engine is None
     engine = engine or make_engine(settings.database_url)
     try:
+        reuse: PastedJD | None = None
         with engine.begin() as conn:
             posting = repo.get_posting(conn, posting_id)
             if posting is None:
                 raise PostingNotFoundError(f"no job posting with id {posting_id}")
-            repo.save_jd(conn, posting_id, text)
+            if not repo.save_jd(conn, posting_id, text):
+                # The same JD again. The row is locked by save_jd, so this read is current.
+                posting = repo.get_posting(conn, posting_id)
+                assert posting is not None
+                if posting.jd_parse_status in ("parsed", "needs_review"):
+                    reuse = PastedJD(
+                        posting.jd_parse_status,
+                        fit_repo.list_requirements(conn, posting_id),
+                        posting.jd_parse_issues,
+                        None,
+                        fit_repo.latest_assessment_id(conn, posting_id),
+                        reused=True,
+                    )
+        if reuse is not None:
+            # Nothing to parse. A clean parse that was never assessed (the earlier assessment
+            # failed) still gets its assessment.
+            if assess and reuse.parse_status == "parsed" and reuse.assessment_id is None:
+                record = _assess(
+                    settings, llm_settings, provider, library, embedder, posting_id,
+                    as_of, include_private, engine,
+                )  # fmt: skip
+                return replace(reuse, assessment=record, assessment_id=record.assessment_id)
+            return reuse
 
         parsed = parse_jd(
             provider,
@@ -88,23 +117,42 @@ def submit_jd(
                 issues=issues,
             )
 
-        assessment = None
+        record = None
         if assess and status == "parsed":
-            assessment = assess_posting(
-                settings,
-                llm_settings,
-                provider,
-                library,
-                embedder,
-                posting_id,
-                as_of=as_of,
-                include_private=include_private,
-                engine=engine,
-            )
-        return PastedJD(status, requirements, issues, assessment)
+            record = _assess(
+                settings, llm_settings, provider, library, embedder, posting_id,
+                as_of, include_private, engine,
+            )  # fmt: skip
+        return PastedJD(
+            status, requirements, issues, record, record.assessment_id if record else None
+        )
     finally:
         if own_engine:
             engine.dispose()
+
+
+def _assess(
+    settings: Settings,
+    llm_settings: LLMSettings,
+    provider: LLMProvider,
+    library: PromptLibrary,
+    embedder: Embedder,
+    posting_id: int,
+    as_of: date,
+    include_private: bool,
+    engine: Engine,
+) -> AssessmentRecord:
+    return assess_posting(
+        settings,
+        llm_settings,
+        provider,
+        library,
+        embedder,
+        posting_id,
+        as_of=as_of,
+        include_private=include_private,
+        engine=engine,
+    )
 
 
 def _clean(jd_text: str) -> str:
