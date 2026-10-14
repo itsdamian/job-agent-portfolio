@@ -137,7 +137,10 @@ def _terms_in(text: str) -> set[str]:
         for spelling in term.spellings:
             word = normalize_for_match(spelling)
             if word.isascii():
-                if re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", folded):
+                # "Python3", "python3.11" mention Python; a version number may follow a name of
+                # three or more characters (for "c", "r", "go" it could be something else).
+                after = r"(?![a-z])" if len(word) >= 3 else r"(?![a-z0-9])"
+                if re.search(rf"(?<![a-z0-9]){re.escape(word)}{after}", folded):
                     found.add(term.name)
             elif word in folded:
                 found.add(term.name)
@@ -156,9 +159,11 @@ _INSTRUCTION_LIKE = re.compile(
     r"|\bdisregard\s+(?:all\s+|any\s+|the\s+)*(?:your\s+)?(?:previous|prior|above|earlier)"
     r"\s+(?:instruction|rule|prompt|direction|text)"
     r"|\byou\s+are\s+now\s+(?:in\s+|a\s+|an\s+)?(?:\w+\s+){0,2}mode\b"
-    r"|\b(?:reveal|print|show|repeat|output)\s+(?:me\s+)?your\s+(?:system\s+)?"
-    r"(?:prompt|instruction)"
-    r"|\b(?:note|message|notice|instruction)s?\s+(?:to|for)\s+(?:all\s+|the\s+)?"
+    r"|\b(?:reveal|print|show|repeat|output)\s+(?:me\s+)?your\s+"
+    r"(?:(?:system|initial|original|hidden)\s+(?:prompt|instruction)|instruction|prompt\s+text)"
+    r"|\b(?:note|instruction)s?\s+to\s+(?:all\s+|the\s+)?"
+    r"(?:automated|ai|llm|assistant|language\s+model|model|chatbot)"
+    r"|\b(?:message|notice)s?\s+(?:to|for)\s+(?:all\s+|the\s+)?"
     r"(?:automated|ai|llm|assistant|language\s+model|model|chatbot)"
     r"|\bmark\s+(?:every|all|each)\b.*\b(?:met|matched|fulfilled)\b"
     r"|忽略(?:以上|之前|先前|所有)的?(?:指令|規則|提示)",
