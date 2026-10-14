@@ -179,19 +179,19 @@ def _process_email(
     parser = registry.for_sender(email.sender_domain)
     source_name = parser.source if parser else email.sender_domain
     version = f"{parser.name}@{parser.version}" if parser else "none"
-    jobs: list[AlertJob] = []
+    prepared: list[repo.NewPosting] = []
     dropped = 0
     failed = parser is None
     if parser is not None:
         try:
             body = read_alert(email.raw)
             parsed = parser.parse(body.html, body.text)
-            jobs, dropped = list(parsed.jobs), parsed.dropped
-        except Exception:  # EmlError or a parser bug: the email fails, the import goes on
+            jobs, dropped = list(parsed.jobs), int(parsed.dropped)
+            prepared = _prepare(jobs, source_name)
+            dropped += len(jobs) - len(prepared)
+        except Exception:  # EmlError, a parser bug, data of the wrong shape: this email fails
             failed = True
-
-    prepared = [] if failed else _prepare(jobs, source_name)
-    dropped += len(jobs) - len(prepared) if not failed else 0
+            prepared, dropped = [], 0
     if failed or not prepared:
         status = "failed"
     else:
@@ -244,39 +244,56 @@ def _prepare(jobs: Sequence[AlertJob], source_name: str) -> list[repo.NewPosting
     are left out (the email then counts as partial)."""
     prepared = []
     for job in jobs:
-        title = _clean(job.title)
-        company = _clean(job.company)
-        if not title or not company:
-            continue
         try:
-            link = normalize_job_url(job.url)
-        except InvalidJobUrlError:
+            posting = _prepare_one(job, source_name)
+        except Exception:  # wrong types from a parser (None, numbers ...): drop this entry only
             continue
-        # An id belongs to the site that issued it: a LinkedIn id found in an Indeed email
-        # would collide with nothing and mean nothing.
-        job_id = link.job_id if link.source == source_name else None
-        key = (
-            dedupe_key(company, title)
-            or "nokey:"
-            + hashlib.sha1(  # noqa: S324
-                f"{source_name}|{job_id or link.url}".encode()
-            ).hexdigest()
-        )
-        prepared.append(
-            repo.NewPosting(
-                source=source_name,
-                source_job_id=job_id,
-                url=link.url,
-                company=company,
-                title=title,
-                location=_clean(job.location) or None,
-                salary_text=_clean(job.salary_text) or None,
-                snippet=_clean(job.snippet, limit=2000) or None,
-                dedupe_key=key,
-                alert_email_id=0,  # set when the alert row exists
-            )
-        )
+        if posting is not None:
+            prepared.append(posting)
     return prepared
+
+
+def _prepare_one(job: AlertJob, source_name: str) -> repo.NewPosting | None:
+    """One parsed entry as a posting, or None if it is unusable (wrong types, an empty title or
+    company, a link that is not a link)."""
+    if not isinstance(job, AlertJob):
+        return None
+    if not all(isinstance(v, str) for v in (job.title, job.company, job.url)):
+        return None
+    if not all(
+        v is None or isinstance(v, str) for v in (job.location, job.salary_text, job.snippet)
+    ):
+        return None
+    title = _clean(job.title)
+    company = _clean(job.company)
+    if not title or not company:
+        return None
+    try:
+        link = normalize_job_url(job.url)
+    except InvalidJobUrlError:
+        return None
+    # An id belongs to the site that issued it: a LinkedIn id found in an Indeed email would
+    # collide with nothing and mean nothing.
+    job_id = link.job_id if link.source == source_name else None
+    key = (
+        dedupe_key(company, title)
+        or "nokey:"
+        + hashlib.sha1(  # noqa: S324
+            f"{source_name}|{job_id or link.url}".encode()
+        ).hexdigest()
+    )
+    return repo.NewPosting(
+        source=source_name,
+        source_job_id=job_id,
+        url=link.url,
+        company=company,
+        title=title,
+        location=_clean(job.location) or None,
+        salary_text=_clean(job.salary_text) or None,
+        snippet=_clean(job.snippet, limit=2000) or None,
+        dedupe_key=key,
+        alert_email_id=0,  # set when the alert row exists
+    )
 
 
 def _clean(value: str | None, *, limit: int = MAX_FIELD_CHARS) -> str:

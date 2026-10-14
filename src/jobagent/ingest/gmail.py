@@ -87,11 +87,56 @@ def is_allowed_domain(domain: str | None, allowed: Iterable[str]) -> bool:
     return any(domain == d or domain.endswith("." + d) for d in allowed)
 
 
-_COMMENT = re.compile(r"\([^)]*\)")
-_DKIM_RESULT = re.compile(r"\bdkim\s*=\s*(\w+)", re.IGNORECASE)
-_HEADER_D = re.compile(r"\bheader\.d\s*=\s*\"?([^\s;\"]+)", re.IGNORECASE)
-_HEADER_I = re.compile(r"\bheader\.i\s*=\s*\"?([^\s;\"]+)", re.IGNORECASE)
 TRUSTED_AUTHSERV_IDS = ("mx.google.com",)
+
+
+_METHOD = re.compile(r"^\s*([A-Za-z0-9-]+)\s*=\s*([A-Za-z0-9-]+)")
+_PROPERTY = re.compile(r'([A-Za-z0-9-]+\.[A-Za-z0-9-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s;"()]*)')
+_DOMAIN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
+
+
+def _split_header(header: str) -> list[str] | None:
+    """Split an Authentication-Results value on ``;`` the way RFC 8601 reads it: not inside a
+    quoted string, not inside a (possibly nested) comment; comments are replaced by a space.
+    None if a quote or a comment is left open. Values the sender controls (``smtp.mailfrom``)
+    can contain ``;``, ``)`` and the text of a fake result: they must stay inside their quotes."""
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quoted = False
+    escaped = False
+    for char in header:
+        if escaped:
+            escaped = False
+            if depth == 0:
+                current.append(char)
+        elif char == "\\" and (quoted or depth):
+            escaped = True
+            if depth == 0:
+                current.append(char)
+        elif quoted:
+            current.append(char)
+            quoted = char != '"'
+        elif depth:
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                current.append(" ")
+        elif char == "(":
+            depth = 1
+        elif char == '"':
+            quoted = True
+            current.append(char)
+        elif char == ";":
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if quoted or depth or escaped:
+        return None
+    parts.append("".join(current))
+    return parts
 
 
 def dkim_pass_domains(
@@ -101,31 +146,31 @@ def dkim_pass_domains(
 
     Only the topmost ``Authentication-Results`` header counts, and only when its server id is
     ``mx.google.com``: the sender can add header lines of its own further down, claiming a pass
-    for any domain, but cannot put one above the receiving server's. The signing domain is
+    for any domain, but cannot put one above the receiving server's. Inside that header only a
+    result that *begins* with ``dkim=pass`` counts (not ``x-dkim=pass``, not text inside the
+    quoted value of another result), and its signing domain must be a plain domain written as
     ``header.d`` or, where Gmail writes only the identity, the domain of ``header.i``.
+    Anything malformed (an open quote or comment) yields nothing.
     """
     if not auth_results:
         return set()
-    header = _COMMENT.sub(" ", auth_results[0])
-    parts = [part.strip() for part in header.split(";")]
-    authserv = parts[0].split()[0].lower() if parts and parts[0].split() else ""
-    if authserv not in {t.lower() for t in trusted}:
+    parts = _split_header(auth_results[0])
+    if not parts or not parts[0].split():
+        return set()
+    if parts[0].split()[0].lower() not in {t.lower() for t in trusted}:
         return set()
     domains: set[str] = set()
     for part in parts[1:]:
-        result = _DKIM_RESULT.search(part)
-        if not result or result.group(1).lower() != "pass":
+        method = _METHOD.match(part)
+        if not method or method.group(1).lower() != "dkim" or method.group(2).lower() != "pass":
             continue
-        signed_by = _HEADER_D.search(part)
-        identity = _HEADER_I.search(part)
-        if signed_by:
-            domain = signed_by.group(1)
-        elif identity:
-            domain = identity.group(1).rpartition("@")[2]
-        else:
-            continue
-        domain = domain.strip().strip(".").lower()
-        if domain:
+        values: dict[str, str] = {}
+        for name, value in _PROPERTY.findall(part[method.end() :]):
+            if not value.startswith('"'):  # a signing domain is never a quoted string
+                values.setdefault(name.lower(), value)
+        domain = values.get("header.d") or values.get("header.i", "").rpartition("@")[2]
+        domain = domain.strip(".").lower()
+        if _DOMAIN.fullmatch(domain):
             domains.add(domain)
     return domains
 

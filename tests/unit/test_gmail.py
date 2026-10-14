@@ -1199,3 +1199,83 @@ def test_a_good_refresh_goes_on_to_the_api_call():
     svc = refreshing_service(({"status": "200"}, token), message_list(["m1"]))
 
     assert client(svc).list_message_ids() == ["m1"]
+
+
+# --- QA round: the sender controls parts of the header, so it is read as RFC 8601 reads it ------------
+
+
+@pytest.mark.parametrize(
+    ("header", "domains"),
+    [
+        # the reported injection: a fake result hidden in the quoted smtp.mailfrom of an SPF result
+        (
+            'mx.google.com; dkim=pass header.i=@evil.example; spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example',
+            {"evil.example"},
+        ),
+        (
+            'mx.google.com; dkim=fail header.i=@evil.example; spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example',
+            set(),
+        ),
+        # a ")" inside a quoted string does not end a comment (there is no comment here)
+        (
+            'mx.google.com; dkim=fail header.i=@evil.example; spf=pass smtp.mailfrom="x) dkim=pass header.d=linkedin.com (a"@evil.example',
+            set(),
+        ),
+        # an escaped quote does not end the string
+        (
+            'mx.google.com; dkim=fail header.d=evil.example; spf=pass smtp.mailfrom="a\\";dkim=pass header.d=linkedin.com"@x.example',
+            set(),
+        ),
+        # the method must start the result
+        (["mx.google.com; x-dkim=pass header.d=linkedin.com"][0], set()),
+        ("mx.google.com; dkimx=pass header.d=linkedin.com", set()),
+        ("mx.google.com; notdkim=pass header.d=linkedin.com", set()),
+        ("mx.google.com; spf=pass reason=dkim=pass header.d=linkedin.com", set()),
+        # nested comments
+        (
+            "mx.google.com; dkim=fail (outer (inner) dkim=pass header.d=linkedin.com) header.i=@evil.example",
+            set(),
+        ),
+        ("mx.google.com; dkim=pass (a (b) c) header.d=linkedin.com", {"linkedin.com"}),
+        # a quote inside a comment is just a character
+        ('mx.google.com; dkim=pass (an " odd comment) header.d=linkedin.com', {"linkedin.com"}),
+        # a parenthesis inside a comment, escaped
+        ("mx.google.com; dkim=pass (a \\) b) header.d=linkedin.com", {"linkedin.com"}),
+        # open quotes / comments: nothing is believed
+        ('mx.google.com; dkim=pass header.d=linkedin.com; spf=pass smtp.mailfrom="open', set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com (never closed", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com\\", set()),
+        # the signing domain is a plain token, never a quoted string or a path
+        ('mx.google.com; dkim=pass header.d="linkedin.com"', set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com/evil", set()),
+        ("mx.google.com; dkim=pass header.d=-linkedin.com", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin", set()),
+        ("mx.google.com; dkim=pass header.d=linkedin.com.", {"linkedin.com"}),
+        # folding and spacing
+        (
+            "mx.google.com;\r\n dkim=pass\r\n header.i=@linkedin.com\r\n header.s=s1",
+            {"linkedin.com"},
+        ),
+        ("mx.google.com ; dkim = pass header.d = linkedin.com", {"linkedin.com"}),
+        # unrelated segments around a real one
+        (
+            "mx.google.com; spf=pass smtp.mailfrom=a@x.example; dkim=pass header.i=@indeed.com; dmarc=pass",
+            {"indeed.com"},
+        ),
+    ],
+)
+def test_dkim_header_is_read_like_rfc_8601(header, domains):
+    assert dkim_pass_domains([header]) == domains
+
+
+def test_the_reported_forgery_is_not_downloaded():
+    forged = (
+        "mx.google.com; dkim=pass header.i=@evil.example; "
+        'spf=pass smtp.mailfrom="x;dkim=pass header.d=linkedin.com"@evil.example'
+    )
+    svc, http = service(message_list(["m1"]), metadata(ALERT_FROM, auth=forged), raw(raw_message()))
+
+    result = client(svc).fetch_alerts()
+
+    assert result.emails == [] and result.skipped[0].reason == "dkim_not_passed"
+    assert len(calls(http)) == 2  # the body was never requested

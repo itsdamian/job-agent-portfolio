@@ -655,3 +655,85 @@ def test_an_email_of_only_unusable_entries_is_failed(db_url, engine, store):
 
     assert rows(engine, "SELECT parse_status FROM alert_email")[0]["parse_status"] == "failed"
     assert result.new_jobs == 0
+
+
+# --- QA round: a parser that returns the wrong kinds of values fails that email only ------------------
+
+
+class WrongShapes:
+    """Fake parser returning whatever the email body names; stands in for the LLM fallback."""
+
+    name, version, source = "wrong", "1", "linkedin"
+
+    def matches(self, sender_domain: str) -> bool:
+        return sender_domain.endswith("linkedin.com")
+
+    def parse(self, html, text_):
+        kind = (text_ or "").strip()
+        good = AlertJob("Backend Engineer", "Acme", li("3912345678"))
+        if kind == "none-url":
+            return ParseResult([AlertJob("Backend Engineer", "Acme", None)])
+        if kind == "int-company":
+            return ParseResult([AlertJob("Backend Engineer", 12345, li("3912345679"))])
+        if kind == "object-title":
+            return ParseResult([AlertJob(object(), "Acme", li("3912345680"))])
+        if kind == "bytes-snippet":
+            return ParseResult([AlertJob("T", "C", li("3912345681"), snippet=b"raw")])
+        if kind == "int-location":
+            return ParseResult([AlertJob("T", "C", li("3912345682"), location=5)])
+        if kind == "mixed":
+            return ParseResult([AlertJob("Bad", None, None), good, None, "string", 5])
+        if kind == "jobs-none":
+            return ParseResult(None)
+        if kind == "returns-none":
+            return None
+        if kind == "bad-dropped":
+            return ParseResult([good], dropped="many")
+        if kind == "not-a-list":
+            return ParseResult(42)
+        if kind == "raises-type-error":
+            raise TypeError("SECRET parser bug")
+        return ParseResult([good])
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "none-url",
+        "int-company",
+        "object-title",
+        "bytes-snippet",
+        "int-location",
+        "jobs-none",
+        "returns-none",
+        "bad-dropped",
+        "not-a-list",
+        "raises-type-error",
+    ],
+)
+def test_wrong_data_from_a_parser_fails_only_that_email(db_url, engine, store, kind):
+    mails = [
+        email("wwww0001", kind),
+        email("wwww0002", "fine"),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails), registry=ParserRegistry([WrongShapes()]))
+
+    assert result.status == "succeeded" and result.emails_processed == 2
+    statuses = {
+        r["gmail_message_id"]: r["parse_status"] for r in rows(engine, "SELECT * FROM alert_email")
+    }
+    assert statuses == {"wwww0001": "failed", "wwww0002": "parsed"}
+    assert result.new_jobs == 1  # the healthy email was written
+    assert rows(engine, "SELECT error FROM ingest_run")[0]["error"] is None
+
+
+def test_bad_entries_among_good_ones_make_the_email_partial(db_url, engine, store):
+    result = run(
+        db_url, engine, store, Mailbox([email("wwww0003", "mixed")]),
+        registry=ParserRegistry([WrongShapes()]),
+    )  # fmt: skip
+
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["job_count"]) == ("partial", 1)
+    assert result.new_jobs == 1
