@@ -1,0 +1,394 @@
+"""Gmail access for job-alert emails (plan D5, D14): read-only, one label, allow-listed senders.
+
+Only the ``gmail.readonly`` scope is ever requested and only mail under the configured label
+(default ``job-alerts``) from the last few days is listed. The system never modifies a message,
+label or thread. Sender domains are checked on the message metadata first, so mail from
+anyone else is never downloaded.
+
+Credentials are an authorised-user token JSON: from ``JOBAGENT_GMAIL_TOKEN_JSON`` (cloud
+secret) or the ``gmail_token.json`` file in the file store (written by ``jobagent gmail
+auth``). Errors never include tokens, message content or API response bodies.
+"""
+
+import base64
+import binascii
+import json
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import getaddresses
+from typing import Any
+
+import httplib2
+import requests
+from google.auth.exceptions import GoogleAuthError, RefreshError, TransportError
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from oauthlib.oauth2.rfc6749.errors import OAuth2Error
+
+from jobagent.settings import GMAIL_LABEL
+from jobagent.storage.files import FileStore, FileStoreError, KeyNotFoundError
+
+SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
+TOKEN_KEY = "gmail_token.json"
+PAGE_SIZE = 100
+MAX_MESSAGES = 1000
+API_RETRIES = 3  # googleapiclient retries 429 and 5xx with exponential backoff
+
+
+class GmailError(Exception):
+    """Base class. Messages never contain tokens, message content or response bodies."""
+
+
+class GmailConfigError(GmailError):
+    """Something needed to talk to Gmail is not configured (e.g. the OAuth client file)."""
+
+
+class GmailAuthError(GmailError):
+    """The token is missing, malformed, over-privileged, expired or revoked: run
+    ``jobagent gmail auth`` again. The home page shows this as "needs re-authorisation"."""
+
+
+class GmailApiError(GmailError):
+    """Gmail could not be reached or answered with an error status."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# --- sender allow-list ---------------------------------------------------------------------
+
+
+def sender_domain(from_header: str) -> str | None:
+    """The domain of a ``From`` header, or None when it does not name exactly one address.
+
+    ``getaddresses`` is used (not ``parseaddr``) so ``a@linkedin.com, b@evil.example`` is
+    refused instead of silently reading only the first address.
+    """
+    addresses = [addr for _, addr in getaddresses([from_header]) if addr]
+    if len(addresses) != 1 or addresses[0].count("@") != 1:
+        return None
+    domain = addresses[0].rpartition("@")[2].strip().strip(".").lower()
+    try:
+        return domain.encode("idna").decode("ascii") if domain else None
+    except UnicodeError:
+        return None
+
+
+def is_allowed_domain(domain: str | None, allowed: Iterable[str]) -> bool:
+    """The domain, or a subdomain of it, is on the list (``e.linkedin.com`` yes,
+    ``notlinkedin.com`` and ``linkedin.com.evil.example`` no)."""
+    if not domain:
+        return False
+    return any(domain == d or domain.endswith("." + d) for d in allowed)
+
+
+# --- credentials ---------------------------------------------------------------------------
+
+
+def credentials_from_token(token_json: str | bytes) -> Credentials:
+    """Credentials from an authorised-user token JSON, refusing anything but gmail.readonly.
+
+    Errors are raised outside the ``except`` blocks so the parser's exception (it holds the
+    token text) is on neither ``__cause__`` nor ``__context__``.
+    """
+    retry = "run `jobagent gmail auth`"
+    info: object = None
+    failure: GmailAuthError | None = None
+    try:
+        info = json.loads(token_json)
+    except (ValueError, UnicodeDecodeError):
+        failure = GmailAuthError(f"the Gmail token is not valid JSON; {retry}")
+    if failure is None and not isinstance(info, dict):
+        failure = GmailAuthError(f"the Gmail token is not a JSON object; {retry}")
+    if failure is None:
+        assert isinstance(info, dict)
+        missing = [k for k in ("refresh_token", "client_id", "client_secret") if not info.get(k)]
+        granted = info.get("scopes")
+        if missing:
+            failure = GmailAuthError(f"the Gmail token lacks {', '.join(missing)}; {retry}")
+        elif granted is not None and (not isinstance(granted, list) or set(granted) != set(SCOPES)):
+            failure = GmailAuthError(
+                f"the Gmail token has scopes other than gmail.readonly; {retry}"
+            )
+    if failure is not None:
+        raise failure
+    assert isinstance(info, dict)
+    credentials: Credentials | None = None
+    try:
+        credentials = Credentials.from_authorized_user_info(info, scopes=list(SCOPES))
+    except (ValueError, GoogleAuthError):
+        failure = GmailAuthError(f"the Gmail token is unusable; {retry}")
+    if failure is not None or credentials is None:
+        raise failure or GmailAuthError(f"the Gmail token is unusable; {retry}")
+    return credentials
+
+
+def load_credentials(*, token_json: str | None, store: FileStore) -> Credentials:
+    """The env-provided token if set, else the one in the file store."""
+    if token_json:
+        return credentials_from_token(token_json)
+    data: bytes | None = None
+    failure: GmailAuthError | None = None
+    try:
+        data = store.get(TOKEN_KEY)
+    except KeyNotFoundError:
+        failure = GmailAuthError("no Gmail token yet; run `jobagent gmail auth`")
+    except FileStoreError:
+        failure = GmailAuthError("the Gmail token file cannot be read")
+    if failure is not None or data is None:
+        raise failure or GmailAuthError("the Gmail token file cannot be read")
+    return credentials_from_token(data)
+
+
+def build_service(credentials: Credentials) -> Any:
+    """The Gmail API client. Bundled discovery documents: building it needs no network."""
+    return build("gmail", "v1", credentials=credentials, cache_discovery=False)
+
+
+def run_auth_flow(client_secret_file: str, store: FileStore) -> None:
+    """Desktop OAuth: open the browser, ask for gmail.readonly only, store the token."""
+    flow: InstalledAppFlow | None = None
+    try:
+        flow = InstalledAppFlow.from_client_secrets_file(client_secret_file, scopes=list(SCOPES))
+    except (OSError, ValueError, KeyError):
+        pass
+    if flow is None:
+        raise GmailConfigError(
+            "cannot read the OAuth client file (JOBAGENT_GMAIL_CLIENT_SECRET_FILE); download the "
+            "desktop-app credentials JSON from Google Cloud"
+        )
+    credentials = None
+    failure: GmailError | None = None
+    try:
+        credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent")
+    except Warning:
+        # oauthlib raises a bare Warning (carrying the token) when the granted scope differs
+        # from the requested one; only the fact is kept.
+        failure = GmailAuthError(
+            "Google granted different permissions than the gmail.readonly we asked for; "
+            "token not saved"
+        )
+    except OAuth2Error as exc:
+        failure = GmailAuthError(f"Google refused the authorisation ({exc.error}); token not saved")
+    except requests.RequestException:
+        failure = GmailApiError("cannot reach Google to finish the authorisation")
+    if failure is not None or credentials is None:
+        raise failure or GmailAuthError("the authorisation did not finish")
+    if not credentials.refresh_token:
+        raise GmailAuthError(
+            "Google returned no refresh token; remove the app's access in your Google account "
+            "and run `jobagent gmail auth` again"
+        )
+    # `scopes` is what we asked for; what the user actually granted is `granted_scopes`.
+    granted = credentials.granted_scopes
+    if granted is None:
+        granted = credentials.scopes
+    if set(granted or ()) != set(SCOPES):
+        raise GmailAuthError("Google granted scopes other than gmail.readonly; token not saved")
+    store.put(TOKEN_KEY, credentials.to_json().encode("utf-8"))
+
+
+# --- reading mail --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AlertEmail:
+    message_id: str
+    sender_domain: str
+    received_at: datetime  # Gmail's internalDate, UTC
+    raw: bytes  # the RFC 822 message, stored as .eml by the import
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedEmail:
+    message_id: str
+    reason: str  # sender_not_allowed | not_found | malformed
+    sender_domain: str | None = None  # the domain only, never the full address
+
+
+@dataclass(frozen=True, slots=True)
+class FetchResult:
+    emails: list[AlertEmail] = field(default_factory=list)
+    skipped: list[SkippedEmail] = field(default_factory=list)
+    already_processed: int = 0
+
+
+class GmailClient:
+    def __init__(
+        self,
+        service: Any,
+        *,
+        label: str = "job-alerts",
+        newer_than_days: int = 3,
+        allowed_domains: Collection[str] = ("linkedin.com", "indeed.com"),
+    ) -> None:
+        if not allowed_domains:
+            raise ValueError("allowed_domains is empty")
+        # The label goes into a Gmail search string: a plain name only, never operators.
+        if not isinstance(label, str) or not GMAIL_LABEL.fullmatch(label):
+            raise ValueError("label must be letters, digits, '-' or '_'")
+        if isinstance(newer_than_days, bool) or not isinstance(newer_than_days, int):
+            raise ValueError("newer_than_days must be an integer from 1 to 30")
+        if not 1 <= newer_than_days <= 30:
+            raise ValueError("newer_than_days must be an integer from 1 to 30")
+        self._service = service
+        self.query = f"label:{label} newer_than:{newer_than_days}d"
+        self._allowed = tuple(d.lower() for d in allowed_domains)
+
+    def list_message_ids(self, *, max_messages: int = MAX_MESSAGES) -> list[str]:
+        """Ids of all messages under the label in the window, newest first."""
+        ids: list[str] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        # Enough pages for max_messages plus one more, so a server that keeps answering
+        # with empty pages and fresh tokens cannot keep us here.
+        for _ in range(max_messages // PAGE_SIZE + 2):
+            request = (
+                self._service.users()
+                .messages()
+                .list(userId="me", q=self.query, maxResults=PAGE_SIZE, pageToken=page_token)
+            )
+            page = _execute(request)
+            listed = page.get("messages", ())
+            if isinstance(listed, list):
+                ids.extend(m["id"] for m in listed if isinstance(m, dict) and "id" in m)
+            if len(ids) > max_messages:
+                raise GmailApiError(f"more than {max_messages} messages match; narrow the window")
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                return ids
+            if not isinstance(page_token, str) or page_token in seen_tokens:
+                raise GmailApiError("Gmail repeated a page token; stopping the listing")
+            seen_tokens.add(page_token)
+        raise GmailApiError("Gmail returned too many result pages; stopping the listing")
+
+    def fetch_alerts(self, *, skip: Collection[str] = ()) -> FetchResult:
+        """Download the allow-listed messages whose ids are not in ``skip``."""
+        result = FetchResult()
+        for message_id in self.list_message_ids():
+            if message_id in skip:
+                result = FetchResult(result.emails, result.skipped, result.already_processed + 1)
+                continue
+            fetched = self._fetch_one(message_id)
+            (result.emails if isinstance(fetched, AlertEmail) else result.skipped).append(fetched)
+        return result
+
+    def _fetch_one(self, message_id: str) -> AlertEmail | SkippedEmail:
+        """One message, or the reason it was skipped. A message that cannot be read or does
+        not look right never stops the others."""
+        messages = self._service.users().messages()
+        try:
+            meta = _execute(
+                messages.get(
+                    userId="me", id=message_id, format="metadata", metadataHeaders=["From"]
+                )
+            )
+        except _NotFound:
+            return SkippedEmail(message_id, "not_found")
+        except _Unreadable:
+            return SkippedEmail(message_id, "malformed")
+        senders = _from_headers(meta)
+        if senders is None:
+            return SkippedEmail(message_id, "malformed")
+        domain = sender_domain(senders[0]) if len(senders) == 1 else None
+        if not is_allowed_domain(domain, self._allowed):
+            return SkippedEmail(message_id, "sender_not_allowed", domain)
+        received = _received_at(meta.get("internalDate"))
+        if received is None or domain is None:
+            return SkippedEmail(message_id, "malformed", domain)
+        try:
+            raw_message = _execute(messages.get(userId="me", id=message_id, format="raw"))
+        except _NotFound:
+            return SkippedEmail(message_id, "not_found", domain)
+        except _Unreadable:
+            return SkippedEmail(message_id, "malformed", domain)
+        raw = _decode_raw(raw_message.get("raw"))
+        if raw is None:
+            return SkippedEmail(message_id, "malformed", domain)
+        return AlertEmail(message_id, domain, received, raw)
+
+
+class _NotFound(GmailApiError):
+    """The message disappeared between listing and reading (404)."""
+
+    def __init__(self) -> None:
+        super().__init__("Gmail API returned HTTP 404", 404)
+
+
+class _Unreadable(GmailApiError):
+    """Gmail answered 200 with something that is not a JSON object."""
+
+    def __init__(self) -> None:
+        super().__init__("Gmail returned a response that is not a JSON object")
+
+
+def _from_headers(meta: dict[str, Any]) -> list[str] | None:
+    """Values of the From headers of a metadata response; None if the shape is wrong."""
+    payload = meta.get("payload", {})
+    if not isinstance(payload, dict):
+        return None
+    headers = payload.get("headers", [])
+    if not isinstance(headers, list):
+        return None
+    return [
+        h["value"]
+        for h in headers
+        if isinstance(h, dict)
+        and isinstance(h.get("name"), str)
+        and h["name"].lower() == "from"
+        and isinstance(h.get("value"), str)
+    ]
+
+
+def _execute(request: Any) -> dict[str, Any]:
+    """Run one API request, turning every failure into a GmailError without leaking bodies."""
+    failure: Exception | None = None
+    try:
+        result = request.execute(num_retries=API_RETRIES)
+        if isinstance(result, dict):
+            return result
+        failure = _Unreadable()
+    except HttpError as exc:
+        status = exc.resp.status
+        if status == 404:
+            failure = _NotFound()
+        elif status == 401:
+            failure = GmailAuthError("Gmail rejected the token (401); run `jobagent gmail auth`")
+        else:
+            failure = GmailApiError(f"Gmail API returned HTTP {status}", status)
+    except RefreshError as exc:
+        if getattr(exc, "retryable", False):
+            # Google's token endpoint failed (5xx or a transient error): the token is fine.
+            failure = GmailApiError("Google could not refresh the token right now; try again later")
+        else:
+            failure = GmailAuthError(
+                "the Gmail token was refused (expired or revoked); run `jobagent gmail auth`"
+            )
+    except (TransportError, httplib2.HttpLib2Error, OSError) as exc:
+        failure = GmailApiError(f"cannot reach Gmail ({type(exc).__name__})")
+    except ValueError:  # the body is not JSON
+        failure = _Unreadable()
+    raise failure
+
+
+def _received_at(internal_date: object) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(int(str(internal_date)) / 1000, tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _decode_raw(value: object) -> bytes | None:
+    """The base64url ``raw`` field as bytes; None for anything that is not strict base64url."""
+    if not isinstance(value, str) or not value:
+        return None
+    standard = value.replace("-", "+").replace("_", "/")
+    try:
+        data = base64.b64decode(standard + "=" * (-len(standard) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return data or None
