@@ -567,7 +567,16 @@ def test_counts_must_be_in_metrics(text, missing, year_hint):
         "從 2019 年開始負責。",
         "2019年導入 Kafka。",
         # (c) either end of a year range
-        "Worked there 2015 to 2018 on dispatch.",
+        "Worked there 2015 to 2018 on dispatch.",  # the 9b case: a word after the range
+        "Worked 2019-2022 on payments.",
+        "2019-2022 Python developer",
+        "Between 2019 and 2022 the team owned the portal.",
+        "2019-2022 Python developer at the dispatch team.",
+        "Worked there 2015 to 2018.",
+        "Worked there 2015 to 2018, on dispatch.",
+        "In 2015-2018 the team owned dispatch.",
+        "During 2015 to 2018 we owned dispatch.",
+        "從 2015 至 2018 年負責維運。",
         "Owned the portal 2015-2018.",
         "負責 2015 至 2018 的維運。",
         # (d) alone in parentheses
@@ -597,6 +606,26 @@ def test_integer_after_a_tag_is_a_quantity(text, tags, written, version_hint):
     assert problems(text=text, tags=tags, metrics={}) == expected([written], *hints)
 
 
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("handled 2000-2048 requests", ["2000", "2048"]),
+        ("grew from 2000 to 2048 users", ["2000", "2048"]),
+        ("Served 2000 to 2048 customers daily.", ["2000", "2048"]),
+        ("Processed 2000–2048 events per second.", ["2000", "2048"]),
+        ("From 2000 to 2048 requests per day.", ["2000", "2048"]),
+    ],
+)
+def test_a_year_range_followed_by_a_noun_is_a_count(text, written):
+    assert problems(text=text, metrics={}) == expected(written, YEAR_HINT)
+
+
+def test_a_year_inside_a_range_is_not_a_year_because_of_a_preposition_before_one_end():
+    # "since 2000" alone is a year; in "from 2000 to 2048 users" the range decides
+    assert problems(text="Ran it since 2000.", metrics={}) == []
+    assert problems(text="grew from 2000 to 2048 users", metrics={}) != []
+
+
 def test_version_hint_only_for_numbers_after_a_tag():
     assert problems(text="Operated 50 nodes.", tags=["redis"], metrics={}) == expected(["50"])
 
@@ -616,3 +645,48 @@ def test_both_hints_when_both_apply():
 def test_decimal_after_a_tag_is_a_version_even_with_zero():
     # Agreed trade-off: "1000.0" after a tag reads as a version.
     assert problems(text="Kafka 1000.0 topics.", tags=["kafka"], metrics={}) == []
+
+
+def years_in(text, max_year=2027):
+    return numbers_in_text(text, max_year=max_year)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "handled 2000-2048 requests",
+        "grew from 2000 to 2048 users",
+        "Between 2000 and 2048 users signed up.",
+        "Served 2000-2048 customers.",
+        "2000-2048 筆資料",
+        "從 2000 到 2048 人",
+    ],
+)
+def test_a_range_followed_by_a_counting_noun_is_two_counts_even_when_it_looks_like_years(text):
+    assert len(years_in(text, max_year=2099)) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "max_year", "counted"),
+    [
+        ("Worked 2019-2022 on payments.", 2027, 0),
+        ("Worked 2019-2028 on payments.", 2027, 2),  # ends after next year: not a career span
+        ("Worked 2019-2028 on payments.", 2028, 0),
+        ("Worked 2022-2019 on payments.", 2027, 2),  # runs backwards
+        ("Worked 1960-2020 on payments.", 2027, 2),  # 60 years: too long to be a career span
+        ("Worked 1971-2021 on payments.", 2027, 0),  # exactly 50 is still a span
+        ("Worked 1969-2021 on payments.", 2027, 2),  # 52 years: counts
+        ("Worked 2019-2019 on payments.", 2027, 0),  # a single year written twice
+    ],
+)
+def test_a_year_range_is_years_only_when_it_runs_forward_and_is_a_plausible_span(
+    text, max_year, counted
+):
+    got = years_in(text, max_year=max_year)
+
+    assert len(got) == counted, got
+
+
+def test_a_range_at_the_edge_of_the_year_limit():
+    assert years_in("Worked 2026-2027 on payments.", max_year=2027) == []
+    assert len(years_in("Worked 2026-2028 on payments.", max_year=2027)) == 2

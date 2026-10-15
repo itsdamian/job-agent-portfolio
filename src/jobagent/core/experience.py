@@ -105,23 +105,48 @@ class ExperienceItem(BaseModel):
 
 # A number not glued to a preceding ASCII letter/digit or to a "letter/" prefix (so p95,
 # OAuth2, K8s, HTTP/2 are not numbers), optionally a fraction (3/4), with an optional unit
-# right after it (300ms, 30%, 3x, 10k).
+# right after it (300ms, 30%, 3x, 10k, 3萬).
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.])(?<![A-Za-z]/)"
     r"(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)?"
     r"(?:/(?P<den>\d+)(?!\d|\.\d))?"
-    r"(?P<unit>%|[A-Za-z]+)?"
+    r"(?P<unit>%|[A-Za-z]+|\s?[萬万億亿])?"
 )
-_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9, "萬": 1e4, "万": 1e4, "億": 1e8, "亿": 1e8}
 _ORDINALS = {"st", "nd", "rd", "th"}
 # Fixed phrases whose digits are not quantities.
 _IDIOMS = {"24/7"}
 # Words that introduce a year: "since 2019", "in 2021", "from 2019". Common prepositions
 # such as "to", "of" and "by" are left out: "reduced to 2000", "3/4 of 2000 calls".
 _YEAR_WORDS = {"in", "since", "from", "until", "till", "through", "during", "before", "after"}
-# Either year of a range: "2019 to 2022", "2019-2022", "2019 至 2022".
-_YEAR_RANGE_START = re.compile(r"(?<!\d)(?:19[5-9]\d|20\d\d)\s*(?:to|-|–|~|至|到)\s*$")
-_YEAR_RANGE_END = re.compile(r"\s*(?:to|-|–|~|至|到)\s*(?:19[5-9]\d|20\d\d)(?!\d)")
+# A range of two years: "2019 to 2022", "2019-2022", "2019 至 2022", "between 2019 and 2022".
+_YEAR = r"(?:19[5-9]\d|20\d\d)"
+_YEAR_RANGE = re.compile(
+    rf"(?<!\d)(?P<lo>{_YEAR})\s*(?:to|-|–|~|至|到)\s*(?P<hi>{_YEAR})(?!\d)"
+    rf"|\bbetween\s+(?P<blo>{_YEAR})\s+and\s+(?P<bhi>{_YEAR})(?!\d)",
+    re.IGNORECASE,
+)
+# The longest span of years that still reads as a career span rather than two counts.
+MAX_YEAR_SPAN = 50
+# What a count looks like when a range is followed by one: "handled 2000-2048 requests",
+# "grew from 2000 to 2048 users", "2000-2048 筆". A range followed by anything else ("2019-2022
+# Python developer", "2019-2022 on payments") is years.
+_COUNT_NOUNS = frozenset(
+    "requests request users user items item records record rows row events event messages "
+    "message orders order customers customer clients client jobs job tasks task transactions "
+    "transaction calls call queries query sessions session visits visit views view downloads "
+    "download files file documents document pages page tickets ticket bugs bug servers server "
+    "nodes node devices device engineers people employees members member developers accounts "
+    "account listings listing lines line tests test builds build deployments deployment "
+    "products product projects teams team hits hit samples sample images image videos video "
+    "emails email sites site stores store merchants merchant shipments shipment parcels parcel "
+    "packets packet entries entry topics topic partitions partition shards shard pods pod "
+    "containers container instances instance".split()
+)
+_COUNT_CJK = re.compile(
+    r"\s*(?:筆|人|件|位|個|次|項|台|名|條|則|封|用戶|用户|使用者|客戶|訂單|請求|筆數)"
+)
+_NEXT_WORD = re.compile(r"\s*([A-Za-z]+)")
 _PREVIOUS_WORD = re.compile(r"([A-Za-z][A-Za-z0-9.+#-]*)\s+$")
 
 
@@ -141,28 +166,57 @@ def _year_like_integer(match: re.Match[str]) -> bool:
     return 1950 <= int(raw) <= 2099
 
 
-def _looks_like_year(text: str, match: re.Match[str]) -> bool:
-    """A 1950-2099 integer written unmistakably as a year. Only four forms count:
+def _count_follows(text: str, end: int) -> bool:
+    """A noun that counts things comes right after ``end``."""
+    word = _NEXT_WORD.match(text, end)
+    if word and word.group(1).lower() in _COUNT_NOUNS:
+        return True
+    return _COUNT_CJK.match(text, end) is not None
 
-    after in / since / from / until / during ...; followed by 年; either end of a year range
-    (2019-2022, 2019 to 2022, 2019 至 2022); or alone in parentheses, "(2020)". Anything
-    else ("2000 users", "served 2000.", "reached 2000") is a count and needs metrics: a
-    false alarm is safer than a missed number.
+
+def _range_around(text: str, match: re.Match[str]) -> tuple[re.Match[str], int, int] | None:
+    for span in _YEAR_RANGE.finditer(text):
+        if span.start() <= match.start() < span.end():
+            lo = int(span.group("lo") or span.group("blo"))
+            hi = int(span.group("hi") or span.group("bhi"))
+            return span, lo, hi
+    return None
+
+
+def _looks_like_year(text: str, match: re.Match[str], max_year: int) -> bool:
+    """A 1950-2099 integer written as a year. Four forms count:
+
+    after in / since / from / until / during ...; followed by 年; alone in parentheses,
+    "(2020)"; or either end of a year range ("2019-2022", "2019 to 2022", "2019 至 2022",
+    "between 2019 and 2022"). A range is years when it runs forward, ends no later than
+    ``max_year`` and spans at most 50 years, unless a counting noun follows it ("handled
+    2000-2048 requests", "grew from 2000 to 2048 users", "2000-2048 筆"): then both ends are
+    counts. A year inside a range is judged by the range only. Anything else ("2000 users",
+    "served 2000.", "reached 2000") is a count and needs metrics: a false alarm is safer than
+    a missed number.
     """
     if not _year_like_integer(match):
         return False
+    found = _range_around(text, match)
+    if found is not None:
+        span, lo, hi = found
+        return (
+            lo <= hi <= max_year
+            and hi - lo <= MAX_YEAR_SPAN
+            and not _count_follows(text, span.end())
+        )
     before = text[: match.start()]
     after = text[match.end() :]
     return (
         _previous_word(text, match.start()) in _YEAR_WORDS
         or after.lstrip().startswith("年")
-        or bool(_YEAR_RANGE_START.search(text[max(0, match.start() - 12) : match.start()]))
-        or bool(_YEAR_RANGE_END.match(text, match.end()))
         or (before.rstrip().endswith(_OPEN_PAREN) and after.lstrip().startswith(_CLOSE_PAREN))
     )
 
 
-def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str, list[float]]]:
+def numbers_in_text(
+    text: str, *, tags: Collection[str] = (), max_year: int | None = None
+) -> list[tuple[str, list[float]]]:
     """Quantities in ``text`` as (as written, candidate values).
 
     Skipped: ordinals (1st), the 24/7 idiom, years in a year-like context, and dotted
@@ -172,18 +226,22 @@ def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str,
     matches 0.75 or 75 (percent). The text is NFKC-normalised first (like ``search_text``), so
     full-width digits, commas and signs (``１２，０００``, ``３０％``) count as the ASCII
     quantities they look like; ``as written`` is then the normalised form.
+
+    ``max_year`` is the latest year a year range may end in (default: next calendar year);
+    tests pass it explicitly so that they do not depend on the date.
     """
+    limit = date.today().year + 1 if max_year is None else max_year
     text = unicodedata.normalize("NFKC", text)
     tag_words = {t.casefold() for t in tags}
     found = []
     for match in _NUMBER.finditer(text):
         written = match.group(0)
-        unit = (match.group("unit") or "").lower()
+        unit = (match.group("unit") or "").strip().lower()
         if unit in _ORDINALS or written in _IDIOMS:
             continue
         if not unit and text[match.end() : match.end() + 2].lower() == ".x":
             continue  # a version range such as 17.x
-        if _looks_like_year(text, match):
+        if _looks_like_year(text, match, limit):
             continue
         is_version = bool(match.group("frac")) and not unit and not match.group("den")
         if is_version and _previous_word(text, match.start()) in tag_words:
