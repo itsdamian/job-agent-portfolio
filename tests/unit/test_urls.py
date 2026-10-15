@@ -3,7 +3,11 @@
 # ruff: noqa: E501  (the case table reads best with whole URLs on a line)
 
 import ast
+import base64
+import gzip
+import json
 import socket
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -388,4 +392,194 @@ def test_module_imports_nothing_that_can_open_a_connection():
             imported |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
-    assert imported <= {"re", "dataclasses", "typing", "urllib.parse"}
+    assert imported <= {
+        "base64",
+        "binascii",
+        "dataclasses",
+        "json",
+        "re",
+        "typing",
+        "urllib.parse",
+        "zlib",
+    }
+
+
+# --- Indeed's cts.indeed.com/v3/<token>/<signature> links (Task 16b) -----------------------
+
+# A real alert-mail token with every personal value replaced: gzip + base64url of
+# {"u": "<link with jk=0123456789abcdef>", "m": {...}}.
+CTS_TOKEN = (
+    "H4sIAAAAAAAC_12P2wqCQBCG32WhvSoP2VGQCCqobnuB3XE8rbqyrVmI795KINrPzM3_MYe_JTXxSaJ19fRtWzdW"
+    "WoaIoQWysBXYkItDJgLHXXqr9Wa72zMOIUY0UrIIkOWo9CJiAqkWgcumopwHl-P9PO6ZdzJF3wJ-jKqs6kf5VGRO"
+    "CuK3hAHIutTX0PzoOoMMZnF8k_wPuAZAnoJ4JErWcWKgVjUO7qdCY71SbDLZ3-hTGGOUw5ha9Dv_spCu-wJCLombKgEAAA"
+)
+CTS_SIGNATURE = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWo"
+CTS_JK = "0123456789abcdef"
+
+
+def cts(payload, *, signature=CTS_SIGNATURE) -> str:
+    """A cts link whose token is gzip + base64url of ``payload`` (any JSON value or bytes)."""
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    token = base64.urlsafe_b64encode(gzip.compress(raw, mtime=0)).decode().rstrip("=")
+    return f"https://cts.indeed.com/v3/{token}/{signature}"
+
+
+def test_a_real_shaped_token_yields_the_job_key():
+    # the fixture really is what it claims to be
+    padded = CTS_TOKEN.replace("\n", "") + "=" * (-len(CTS_TOKEN) % 4)
+    decoded = json.loads(gzip.decompress(base64.urlsafe_b64decode(padded)))
+    assert decoded["u"].startswith("https://tw.indeed.com/rc/clk?jk=" + CTS_JK)
+
+    assert normalize_job_url(f"https://cts.indeed.com/v3/{CTS_TOKEN}/{CTS_SIGNATURE}") == JobUrl(
+        f"https://tw.indeed.com/viewjob?jk={CTS_JK}", "indeed", CTS_JK
+    )
+
+
+def test_the_same_job_in_two_emails_gets_one_identity():
+    first = normalize_job_url(cts({"u": f"https://tw.indeed.com/rc/clk?jk={JK}&tk=aaa"}))
+    second = normalize_job_url(
+        cts({"u": f"https://tw.indeed.com/rc/clk?tk=bbb&jk={JK.upper()}"}, signature="other")
+    )
+
+    assert first == second == JobUrl(f"https://tw.indeed.com/viewjob?jk={JK}", "indeed", JK)
+
+
+@pytest.mark.parametrize(
+    ("inner", "expected_url"),
+    [
+        (f"https://tw.indeed.com/rc/clk?jk={JK}", f"https://tw.indeed.com/viewjob?jk={JK}"),
+        (f"https://www.indeed.com/viewjob?jk={JK}", f"https://www.indeed.com/viewjob?jk={JK}"),
+        (f"https://tw.indeed.com/viewjob?vjk={JK}", f"https://tw.indeed.com/viewjob?jk={JK}"),
+        (f"https://cts.indeed.com/x?jk={JK}", f"https://www.indeed.com/viewjob?jk={JK}"),
+    ],
+)
+def test_the_inner_link_is_read_like_any_indeed_link(inner, expected_url):
+    assert normalize_job_url(cts({"u": inner})) == JobUrl(expected_url, "indeed", JK)
+
+
+def test_a_token_may_nest_another_wrapper():
+    inner = f"https://cts.indeed.com/v3/{cts({'u': f'https://tw.indeed.com/rc/clk?jk={JK}'}).split('/v3/')[1]}"
+
+    assert normalize_job_url(cts({"u": inner})).job_id == JK
+
+
+def test_the_standard_base64_alphabet_and_missing_padding_are_both_handled():
+    raw = gzip.compress(
+        json.dumps({"u": f"https://tw.indeed.com/rc/clk?jk={JK}"}).encode(), mtime=0
+    )
+    padded = base64.urlsafe_b64encode(raw).decode()
+    unpadded = padded.rstrip("=")
+
+    for token in (padded, unpadded):
+        assert normalize_job_url(f"https://cts.indeed.com/v3/{token}/sig").job_id == JK
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"u": "https://tw.indeed.com/legal"},  # a link with no job key (footer, opt-out)
+        {"u": "https://tw.indeed.com/pagead/clk?mo=r&ad=-6NYlbfkN0"},
+        {"m": {"jk": JK}},  # no "u"
+        {"u": 12345},
+        {"u": None},
+        ["https://tw.indeed.com/rc/clk?jk=" + JK],
+        "https://tw.indeed.com/rc/clk?jk=" + JK,
+        {"u": "not a url"},
+        {"u": "javascript:alert(1)"},
+        {"u": f"https://evil.example/rc/clk?jk={JK}"},  # the key counts only on an Indeed host
+        {"u": f"https://indeed.com.evil.example/rc/clk?jk={JK}"},
+        {"u": f"https://tw.indeed.com/rc/clk?jk={JK[:-1]}"},  # 15 characters
+        {"u": f"https://tw.indeed.com/rc/clk?jk={'z' * 16}"},  # not hex
+        {"u": "https://tw.indeed.com/rc/clk?jk=" + JK + "\u0000"},  # control character
+    ],
+)
+def test_a_token_without_a_usable_job_key_falls_back_to_the_link_key(payload):
+    raw = cts(payload)
+
+    result = normalize_job_url(raw)
+
+    assert result.job_id is None and result.source == "indeed"
+    assert result.url.startswith("https://cts.indeed.com/v3/")
+
+
+def test_a_corrupt_token_does_not_raise_and_falls_back():
+    for token in ("H4sI", "H4sIAAAA", "!!!!", "A", "AAAA" * 100, "H4sIAAAAAAAC_12P"):
+        result = normalize_job_url(f"https://cts.indeed.com/v3/{token}/sig")
+        assert result.job_id is None
+
+
+def test_a_token_that_is_not_gzip_falls_back():
+    plain = base64.urlsafe_b64encode(json.dumps({"u": f"https://tw.indeed.com/?jk={JK}"}).encode())
+    zlibbed = base64.urlsafe_b64encode(
+        zlib.compress(json.dumps({"u": f"https://tw.indeed.com/?jk={JK}"}).encode())
+    )
+
+    for token in (plain, zlibbed):
+        assert normalize_job_url(f"https://cts.indeed.com/v3/{token.decode()}/sig").job_id is None
+
+
+def test_a_gzip_that_is_not_utf8_json_falls_back():
+    for body in (b"\xff\xfe\x00garbage", b"{not json", b"", b"null"):
+        assert normalize_job_url(cts(body)).job_id is None
+
+
+def test_a_zip_bomb_under_the_token_length_limit_is_refused_by_the_size_limit():
+    bomb = b'{"u":"https://tw.indeed.com/rc/clk?jk=' + JK.encode() + b'"}' + b" " * (200 * 1024)
+    token = base64.urlsafe_b64encode(gzip.compress(bomb, mtime=0)).decode().rstrip("=")
+    assert len(token) < urls.MAX_CTS_TOKEN_LENGTH  # it is the decompressed size that is too big
+
+    assert normalize_job_url(f"https://cts.indeed.com/v3/{token}/sig").job_id is None
+
+
+def test_a_token_just_under_the_decoded_size_limit_still_works():
+    padding = " " * (urls.MAX_CTS_DECODED_BYTES - 200)
+    raw = json.dumps({"u": f"https://tw.indeed.com/rc/clk?jk={JK}"}).encode() + padding.encode()
+    assert len(raw) < urls.MAX_CTS_DECODED_BYTES
+
+    assert normalize_job_url(cts(raw)).job_id == JK
+
+
+def test_an_overlong_token_is_refused_before_decoding(monkeypatch):
+    calls = []
+    real = base64.urlsafe_b64decode
+    monkeypatch.setattr(base64, "urlsafe_b64decode", lambda *a: calls.append(a) or real(*a))
+    token = "A" * (urls.MAX_CTS_TOKEN_LENGTH + 1)
+
+    result = normalize_job_url(f"https://cts.indeed.com/v3/{token}/sig")
+
+    assert result.job_id is None and calls == []
+
+
+def test_deeply_nested_tokens_stop_at_the_depth_limit():
+    link = f"https://tw.indeed.com/rc/clk?jk={JK}"
+    for _ in range(urls.MAX_DEPTH + 1):
+        link = cts({"u": link})
+
+    assert normalize_job_url(link).job_id is None
+
+
+def test_only_the_cts_host_is_decoded():
+    token = cts({"u": f"https://tw.indeed.com/rc/clk?jk={JK}"}).split("/v3/")[1]
+
+    for host in (
+        "tw.indeed.com",
+        "evil.example",
+        "cts.indeed.com.evil.example",
+        "click.indeed.com",
+    ):
+        assert normalize_job_url(f"https://{host}/v3/{token}").job_id is None
+
+
+def test_the_decoded_link_never_leaks_into_the_normalised_one():
+    link = cts({"u": f"https://tw.indeed.com/rc/clk?jk={JK}&tk=SECRETTRACKER&from=SECRETFROM"})
+
+    result = normalize_job_url(link)
+
+    assert "SECRET" not in result.url and result.url == f"https://tw.indeed.com/viewjob?jk={JK}"
+
+
+def test_a_failed_decode_error_paths_do_not_echo_the_token():
+    # an unusable link raises without the link; a bad token is not an error at all
+    with pytest.raises(InvalidJobUrlError) as caught:
+        normalize_job_url("https://cts.indeed.com/v3/H4sIAAAA /sig")
+    assert "H4sI" not in str(caught.value)
