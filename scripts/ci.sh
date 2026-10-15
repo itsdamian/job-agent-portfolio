@@ -106,6 +106,28 @@ run_compose() {
   web_port="$("${compose[@]}" port web 8080 | sed 's/.*://')"
   curl -fsS "http://127.0.0.1:${web_port}/api/healthz" | grep -q '"ok"'
   curl -fsS "http://127.0.0.1:${web_port}/api/jobs" | grep -q '"jobs"'
+  step "web serves the built frontend; assets load with the right type, no inline content"
+  index="$(curl -fsS "http://127.0.0.1:${web_port}/")"
+  printf '%s' "$index" | grep -q '<div id="root">'
+  # A Vite build references /assets/index-<hash>.js and .css; the source index.html has /src/main.tsx.
+  if printf '%s' "$index" | grep -q '/src/main.tsx'; then echo "FAIL: / is the unbuilt index.html" >&2; exit 1; fi
+  # The CSP has no 'unsafe-inline': any inline script, style block or style attribute would be blocked.
+  if printf '%s' "$index" | grep -qiE '<script(>| [^>]*)?>[^<]|<script>|<style|style='; then
+    echo "FAIL: index.html has inline script or style, which the CSP blocks" >&2; exit 1
+  fi
+  asset_paths="$(printf '%s' "$index" | grep -oE '/assets/[A-Za-z0-9._-]+\.(js|css)' | sort -u)"
+  printf '%s\n' "$asset_paths" | grep -q '\.js$'
+  printf '%s\n' "$asset_paths" | grep -q '\.css$'
+  for asset in $asset_paths; do
+    asset_headers="$(curl -fsS -D - -o /dev/null "http://127.0.0.1:${web_port}${asset}" | tr -d '\r')"
+    case "$asset" in
+      *.js) want='content-type: \(text\|application\)/javascript' ;;
+      *.css) want='content-type: text/css' ;;
+    esac
+    printf '%s\n' "$asset_headers" | grep -qi "$want" || { echo "FAIL: $asset has the wrong content type" >&2; exit 1; }
+  done
+  # A missing asset is a 404, not index.html served as a script.
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${web_port}/assets/missing.js")" = 404 ]
   step "security headers on / and /api/healthz"
   for path in / /api/healthz; do
     headers="$(curl -fsS -D - -o /dev/null "http://127.0.0.1:${web_port}${path}" | tr -d '\r')"
