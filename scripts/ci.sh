@@ -75,17 +75,29 @@ run_compose() {
   "${compose[@]}" up -d --build --wait postgres app
   step "jobagent config check"
   "${compose[@]}" exec -T app jobagent config check
-  step "jobagent db upgrade"
-  "${compose[@]}" exec -T app jobagent db upgrade
+  # The one-shot migrate service must bring a fresh database up to date by itself: api and
+  # worker wait for it, so the worker never starts against missing tables.
+  step "compose up api worker web (migrate runs first, on a fresh database)"
+  "${compose[@]}" up -d --build --wait api web worker
+  step "migrate service ran and exited 0"
+  migrate_id="$("${compose[@]}" ps -a -q migrate)"
+  [ "$(docker inspect -f '{{.State.ExitCode}}' "$migrate_id")" = 0 ]
+  step "worker started without restarting"
+  [ "$(docker inspect -f '{{.RestartCount}}' "$("${compose[@]}" ps -q worker)")" = 0 ]
   step "jobagent db upgrade (idempotent)"
   "${compose[@]}" exec -T app jobagent db upgrade
-  step "compose up api worker web"
-  "${compose[@]}" up -d --build --wait api web
-  "${compose[@]}" up -d worker
   step "web proxies /api to the api (healthz and /api/jobs through nginx)"
   web_port="$("${compose[@]}" port web 8080 | sed 's/.*://')"
   curl -fsS "http://127.0.0.1:${web_port}/api/healthz" | grep -q '"ok"'
   curl -fsS "http://127.0.0.1:${web_port}/api/jobs" | grep -q '"jobs"'
+  step "security headers on / and /api/healthz"
+  for path in / /api/healthz; do
+    headers="$(curl -fsS -D - -o /dev/null "http://127.0.0.1:${web_port}${path}" | tr -d '\r')"
+    for h in 'x-content-type-options: nosniff' 'x-frame-options: DENY' \
+             'referrer-policy: no-referrer' "content-security-policy: default-src 'self'"; do
+      printf '%s\n' "$headers" | grep -qiF "$h" || { echo "FAIL: $path lacks '$h'" >&2; exit 1; }
+    done
+  done
   step "worker log shows the next run time"
   for _ in $(seq 1 30); do
     "${compose[@]}" logs worker 2>&1 | grep -q 'worker started; daily import at .* next run ' && break

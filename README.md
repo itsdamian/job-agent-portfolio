@@ -46,8 +46,7 @@
 ```sh
 uv sync
 cp .env.example .env        # 填入密碼等設定
-docker compose up -d --build
-docker compose exec app jobagent db upgrade
+docker compose up -d --build   # the one-shot `migrate` service upgrades the schema first
 ```
 
 設定只從環境變數讀取（前綴 `JOBAGENT_`），不會自動載入 `.env` 檔；`.env` 只供 docker compose 內插使用。各變數的說明見 `.env.example`。

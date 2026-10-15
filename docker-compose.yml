@@ -83,6 +83,18 @@ services:
       retries: 3
       start_period: 30s
 
+  migrate:
+    # One-shot: brings the database schema up to date (idempotent) before api and worker start.
+    build: .
+    environment: *app-env
+    user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["jobagent", "db", "upgrade"]
+    init: true
+    restart: "no"
+
   api:
     # Same image as app (built once per project, cached); uvicorn on the internal network only,
     # the browser reaches it through the web container.
@@ -90,8 +102,8 @@ services:
     environment: *app-env
     user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - ${JOBAGENT_HOST_DATA_DIR:-./data}:/app/data
     command: ["uvicorn", "--factory", "jobagent.api.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
@@ -111,8 +123,8 @@ services:
     environment: *app-env
     user: "${JOBAGENT_UID:-1000}:${JOBAGENT_GID:-1000}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - ${JOBAGENT_HOST_DATA_DIR:-./data}:/app/data
     command: ["python", "-m", "jobagent.worker"]
