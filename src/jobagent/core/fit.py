@@ -95,6 +95,7 @@ class RoleItem:
     period_start: date
     period_end: date | None  # None = ongoing
     org: str | None = None
+    counts_toward_tenure: bool = True  # False: not part of any years of experience
 
 
 class Judgement(BaseModel):
@@ -279,9 +280,14 @@ def classify_years(requirement: Requirement) -> YearsKind:
     return "technology" if technology_join(requirement) is not None else "qualified"
 
 
+def _counting(roles: Sequence[RoleItem]) -> list[RoleItem]:
+    """The roles that add to years of experience."""
+    return [r for r in roles if r.counts_toward_tenure]
+
+
 def _role_months(roles: Sequence[RoleItem], as_of: date) -> int:
     return compute_tenure(
-        [Period(r.period_start, r.period_end) for r in roles], as_of=as_of
+        [Period(r.period_start, r.period_end) for r in _counting(roles)], as_of=as_of
     ).total_months
 
 
@@ -305,6 +311,7 @@ def years_match(
     """
     requirement = identified.requirement
     assert requirement.years_min is not None
+    roles = _counting(roles)
     kind = classify_years(requirement)
     if kind == "qualified":
         raise ValueError("a qualified years requirement needs the model")
@@ -384,7 +391,9 @@ def career_window(
     roles: Sequence[RoleItem], requirements: Sequence[Requirement], *, as_of: date
 ) -> tuple[CareerWindow, Decimal, Decimal]:
     """(window, recent years, total years) over all roles."""
-    tenure = compute_tenure([Period(r.period_start, r.period_end) for r in roles], as_of=as_of)
+    tenure = compute_tenure(
+        [Period(r.period_start, r.period_end) for r in _counting(roles)], as_of=as_of
+    )
     window = choose_window(tenure.recent_months, required_years(requirements))
     return window, tenure.recent_years, tenure.total_years
 

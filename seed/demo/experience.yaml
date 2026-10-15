@@ -13,6 +13,19 @@
 #   tags          at least one
 #   status        done (default) | in_progress
 #   visibility    public (default) | private
+#   counts_toward_tenure  roles only: true (default) | false; false keeps the role searchable and
+#                 citable but out of the years of experience (e.g. a short internship)
+
+# --- Sample Campus Lab (2018, not counted toward tenure) -----------------------------------
+
+- id: scl-role-intern
+  kind: role
+  org: Sample Campus Lab
+  period_start: 2018-07
+  period_end: 2018-09
+  text: Summer intern in a university research lab, cleaning survey data and drawing charts for a study.
+  tags: [internship, research, data-analysis]
+  counts_toward_tenure: false
 
 # --- Demo Freight Co. (2019-2022) ----------------------------------------------------------
 

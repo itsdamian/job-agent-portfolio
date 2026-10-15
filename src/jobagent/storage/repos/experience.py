@@ -67,6 +67,7 @@ def upsert(
         "tags": list(item.tags),
         "status": item.status,
         "visibility": item.visibility,
+        "counts_toward_tenure": item.counts_toward_tenure,
         "search_text": search_text,
         "active": True,
         "content_hash": content_hash,

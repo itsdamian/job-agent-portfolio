@@ -189,6 +189,56 @@ ROLES = [
 ]
 
 
+def test_a_role_that_does_not_count_adds_no_years():
+    roles = [
+        ROLES[0],
+        ROLES[1],
+        RoleItem("r-now", ("python",), date(2024, 9, 1), None, None, False),
+    ]
+
+    match = years_match(years_req(1, 3), roles, as_of=TODAY)
+
+    # only r-mid counts: 30 months = 2.5 years < 3 (it would be 4.7 with r-now)
+    assert match.verdict == "partial"
+    assert match.reason == "Python 2.5 years vs 3 required"
+
+
+def test_a_role_that_does_not_count_is_not_evidence_of_years():
+    roles = [
+        RoleItem("r-skip", ("python",), date(2015, 1, 1), date(2024, 1, 1), None, False),
+        ROLES[2],
+    ]
+
+    match = years_match(years_req(1, 2), roles, as_of=TODAY)
+
+    assert match.evidence_item_ids == ("r-now",)
+
+
+def test_a_general_requirement_ignores_roles_that_do_not_count():
+    roles = [RoleItem("r-skip", ("python",), date(2015, 1, 1), date(2024, 1, 1), None, False)]
+
+    assert (
+        years_match(
+            IdentifiedRequirement(1, years_requirement("5+ years of experience")),
+            roles,
+            as_of=TODAY,
+        ).verdict
+        == "gap"
+    )
+
+
+def test_the_career_window_ignores_roles_that_do_not_count():
+    reqs = [req(years_min=5)]
+    recent = RoleItem("r", ("python",), date(2024, 1, 1), None)
+    skipped = RoleItem("s", ("python",), date(2015, 1, 1), date(2023, 12, 1), None, False)
+
+    with_skipped = career_window([recent, skipped], reqs, as_of=TODAY)
+    without = career_window([recent], reqs, as_of=TODAY)
+
+    assert with_skipped == without
+    assert with_skipped[2] == Decimal("2.8")  # not 11.8
+
+
 def test_years_for_a_technology_count_only_roles_tagged_with_it():
     match = years_match(years_req(1, 3), ROLES, as_of=TODAY)
 

@@ -18,6 +18,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     ValidationError,
@@ -67,6 +68,9 @@ class ExperienceItem(BaseModel):
     tags: list[str] = Field(min_length=1)
     status: Status = "done"
     visibility: Visibility = "public"
+    # Roles only (roles that must not add to the years of experience, e.g. an internship the
+    # person does not want counted); the item can still be found and cited as evidence.
+    counts_toward_tenure: StrictBool = True
 
     @model_validator(mode="after")
     def _consistent(self) -> "ExperienceItem":
@@ -80,6 +84,8 @@ class ExperienceItem(BaseModel):
             if tag.casefold() in seen:
                 problems.append(f"tag {tag!r} appears more than once")
             seen.add(tag.casefold())
+        if "counts_toward_tenure" in self.model_fields_set and self.kind != "role":
+            problems.append("counts_toward_tenure can only be set on a role")
         if self.kind in ORG_REQUIRED and not self.org:
             problems.append(f"org is required for kind {self.kind!r}")
         if self.kind in START_REQUIRED and self.period_start is None:

@@ -345,6 +345,56 @@ def test_roles_carry_their_organisation(db_url, engine):
     assert {r.id: r.org for r in roles}["dfc-role-backend"] == "Demo Freight Co."
 
 
+def test_a_role_that_does_not_count_is_listed_and_searchable_but_adds_no_years(db_url, engine):
+    with engine.connect() as conn:
+        roles = {r.id: r for r in repo.list_roles(conn, include_private=False)}
+    intern = roles["scl-role-intern"]
+    assert intern.counts_toward_tenure is False
+    assert roles["dfc-role-backend"].counts_toward_tenure is True
+
+    # it is still found as evidence ...
+    hits = experience_service.search(
+        Settings(database_url=db_url),
+        "summer intern university research lab",
+        embedder=FakeEmbedder(),
+    )
+    assert "scl-role-intern" in [h.id for h in hits]
+    # ... but the years are those of the other roles only (88 months = 7.3 years, not 91 / 7.6)
+    posting_id = add_posting(engine, REQUIREMENTS)
+    _, record = run(db_url, engine, posting_id)
+    with engine.connect() as conn:
+        total = conn.execute(
+            text("SELECT total_years FROM fit_assessment WHERE id = :i"),
+            {"i": record.assessment_id},
+        ).scalar_one()
+    assert total == Decimal("7.3")
+
+
+def test_flipping_the_flag_in_the_yaml_changes_the_years_on_the_next_import(
+    postgres_admin_url, tmp_path
+):
+    url = create_database(postgres_admin_url)
+    database.upgrade(url=url)
+    settings = Settings(database_url=url)
+    yaml_text = DEMO_SEED.read_text(encoding="utf-8")
+    counted = tmp_path / "experience.yaml"
+    counted.write_text(yaml_text.replace("  counts_toward_tenure: false\n", ""), encoding="utf-8")
+    experience_service.import_experience(counted, settings, embedder=FakeEmbedder())
+    engine = make_engine(url)
+    try:
+        with engine.connect() as conn:
+            assert {
+                r.id: r.counts_toward_tenure for r in repo.list_roles(conn, include_private=False)
+            }["scl-role-intern"]
+        experience_service.import_experience(DEMO_SEED, settings, embedder=FakeEmbedder())
+        with engine.connect() as conn:
+            assert not {
+                r.id: r.counts_toward_tenure for r in repo.list_roles(conn, include_private=False)
+            }["scl-role-intern"]
+    finally:
+        engine.dispose()
+
+
 def test_the_requirements_changed_error_leaves_no_database_error_behind(db_url, engine):
     posting_id = add_posting(engine, REQUIREMENTS)
 

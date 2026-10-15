@@ -96,11 +96,14 @@ def periods_from_items(
     tags: Collection[str] | None = None,
 ) -> list[Period]:
     """Periods of the items of the given kinds, optionally only those sharing a tag (case
-    insensitive, any of ``tags``), e.g. the years of Python. Items without a start are skipped."""
+    insensitive, any of ``tags``), e.g. the years of Python. Items without a start, and roles
+    that do not count toward tenure, are skipped."""
     wanted = None if tags is None else {t.casefold() for t in tags}
     periods = []
     for item in items:
         if item.kind not in kinds or item.period_start is None:
+            continue
+        if not item.counts_toward_tenure:
             continue
         if wanted is not None and not wanted & {t.casefold() for t in item.tags}:
             continue
