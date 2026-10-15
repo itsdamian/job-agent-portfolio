@@ -105,23 +105,30 @@ class ExperienceItem(BaseModel):
 
 # A number not glued to a preceding ASCII letter/digit or to a "letter/" prefix (so p95,
 # OAuth2, K8s, HTTP/2 are not numbers), optionally a fraction (3/4), with an optional unit
-# right after it (300ms, 30%, 3x, 10k).
+# right after it (300ms, 30%, 3x, 10k, 3萬).
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.])(?<![A-Za-z]/)"
     r"(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)?"
     r"(?:/(?P<den>\d+)(?!\d|\.\d))?"
-    r"(?P<unit>%|[A-Za-z]+)?"
+    r"(?P<unit>%|[A-Za-z]+|\s?[萬万億亿])?"
 )
-_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9, "萬": 1e4, "万": 1e4, "億": 1e8, "亿": 1e8}
 _ORDINALS = {"st", "nd", "rd", "th"}
 # Fixed phrases whose digits are not quantities.
 _IDIOMS = {"24/7"}
 # Words that introduce a year: "since 2019", "in 2021", "from 2019". Common prepositions
 # such as "to", "of" and "by" are left out: "reduced to 2000", "3/4 of 2000 calls".
 _YEAR_WORDS = {"in", "since", "from", "until", "till", "through", "during", "before", "after"}
-# Either year of a range: "2019 to 2022", "2019-2022", "2019 至 2022".
-_YEAR_RANGE_START = re.compile(r"(?<!\d)(?:19[5-9]\d|20\d\d)\s*(?:to|-|–|~|至|到)\s*$")
-_YEAR_RANGE_END = re.compile(r"\s*(?:to|-|–|~|至|到)\s*(?:19[5-9]\d|20\d\d)(?!\d)")
+# A range of two years: "2019 to 2022", "2019-2022", "2019 至 2022".
+_YEAR_RANGE = re.compile(
+    r"(?<!\d)(?:19[5-9]\d|20\d\d)\s*(?:to|-|–|~|至|到)\s*(?:19[5-9]\d|20\d\d)(?!\d)"
+)
+# What may follow a range for it to be years: the end of the text, punctuation, 年, 的 or 期間.
+# "handled 2000-2048 requests" and "grew from 2000 to 2048 users" are counts.
+_RANGE_ENDS_LIKE_YEARS = re.compile(r"\s*(?:$|[,.;:!?)，。；：、！？）]|年|的|期間|之間)")
+# Words that make a range years even when a word follows it ("in 2019-2022 we ..."). "from" is
+# not one of them: "grew from 2000 to 2048 users".
+_RANGE_WORDS = {"in", "during", "between", "throughout", "over", "since"}
 _PREVIOUS_WORD = re.compile(r"([A-Za-z][A-Za-z0-9.+#-]*)\s+$")
 
 
@@ -144,20 +151,26 @@ def _year_like_integer(match: re.Match[str]) -> bool:
 def _looks_like_year(text: str, match: re.Match[str]) -> bool:
     """A 1950-2099 integer written unmistakably as a year. Only four forms count:
 
-    after in / since / from / until / during ...; followed by 年; either end of a year range
-    (2019-2022, 2019 to 2022, 2019 至 2022); or alone in parentheses, "(2020)". Anything
-    else ("2000 users", "served 2000.", "reached 2000") is a count and needs metrics: a
-    false alarm is safer than a missed number.
+    after in / since / from / until / during ...; followed by 年; a year range
+    (2019-2022, 2019 to 2022, 2019 至 2022) that ends the text, is followed by punctuation or 年,
+    or follows in / during / between ... (not "from": "grew from 2000 to 2048 users" is a
+    count); or alone in parentheses, "(2020)". A year inside a range is judged by the range
+    only. Anything else ("2000 users", "served 2000.", "reached 2000") is a count and needs
+    metrics: a false alarm is safer than a missed number.
     """
     if not _year_like_integer(match):
         return False
     before = text[: match.start()]
     after = text[match.end() :]
+    for span in _YEAR_RANGE.finditer(text):
+        if span.start() <= match.start() < span.end():
+            # Part of a range: only the range as a whole is judged.
+            return bool(_RANGE_ENDS_LIKE_YEARS.match(text, span.end())) or (
+                _previous_word(text, span.start()) in _RANGE_WORDS
+            )
     return (
         _previous_word(text, match.start()) in _YEAR_WORDS
         or after.lstrip().startswith("年")
-        or bool(_YEAR_RANGE_START.search(text[max(0, match.start() - 12) : match.start()]))
-        or bool(_YEAR_RANGE_END.match(text, match.end()))
         or (before.rstrip().endswith(_OPEN_PAREN) and after.lstrip().startswith(_CLOSE_PAREN))
     )
 
@@ -178,7 +191,7 @@ def numbers_in_text(text: str, *, tags: Collection[str] = ()) -> list[tuple[str,
     found = []
     for match in _NUMBER.finditer(text):
         written = match.group(0)
-        unit = (match.group("unit") or "").lower()
+        unit = (match.group("unit") or "").strip().lower()
         if unit in _ORDINALS or written in _IDIOMS:
             continue
         if not unit and text[match.end() : match.end() + 2].lower() == ".x":

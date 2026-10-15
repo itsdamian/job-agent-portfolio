@@ -10,6 +10,7 @@ from importlib.resources import files
 class TechTerm:
     name: str
     aliases: tuple[str, ...] = ()
+    concept: bool = False  # a general idea such as 資料庫, not a product or language
 
     @property
     def spellings(self) -> tuple[str, ...]:
@@ -28,7 +29,7 @@ def tech_terms() -> tuple[TechTerm, ...]:
             raise ValueError(f"tech term with a blank name: {entry!r}")
         if not isinstance(aliases, list) or not all(isinstance(a, str) and a for a in aliases):
             raise ValueError(f"tech term {name!r} has invalid aliases")
-        terms.append(TechTerm(name, tuple(aliases)))
+        terms.append(TechTerm(name, tuple(aliases), entry.get("concept") is True))
     return tuple(terms)
 
 

@@ -567,7 +567,11 @@ def test_counts_must_be_in_metrics(text, missing, year_hint):
         "從 2019 年開始負責。",
         "2019年導入 Kafka。",
         # (c) either end of a year range
-        "Worked there 2015 to 2018 on dispatch.",
+        "Worked there 2015 to 2018.",
+        "Worked there 2015 to 2018, on dispatch.",
+        "In 2015-2018 the team owned dispatch.",
+        "During 2015 to 2018 we owned dispatch.",
+        "從 2015 至 2018 年負責維運。",
         "Owned the portal 2015-2018.",
         "負責 2015 至 2018 的維運。",
         # (d) alone in parentheses
@@ -595,6 +599,26 @@ def test_the_four_year_forms_and_idioms_are_not_quantities(text):
 def test_integer_after_a_tag_is_a_quantity(text, tags, written, version_hint):
     hints = [VERSION_HINT] if version_hint else []
     assert problems(text=text, tags=tags, metrics={}) == expected([written], *hints)
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("handled 2000-2048 requests", ["2000", "2048"]),
+        ("grew from 2000 to 2048 users", ["2000", "2048"]),
+        ("Served 2000 to 2048 customers daily.", ["2000", "2048"]),
+        ("Processed 2000–2048 events per second.", ["2000", "2048"]),
+        ("From 2000 to 2048 requests per day.", ["2000", "2048"]),
+    ],
+)
+def test_a_year_range_followed_by_a_noun_is_a_count(text, written):
+    assert problems(text=text, metrics={}) == expected(written, YEAR_HINT)
+
+
+def test_a_year_inside_a_range_is_not_a_year_because_of_a_preposition_before_one_end():
+    # "since 2000" alone is a year; in "from 2000 to 2048 users" the range decides
+    assert problems(text="Ran it since 2000.", metrics={}) == []
+    assert problems(text="grew from 2000 to 2048 users", metrics={}) != []
 
 
 def test_version_hint_only_for_numbers_after_a_tag():
