@@ -114,3 +114,25 @@ def replace_requirements(
         )
     )
     return list_requirements(conn, posting_id)
+
+
+def accept_requirements(conn: Connection, posting_id: int) -> str:
+    """A person accepts the verified part of a ``needs_review`` parse: the status becomes
+    ``parsed`` (the issues stay as the record of what was refused). Returns "accepted",
+    "not_in_review" or "no_requirements"; nothing changes unless it is "accepted"."""
+    status = conn.execute(
+        select(job_posting.c.jd_parse_status)
+        .where(job_posting.c.id == posting_id)
+        .with_for_update()
+    ).scalar_one()
+    if status != "needs_review":
+        return "not_in_review"
+    stored = conn.execute(
+        select(job_requirement.c.id).where(job_requirement.c.posting_id == posting_id).limit(1)
+    ).first()
+    if stored is None:
+        return "no_requirements"
+    conn.execute(
+        update(job_posting).where(job_posting.c.id == posting_id).values(jd_parse_status="parsed")
+    )
+    return "accepted"
