@@ -1,0 +1,50 @@
+From: Weekly Tech Jobs <digest@talent-board.example>
+To: Alex Example <alex.example@example.com>
+Subject: 3 new tech jobs this week
+Date: Fri, 28 Aug 2026 01:00:00 +0000
+Message-ID: <767229111273@alerts.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============8705032595776839396=="
+
+--===============8705032595776839396==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Weekly Tech Jobs - 3 new roles for you
+
+Backend Engineer
+Northwind Labs - Osaka, Japan
+Apply: https://talent-board.example/jobs/10231?utm_source=3Ddigest&utm_camp=
+aign=3Dweekly
+
+Data Platform Engineer
+Contoso Analytics - Remote (Japan)
+Apply: https://talent-board.example/jobs/10232?utm_source=3Ddigest&utm_camp=
+aign=3Dweekly
+
+DevOps Engineer
+Fabrikam Cloud - Nagoya, Japan
+Apply: https://talent-board.example/jobs/10233?utm_source=3Ddigest&utm_camp=
+aign=3Dweekly
+
+Unsubscribe: https://talent-board.example/unsubscribe?token=3DFAKETOKEN123
+
+--===============8705032595776839396==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><h1>Weekly Tech Jobs</h1><p>3 new roles for you</p><div class=
+=3D"job"><h2><a href=3D"https://talent-board.example/jobs/10231?utm_source=
+=3Ddigest&utm_campaign=3Dweekly">Backend Engineer</a></h2><p>Northwind Labs=
+ &middot; Osaka, Japan</p></div><div class=3D"job"><h2><a href=3D"https://t=
+alent-board.example/jobs/10232?utm_source=3Ddigest&utm_campaign=3Dweekly">D=
+ata Platform Engineer</a></h2><p>Contoso Analytics &middot; Remote (Japan)<=
+/p></div><div class=3D"job"><h2><a href=3D"https://talent-board.example/job=
+s/10233?utm_source=3Ddigest&utm_campaign=3Dweekly">DevOps Engineer</a></h2>=
+<p>Fabrikam Cloud &middot; Nagoya, Japan</p></div><p><a href=3D"https://tal=
+ent-board.example/unsubscribe?token=3DFAKETOKEN123">Unsubscribe</a></p></bo=
+dy></html>
+
+--===============8705032595776839396==--
