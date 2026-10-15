@@ -37,6 +37,7 @@ experience_item = Table(
     Column("tags", ARRAY(Text), nullable=False),
     Column("status", Text, nullable=False),
     Column("visibility", Text, nullable=False),
+    Column("counts_toward_tenure", Boolean, nullable=False),
     Column("search_text", Text, nullable=False),
     Column("active", Boolean, nullable=False),
     Column("content_hash", Text, nullable=False),

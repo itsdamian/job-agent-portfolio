@@ -357,3 +357,12 @@ def test_overlapping_roles_from_items_are_counted_once():
     ]
 
     assert compute_tenure(periods_from_items(items), as_of=TODAY).total_months == 30
+
+
+def test_periods_from_items_skip_roles_that_do_not_count_toward_tenure():
+    counted = item(id="demo-counted")
+    skipped = item(id="demo-skipped", counts_toward_tenure=False)
+
+    assert periods_from_items([counted, skipped]) == [Period(date(2020, 1, 1), date(2021, 12, 1))]
+    assert compute_tenure(periods_from_items([skipped]), as_of=TODAY).total_months == 0
+    assert len(periods_from_items([skipped], kinds={"role"})) == 0

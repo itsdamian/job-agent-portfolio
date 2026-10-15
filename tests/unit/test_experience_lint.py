@@ -45,6 +45,36 @@ def test_valid_item_parses_with_defaults():
     assert parsed.status == "done"
     assert parsed.visibility == "public"
     assert parsed.metrics == {}
+    assert parsed.counts_toward_tenure is True
+
+
+# --- counts_toward_tenure ----------
+
+ROLE = {"kind": "role", "org": "Demo Freight Co.", "period_start": "2020-10", "text": "Engineer."}
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_role_may_set_counts_toward_tenure(value):
+    assert problems(**ROLE, counts_toward_tenure=value) == []
+    parsed = ExperienceItem.model_validate(item(**ROLE, counts_toward_tenure=value))
+    assert parsed.counts_toward_tenure is value
+
+
+@pytest.mark.parametrize("kind", ["achievement", "project", "skill", "education", "certification"])
+@pytest.mark.parametrize("value", [True, False])
+def test_other_kinds_must_not_set_counts_toward_tenure(kind, value):
+    found = problems(kind=kind, counts_toward_tenure=value)
+
+    assert any("counts_toward_tenure can only be set on a role" in p for p in found)
+
+
+@pytest.mark.parametrize("value", ["false", "no", 0, 1, None, "true"])
+def test_counts_toward_tenure_must_be_a_real_boolean(value):
+    assert problems(**ROLE, counts_toward_tenure=value) != []
+
+
+def test_an_unset_flag_on_a_non_role_is_fine():
+    assert problems(kind="achievement") == []
 
 
 # --- id format --------------------------------------------------------------------------

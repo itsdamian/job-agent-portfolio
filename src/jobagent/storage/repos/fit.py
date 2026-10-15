@@ -54,6 +54,7 @@ def list_roles(conn: Connection, *, include_private: bool) -> list[RoleItem]:
         experience_item.c.org,
         experience_item.c.period_start,
         experience_item.c.period_end,
+        experience_item.c.counts_toward_tenure,
     ).where(
         experience_item.c.active.is_(True),
         experience_item.c.kind == "role",
@@ -62,7 +63,14 @@ def list_roles(conn: Connection, *, include_private: bool) -> list[RoleItem]:
     if not include_private:
         statement = statement.where(experience_item.c.visibility == "public")
     return [
-        RoleItem(row.id, tuple(row.tags), row.period_start, row.period_end, row.org)
+        RoleItem(
+            row.id,
+            tuple(row.tags),
+            row.period_start,
+            row.period_end,
+            row.org,
+            row.counts_toward_tenure,
+        )
         for row in conn.execute(
             statement.order_by(experience_item.c.period_start, experience_item.c.id)
         )

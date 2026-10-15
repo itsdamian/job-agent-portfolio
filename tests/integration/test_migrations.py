@@ -9,7 +9,7 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
-HEAD = "0003"
+HEAD = "0004"
 
 TABLES = {
     "experience_item",
@@ -228,4 +228,46 @@ def test_0003_round_trip_loses_nothing_else(empty_db_url):
             "Full JD.",
             "full",
             "pending",
+        )
+
+
+def test_0004_adds_counts_toward_tenure_defaulting_to_true_and_drops_it_again(empty_db_url):
+    database.upgrade("0003", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        conn.execute(
+            "INSERT INTO experience_item (id, kind, org, period_start, text, tags, content_hash) "
+            "VALUES ('old-role', 'role', 'Acme', '2020-01-01', 'Engineer.', ARRAY['python'], 'h')"
+        )
+
+    database.upgrade(url=empty_db_url)
+
+    with psycopg.connect(empty_db_url) as conn:
+        assert conn.execute("SELECT counts_toward_tenure FROM experience_item").fetchone() == (
+            True,
+        )  # rows from before 0004 keep counting
+        conn.execute(
+            "UPDATE experience_item SET counts_toward_tenure = false"
+        )  # a role may opt out
+
+    database.downgrade("0003", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        columns = {
+            r[0]
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'experience_item'"
+            )
+        }
+    assert "counts_toward_tenure" not in columns
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == HEAD
+
+
+def test_0004_refuses_the_flag_on_anything_but_a_role(empty_db_url):
+    database.upgrade(url=empty_db_url)
+
+    with psycopg.connect(empty_db_url) as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO experience_item (id, kind, org, text, tags, content_hash, "
+            "counts_toward_tenure) VALUES ('a-skill', 'skill', NULL, 'x', ARRAY['go'], 'h', false)"
         )
