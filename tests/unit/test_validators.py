@@ -186,6 +186,10 @@ def test_year_looking_counts_are_not_skipped(text):
 @pytest.mark.parametrize(
     "text",
     [
+        "Worked 2019-2022 on payments.",
+        "2019-2022 Python developer",
+        "Worked there 2019 to 2022 on dispatch.",
+        "Between 2019 and 2022 I owned the pipeline.",
         "Built it in 2021.",
         "Maintained it since 2019 on Kafka.",
         "從 2019 年開始維運。",
@@ -521,4 +525,62 @@ def test_the_lexicon_marks_chinese_general_concepts_so_they_are_not_checked():
     assert (
         any(t.concept for t in tech_terms())
         and not next(t for t in tech_terms() if t.name == "Python").concept
+    )
+
+
+def test_the_years_of_a_cited_items_period_are_known_numbers():
+    held = item(
+        "held-role",
+        "Ran dispatch on Python.",
+        ["python"],
+        period_start="2019-03",
+        period_end="2022-08",
+        kind="role",
+    )
+    items = {"held-role": held}
+
+    def check(text):
+        return numbers_grounded(draft((text, ("held-role",))), items, Context())
+
+    assert check("Python developer, 2019.") == []  # not a year form, but the item's own year
+    assert check("Python developer, 2022.") == []
+    assert check("Python developer, 2020.")  # a year the item does not have
+    assert check("Python developer, 2023.")
+
+
+def test_period_years_come_only_from_the_cited_items():
+    held = item(
+        "held-role",
+        "Ran dispatch on Python.",
+        ["python"],
+        period_start="2019-03",
+        period_end="2022-08",
+        kind="role",
+    )
+    other = item(
+        "other-role",
+        "Ran search on Python.",
+        ["python"],
+        period_start="2015-01",
+        period_end="2017-01",
+        kind="role",
+    )
+    items = {"held-role": held, "other-role": other}
+
+    assert numbers_grounded(draft(("Python developer, 2017.", ("held-role",))), items, Context())
+    assert (
+        numbers_grounded(draft(("Python developer, 2017.", ("other-role",))), items, Context())
+        == []
+    )
+
+
+def test_an_in_progress_item_has_no_end_year_to_offer():
+    ongoing = item(
+        "now-project", "Building a RAG assistant.", ["rag"], status="in_progress", period_end=None
+    )
+
+    assert numbers_grounded(
+        draft(("Building a RAG assistant, 2030.", ("now-project",))),
+        {"now-project": ongoing},
+        Context(),
     )

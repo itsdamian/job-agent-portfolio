@@ -3,7 +3,8 @@
 Reuses the number reading of the experience lint (core/experience.py), so the rules that
 admitted a number into the database are the rules that check it on the resume: ``1,000``,
 ``30%``, ``3x``, ``10k``, decimals, fractions, full-width digits; years are skipped only in
-the four unmistakable year forms (``2000 users`` is a count). Chinese numerals (三年, 十二個月,
+the four unmistakable year forms (``2000 users`` is a count); the years of a cited item's
+period count as known numbers. Chinese numerals (三年, 十二個月,
 兩百人, 百分之三十) are converted and compared the same way. English number words are not read.
 """
 
@@ -25,6 +26,9 @@ def _quantities(text: str, tags: list[str]) -> list[tuple[str, list[float]]]:
 
 def _known_values(item: ExperienceItem) -> list[float]:
     values = metric_numbers(item.metrics)
+    # The years of the item's own period are facts of the item: a bullet that names them in a
+    # form we do not read as a year ("Python developer, 2019.") is still grounded.
+    values.extend(float(d.year) for d in (item.period_start, item.period_end) if d is not None)
     for _, candidates in _quantities(item.text, item.tags):
         values.extend(candidates)
     return values
