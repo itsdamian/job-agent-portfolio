@@ -74,6 +74,10 @@ scripts/ci.sh checks     # uv sync、ruff、import-linter、pytest
 
 整合測試用 Testcontainers 起真的 PostgreSQL，需要 Docker；沒有 Docker 時會附理由 skip（`CI=true` 時改為失敗）。
 
+## 已知限制
+
+- 職缺信 parser：文字路徑會接受 DKIM 驗證過的 LinkedIn 信裡偽造的「三行加 View job 連結」卡片（連結必須是 linkedin.com 的職缺連結）。風險低，接受；看不見的元素（display:none 等）不會被讀進來。
+
 ## 開發方式
 
 照 spec → plan → tasks → implement 的流程進行。每個 task 由 developer／devops worker 在獨立的 git worktree 實作，QA worker 驗證，lead 審查後合併。

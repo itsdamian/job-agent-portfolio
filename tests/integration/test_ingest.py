@@ -737,3 +737,160 @@ def test_bad_entries_among_good_ones_make_the_email_partial(db_url, engine, stor
     row = rows(engine, "SELECT * FROM alert_email")[0]
     assert (row["parse_status"], row["job_count"]) == ("partial", 1)
     assert result.new_jobs == 1
+
+
+# --- the job the user has just applied to is not imported (Task 19) ---------------------------
+
+
+class LabelledParser:
+    """Fake parser: `title ; company ; url ; listed_as` per line, `BAD` is a dropped entry."""
+
+    name, version, source = "fake_labelled", "1.0", "linkedin"
+
+    def matches(self, sender_domain: str) -> bool:
+        return sender_domain == "linkedin.com"
+
+    def parse(self, html, text_):
+        jobs, dropped = [], 0
+        for line in (text_ or "").splitlines():
+            if not line.strip():
+                continue
+            parts = [p.strip() for p in line.split(";")]
+            if len(parts) != 4:
+                dropped += 1
+                continue
+            jobs.append(
+                AlertJob(title=parts[0], company=parts[1], url=parts[2], listed_as=parts[3])
+            )
+        return ParseResult(jobs, dropped)
+
+
+LABELLED = ParserRegistry([LabelledParser()])
+
+
+def test_an_applied_job_is_dropped_with_a_reason_and_the_rest_is_imported(db_url, engine, store):
+    mail = email(
+        "llll0001",
+        f"Backend Engineer ; Acme ; {li('3912345678')} ; applied\n"
+        f"Data Engineer ; Beta ; {li('3912345679')} ; similar\n"
+        f"SRE ; Gamma ; {li('3912345680')} ; saved\n"
+        f"Platform Engineer ; Delta ; {li('3912345681')} ; alert",
+    )
+
+    result = run(db_url, engine, store, Mailbox([mail]), registry=LABELLED)
+
+    assert result.new_jobs == 3
+    assert {r["company"] for r in rows(engine, "SELECT company FROM job_posting")} == {
+        "Beta",
+        "Gamma",
+        "Delta",
+    }
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["job_count"]) == ("parsed", 3)  # not "partial": by design
+    stats = result.source_stats["sources"]["linkedin"]
+    assert stats["already_applied"] == 1 and stats["dropped_jobs"] == 1
+    assert stats["jobs"] == 3 and stats["new_jobs"] == 3
+
+
+def test_an_email_that_only_confirms_an_application_is_not_a_failure(db_url, engine, store):
+    mail = email("llll0002", f"Backend Engineer ; Acme ; {li('3912345678')} ; applied")
+
+    result = run(db_url, engine, store, Mailbox([mail]), registry=LABELLED)
+
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["job_count"]) == ("parsed", 0)
+    assert result.new_jobs == 0 and result.parser_alert is None
+    assert rows(engine, "SELECT count(*) AS n FROM job_posting")[0]["n"] == 0
+    assert result.source_stats["sources"]["linkedin"]["already_applied"] == 1
+
+
+def test_an_unreadable_card_next_to_an_applied_one_still_makes_the_email_partial(
+    db_url, engine, store
+):
+    mail = email(
+        "llll0003",
+        f"Backend Engineer ; Acme ; {li('3912345678')} ; applied\n"
+        f"Data Engineer ; Beta ; {li('3912345679')} ; similar\nBAD",
+    )
+
+    run(db_url, engine, store, Mailbox([mail]), registry=LABELLED)
+
+    assert rows(engine, "SELECT parse_status FROM alert_email")[0]["parse_status"] == "partial"
+
+
+def test_an_applied_job_that_a_later_alert_lists_is_imported_then(db_url, engine, store):
+    # the confirmation did not create it; a real alert for the same job (a different listing)
+    # is the user's to see
+    run(
+        db_url,
+        engine,
+        store,
+        Mailbox([email("llll0004", f"Backend Engineer ; Acme ; {li('3912345678')} ; applied")]),
+        registry=LABELLED,
+    )
+    run(
+        db_url,
+        engine,
+        store,
+        Mailbox([email("llll0005", f"Backend Engineer ; Acme ; {li('3912345678')} ; alert")]),
+        registry=LABELLED,
+    )
+
+    assert rows(engine, "SELECT count(*) AS n FROM job_posting")[0]["n"] == 1
+
+
+def test_a_parser_that_marks_nothing_applied_is_unaffected(db_url, engine, store):
+    result = run(db_url, engine, store, Mailbox(FOUR))
+
+    assert "already_applied" not in result.source_stats["sources"]["linkedin"]
+
+
+# --- the real parsers on the real (de-identified) fixtures (Tasks 19, 20) ----------------------
+
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
+from alert_fixtures import raw as fixture_raw  # noqa: E402
+
+from jobagent.ingest.registry import default_registry  # noqa: E402
+
+
+def fixture_email(name: str, message_id: str) -> AlertEmail:
+    domain = "linkedin.com" if name.startswith("linkedin") else "match.indeed.com"
+    return AlertEmail(message_id, domain, MORNING, fixture_raw(name))
+
+
+def test_the_work_mode_of_imported_alert_jobs_is_readable_by_the_screening(db_url, engine, store):
+    # LinkedIn writes "On-site", "Remote", "Hybrid" (or 現場 / 遠距) only in the HTML; the parser
+    # hands it on in the snippet, and the first-pass screening reads it from there
+    from collections import Counter
+
+    from jobagent.core.screening import work_mode
+    from jobagent.storage.repos import screening as screening_repo
+
+    digests = [f"linkedin_alert_{n:02d}.eml" for n in range(1, 8)]
+    mails = [fixture_email(name, f"hhhh{i:04d}") for i, name in enumerate(digests)]
+    mails.append(fixture_email("linkedin_applied_01.eml", "hhhh0100"))  # Chinese: 現場 / 遠距
+
+    run(db_url, engine, store, Mailbox(mails), registry=default_registry())
+
+    with engine.connect() as conn:
+        postings = screening_repo.pending(conn, 1000)
+    modes = Counter(work_mode(p.facts) for p in postings)
+    assert modes["remote"] and modes["hybrid"] and modes["onsite"]
+    assert modes[None] > 0  # some cards (no mode in the email) stay unknown, never guessed
+    # every imported mode agrees with what the email's HTML says for that card
+    by_snippet = {
+        ("On-site", "onsite"),
+        ("Remote", "remote"),
+        ("Hybrid", "hybrid"),
+        ("現場", "onsite"),
+        ("遠距", "remote"),
+    }
+    for posting in postings:
+        written = posting.facts.snippet
+        if written:
+            assert (written, work_mode(posting.facts)) in by_snippet, written
+        else:
+            assert work_mode(posting.facts) is None
