@@ -1,5 +1,5 @@
 # Runs the same steps as a local `scripts/ci.sh` (plan D13, R15).
-# Frontend build/test and eval.yml (hallucination regression) are added later (Task 49).
+# eval.yml (hallucination regression) is added later (Task 49).
 name: ci
 
 on:
@@ -19,6 +19,8 @@ env:
   # Integration tests fail instead of skipping if Docker is unavailable.
   CI: "true"
   UV_VERSION: "0.12.23"
+  # Keep in step with "engines" in frontend/package.json.
+  NODE_VERSION: "24.21.0"
 
 jobs:
   checks:
@@ -35,6 +37,22 @@ jobs:
           enable-cache: true
       - name: scripts/ci.sh checks
         run: scripts/ci.sh checks
+
+  frontend:
+    name: frontend tsc, lint, vitest, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: scripts/ci.sh frontend
+        run: scripts/ci.sh frontend
 
   compose:
     name: workflow/script lint, compose postgres + app from env vars only
