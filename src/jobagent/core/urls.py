@@ -7,7 +7,10 @@ module turns such a link into a stable form and pulls out the source's own job I
   ``currentJobId`` query parameter.
 - Indeed: the ``jk`` parameter (16 hex characters), or ``vjk`` as a fallback. It can sit on
   the outer link or inside a URL-encoded inner link of a tracking wrapper; inner links are
-  searched up to ``MAX_DEPTH`` levels deep.
+  searched up to ``MAX_DEPTH`` levels deep. Links in Indeed's alert mail look like
+  ``https://cts.indeed.com/v3/<token>/<signature>``: the token is base64url of a gzip-compressed
+  JSON object whose ``"u"`` is the real link. It is decoded here, offline (size-limited, so a
+  hostile token cannot expand into memory), and its link searched like any inner link.
 
 Nothing here touches the network and no redirect is ever followed: a wrapper whose job ID
 is not written in the URL itself simply yields no ID, and the caller falls back to the
@@ -16,7 +19,11 @@ normalised URL (and later to company + title de-duplication).
 Error messages never contain the URL: tracking links carry personal tokens.
 """
 
+import base64
+import binascii
+import json
 import re
+import zlib
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
@@ -27,6 +34,10 @@ MAX_URL_LENGTH = 4096
 # Wrapper nesting we are willing to look through; deeper links are treated as opaque.
 MAX_DEPTH = 3
 _MAX_QUERY_FIELDS = 100
+# Indeed's click-tracking token: the longest seen in real mail is about 1,300 characters.
+MAX_CTS_TOKEN_LENGTH = 3000
+MAX_CTS_DECODED_BYTES = 16 * 1024  # decompressed size; real tokens are about 1 KB
+_CTS_PATH = re.compile(r"^/v3/([A-Za-z0-9_-]+)={0,2}/[A-Za-z0-9_=-]+/?$")
 
 _LINKEDIN_HOST = re.compile(r"(?:^|\.)linkedin\.com$")
 # indeed.com and country sites: tw.indeed.com, www.indeed.co.uk, indeed.com.br, de.indeed.com
@@ -147,6 +158,17 @@ def _find_id(url: str, host: str, depth: int) -> tuple[Source, str, str] | None:
 
     if depth >= MAX_DEPTH:
         return None
+    if source == "indeed" and host == "cts.indeed.com":
+        decoded = _decode_cts_link(path)
+        if decoded is not None:
+            try:
+                inner_parts = _split(decoded)
+            except InvalidJobUrlError:
+                inner_parts = None
+            if inner_parts is not None:
+                found = _find_id(inner_parts.url, inner_parts.host, depth + 1)
+                if found is not None:
+                    return found
     for _, value in fields:
         inner = _inner_url(value)
         if inner is None:
@@ -159,6 +181,27 @@ def _find_id(url: str, host: str, depth: int) -> tuple[Source, str, str] | None:
         if found is not None:
             return found
     return None
+
+
+def _decode_cts_link(path: str) -> str | None:
+    """The link inside an Indeed ``/v3/<token>/<signature>`` path, or None for anything that
+    does not decode cleanly (wrong shape, bad base64, not gzip, too big, not the expected
+    JSON). Never raises, never touches the network."""
+    match = _CTS_PATH.match(path)
+    if match is None or len(match.group(1)) > MAX_CTS_TOKEN_LENGTH:
+        return None
+    token = match.group(1)
+    try:
+        packed = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        inflater = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)  # gzip only
+        data = inflater.decompress(packed, MAX_CTS_DECODED_BYTES + 1)
+        if len(data) > MAX_CTS_DECODED_BYTES or inflater.unconsumed_tail:
+            return None
+        payload = json.loads(data.decode("utf-8"))
+    except (binascii.Error, ValueError, zlib.error, RecursionError):
+        return None  # ValueError covers bad UTF-8 and bad JSON
+    link = payload.get("u") if isinstance(payload, dict) else None
+    return link if isinstance(link, str) else None
 
 
 def _query_fields(query: str) -> list[tuple[str, str]]:
