@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # CI entry point, shared by GitHub Actions and local runs (plan D13, R15).
 #
-#   scripts/ci.sh            # checks + compose
+#   scripts/ci.sh            # checks + frontend + lint-ci + compose
 #   scripts/ci.sh checks     # uv sync, ruff, import-linter, pytest
 #   scripts/ci.sh compose    # postgres + app from environment variables only
+#   scripts/ci.sh frontend   # npm ci, tsc -b, lint, test, build (needs Node, see frontend/package.json engines)
 #   scripts/ci.sh lint-ci    # actionlint (workflows) + shellcheck (scripts), in containers
 #
 # CI defaults to true, so integration tests FAIL (not skip) when Docker is unavailable.
@@ -30,6 +31,21 @@ run_checks() {
   uv run lint-imports
   step "pytest (CI=$CI)"
   uv run pytest
+}
+
+run_frontend() {
+  # Node itself comes from the environment: CI pins it with actions/setup-node, locally use
+  # the version in frontend/package.json "engines" (npm ci warns when it differs).
+  step "frontend: npm ci"
+  npm --prefix frontend ci
+  step "frontend: tsc -b"
+  (cd frontend && npx --no-install tsc -b)
+  step "frontend: npm run lint"
+  npm --prefix frontend run lint
+  step "frontend: npm test"
+  npm --prefix frontend test
+  step "frontend: npm run build"
+  npm --prefix frontend run build
 }
 
 # Start postgres + app in a clean environment: no .env file (--env-file /dev/null), no
@@ -98,10 +114,11 @@ run_lint_ci() {
 
 case "${1:-all}" in
   checks) run_checks ;;
+  frontend) run_frontend ;;
   compose) run_compose ;;
   lint-ci) run_lint_ci ;;
-  all) run_checks; run_lint_ci; run_compose ;;
-  *) echo "usage: $0 [checks|compose|lint-ci|all]" >&2; exit 2 ;;
+  all) run_checks; run_frontend; run_lint_ci; run_compose ;;
+  *) echo "usage: $0 [checks|frontend|compose|lint-ci|all]" >&2; exit 2 ;;
 esac
 
 step "OK"
