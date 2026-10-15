@@ -1,0 +1,17 @@
+{
+  "running": false,
+  "last_run": {
+    "id": 5,
+    "trigger": "scheduled",
+    "status": "succeeded",
+    "started_at": "2026-10-14T22:30:00Z",
+    "finished_at": "2026-10-14T22:41:00Z",
+    "emails_processed": 6,
+    "new_jobs": 12,
+    "duplicate_jobs": 3,
+    "error": null
+  },
+  "last_success_at": "2026-10-14T22:41:00Z",
+  "parser_alert": null,
+  "needs_reauth": false
+}

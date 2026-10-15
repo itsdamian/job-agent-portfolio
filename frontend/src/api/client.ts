@@ -1,0 +1,57 @@
+import type { ErrorBody, IngestStatus, Job, JobList, JobQuery, TriageStatus } from './types'
+
+/** A non-2xx response; carries the api's {"error": {code, message}} when there is one. */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string | null
+
+  constructor(status: number, body: ErrorBody | null) {
+    super(body?.error.message ?? `HTTP ${status}`)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = body?.error.code ?? null
+  }
+}
+
+/** All requests go to the same origin: nginx (or the Vite dev proxy) forwards /api to the api. */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+  })
+  if (!response.ok) {
+    let body: ErrorBody | null = null
+    try {
+      body = (await response.json()) as ErrorBody
+    } catch {
+      // body was not JSON
+    }
+    throw new ApiError(response.status, body?.error ? body : null)
+  }
+  return (await response.json()) as T
+}
+
+export function fetchJobs(query: JobQuery): Promise<JobList> {
+  const params = new URLSearchParams({ days: String(query.days) })
+  if (query.includeFiltered) params.set('include_filtered', 'true')
+  if (query.includeDismissed) params.set('include_dismissed', 'true')
+  return request<JobList>(`/api/jobs?${params}`)
+}
+
+export function setTriage(id: number, status: TriageStatus): Promise<Job> {
+  return request<Job>(`/api/jobs/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ triage_status: status }),
+  })
+}
+
+export function fetchIngestStatus(): Promise<IngestStatus> {
+  return request<IngestStatus>('/api/ingest/status')
+}
+
+export function startIngest(): Promise<{ started: boolean }> {
+  return request<{ started: boolean }>('/api/ingest/run', { method: 'POST' })
+}
