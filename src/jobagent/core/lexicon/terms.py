@@ -11,6 +11,7 @@ class TechTerm:
     name: str
     aliases: tuple[str, ...] = ()
     concept: bool = False  # a general idea such as 資料庫, not a product or language
+    case_sensitive: bool = False  # an ordinary English word too (Swift, Spark): capitalised only
 
     @property
     def spellings(self) -> tuple[str, ...]:
@@ -30,6 +31,25 @@ def tech_terms() -> tuple[TechTerm, ...]:
         if not isinstance(aliases, list) or not all(isinstance(a, str) and a for a in aliases):
             raise ValueError(f"tech term {name!r} has invalid aliases")
         terms.append(TechTerm(name, tuple(aliases), entry.get("concept") is True))
+    return tuple(terms)
+
+
+@cache
+def tech_catalog() -> tuple[TechTerm, ...]:
+    """Well-known technology names that are not in tech_terms.json (core/lexicon/tech_catalog.json),
+    for the tech_grounded validator only; they are not used for search."""
+    raw = json.loads(
+        files("jobagent.core.lexicon").joinpath("tech_catalog.json").read_text("utf-8")
+    )
+    terms = []
+    for entry in raw["terms"]:
+        name = entry["name"]
+        aliases = entry.get("aliases", [])
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"catalog term with a blank name: {entry!r}")
+        if not isinstance(aliases, list) or not all(isinstance(a, str) and a for a in aliases):
+            raise ValueError(f"catalog term {name!r} has invalid aliases")
+        terms.append(TechTerm(name, tuple(aliases), False, entry.get("case_sensitive") is True))
     return tuple(terms)
 
 

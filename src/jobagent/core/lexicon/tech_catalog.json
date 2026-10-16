@@ -1,0 +1,1572 @@
+{
+ "_comment": "Well-known technology names that tech_grounded blocks when a resume bullet names one the cited experience does not mention. Not used for search. case_sensitive: true marks names that are ordinary English words (Swift, Spark, Ray ...): only the capitalised spelling counts as the technology. Names also in tech_terms.json are covered there; keep this file to names that are not.",
+ "terms": [
+  {
+   "name": "Angular",
+   "aliases": [
+    "angularjs"
+   ]
+  },
+  {
+   "name": "AngularJS",
+   "aliases": []
+  },
+  {
+   "name": "Svelte",
+   "aliases": []
+  },
+  {
+   "name": "SvelteKit",
+   "aliases": []
+  },
+  {
+   "name": "Nuxt",
+   "aliases": []
+  },
+  {
+   "name": "Gatsby",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Redux",
+   "aliases": []
+  },
+  {
+   "name": "MobX",
+   "aliases": []
+  },
+  {
+   "name": "RxJS",
+   "aliases": []
+  },
+  {
+   "name": "jQuery",
+   "aliases": []
+  },
+  {
+   "name": "Bootstrap",
+   "aliases": []
+  },
+  {
+   "name": "Tailwind CSS",
+   "aliases": [
+    "tailwind"
+   ]
+  },
+  {
+   "name": "Sass",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Webpack",
+   "aliases": []
+  },
+  {
+   "name": "Rollup",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "ESLint",
+   "aliases": []
+  },
+  {
+   "name": "Storybook",
+   "aliases": []
+  },
+  {
+   "name": "Electron",
+   "aliases": []
+  },
+  {
+   "name": "Tauri",
+   "aliases": []
+  },
+  {
+   "name": "Three.js",
+   "aliases": [
+    "threejs"
+   ]
+  },
+  {
+   "name": "D3.js",
+   "aliases": [
+    "d3"
+   ]
+  },
+  {
+   "name": "Express.js",
+   "aliases": [
+    "express"
+   ]
+  },
+  {
+   "name": "NestJS",
+   "aliases": []
+  },
+  {
+   "name": "Fastify",
+   "aliases": []
+  },
+  {
+   "name": "Deno",
+   "aliases": []
+  },
+  {
+   "name": "Socket.IO",
+   "aliases": [
+    "socketio"
+   ]
+  },
+  {
+   "name": "React Native",
+   "aliases": [
+    "reactnative"
+   ]
+  },
+  {
+   "name": "Flutter",
+   "aliases": []
+  },
+  {
+   "name": "Ionic",
+   "aliases": []
+  },
+  {
+   "name": "Xamarin",
+   "aliases": []
+  },
+  {
+   "name": "Blazor",
+   "aliases": []
+  },
+  {
+   "name": "Kotlin",
+   "aliases": []
+  },
+  {
+   "name": "Scala",
+   "aliases": []
+  },
+  {
+   "name": "Swift",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "SwiftUI",
+   "aliases": []
+  },
+  {
+   "name": "Objective-C",
+   "aliases": [
+    "objc"
+   ]
+  },
+  {
+   "name": "Ruby",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Ruby on Rails",
+   "aliases": [
+    "rails",
+    "ror"
+   ]
+  },
+  {
+   "name": "Elixir",
+   "aliases": []
+  },
+  {
+   "name": "Haskell",
+   "aliases": []
+  },
+  {
+   "name": "Clojure",
+   "aliases": []
+  },
+  {
+   "name": "Erlang",
+   "aliases": []
+  },
+  {
+   "name": "Perl",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Lua",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Dart",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Julia",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "MATLAB",
+   "aliases": []
+  },
+  {
+   "name": "Groovy",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "COBOL",
+   "aliases": []
+  },
+  {
+   "name": "Fortran",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Zig",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "OCaml",
+   "aliases": []
+  },
+  {
+   "name": "F#",
+   "aliases": []
+  },
+  {
+   "name": "VB.NET",
+   "aliases": []
+  },
+  {
+   "name": "Bash",
+   "aliases": []
+  },
+  {
+   "name": "PowerShell",
+   "aliases": []
+  },
+  {
+   "name": "Shell",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "WebAssembly",
+   "aliases": []
+  },
+  {
+   "name": "Solidity",
+   "aliases": []
+  },
+  {
+   "name": "Spring Boot",
+   "aliases": [
+    "springboot"
+   ]
+  },
+  {
+   "name": "Spring Framework",
+   "aliases": []
+  },
+  {
+   "name": "Hibernate",
+   "aliases": []
+  },
+  {
+   "name": "Quarkus",
+   "aliases": []
+  },
+  {
+   "name": "Micronaut",
+   "aliases": []
+  },
+  {
+   "name": "Play Framework",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Symfony",
+   "aliases": []
+  },
+  {
+   "name": "CodeIgniter",
+   "aliases": []
+  },
+  {
+   "name": "Yii",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "CakePHP",
+   "aliases": []
+  },
+  {
+   "name": "Slim",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Phoenix Framework",
+   "aliases": []
+  },
+  {
+   "name": "Sinatra",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Pyramid",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Tornado",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Starlette",
+   "aliases": []
+  },
+  {
+   "name": "Uvicorn",
+   "aliases": []
+  },
+  {
+   "name": "Gunicorn",
+   "aliases": []
+  },
+  {
+   "name": "Pydantic",
+   "aliases": []
+  },
+  {
+   "name": "Alembic",
+   "aliases": []
+  },
+  {
+   "name": "Pandas",
+   "aliases": []
+  },
+  {
+   "name": "NumPy",
+   "aliases": []
+  },
+  {
+   "name": "SciPy",
+   "aliases": []
+  },
+  {
+   "name": "Matplotlib",
+   "aliases": []
+  },
+  {
+   "name": "Jupyter",
+   "aliases": []
+  },
+  {
+   "name": "PySpark",
+   "aliases": []
+  },
+  {
+   "name": "Apache Spark",
+   "aliases": [
+    "pyspark"
+   ]
+  },
+  {
+   "name": "Spark",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Hadoop",
+   "aliases": []
+  },
+  {
+   "name": "Hive",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Flink",
+   "aliases": []
+  },
+  {
+   "name": "Beam",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Airflow",
+   "aliases": []
+  },
+  {
+   "name": "Dagster",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Prefect",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "dbt",
+   "aliases": []
+  },
+  {
+   "name": "Snowflake",
+   "aliases": []
+  },
+  {
+   "name": "BigQuery",
+   "aliases": []
+  },
+  {
+   "name": "Redshift",
+   "aliases": []
+  },
+  {
+   "name": "Databricks",
+   "aliases": []
+  },
+  {
+   "name": "ClickHouse",
+   "aliases": []
+  },
+  {
+   "name": "Presto",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Trino",
+   "aliases": []
+  },
+  {
+   "name": "Cassandra",
+   "aliases": []
+  },
+  {
+   "name": "DynamoDB",
+   "aliases": []
+  },
+  {
+   "name": "CouchDB",
+   "aliases": []
+  },
+  {
+   "name": "Couchbase",
+   "aliases": []
+  },
+  {
+   "name": "Neo4j",
+   "aliases": []
+  },
+  {
+   "name": "ArangoDB",
+   "aliases": []
+  },
+  {
+   "name": "SQLite",
+   "aliases": []
+  },
+  {
+   "name": "MariaDB",
+   "aliases": []
+  },
+  {
+   "name": "Oracle",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "SQL Server",
+   "aliases": [
+    "mssql"
+   ]
+  },
+  {
+   "name": "Memcached",
+   "aliases": []
+  },
+  {
+   "name": "Solr",
+   "aliases": []
+  },
+  {
+   "name": "Lucene",
+   "aliases": []
+  },
+  {
+   "name": "OpenSearch",
+   "aliases": []
+  },
+  {
+   "name": "ELK",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Logstash",
+   "aliases": []
+  },
+  {
+   "name": "Kibana",
+   "aliases": []
+  },
+  {
+   "name": "Splunk",
+   "aliases": []
+  },
+  {
+   "name": "Datadog",
+   "aliases": []
+  },
+  {
+   "name": "New Relic",
+   "aliases": [
+    "newrelic"
+   ]
+  },
+  {
+   "name": "Sentry",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Jaeger",
+   "aliases": []
+  },
+  {
+   "name": "Zipkin",
+   "aliases": []
+  },
+  {
+   "name": "Nagios",
+   "aliases": []
+  },
+  {
+   "name": "Zabbix",
+   "aliases": []
+  },
+  {
+   "name": "Pulumi",
+   "aliases": []
+  },
+  {
+   "name": "CloudFormation",
+   "aliases": []
+  },
+  {
+   "name": "Ansible",
+   "aliases": []
+  },
+  {
+   "name": "Puppet",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Chef",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Vagrant",
+   "aliases": []
+  },
+  {
+   "name": "Packer",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Consul",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Vault",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Istio",
+   "aliases": []
+  },
+  {
+   "name": "Envoy",
+   "aliases": []
+  },
+  {
+   "name": "Linkerd",
+   "aliases": []
+  },
+  {
+   "name": "Traefik",
+   "aliases": []
+  },
+  {
+   "name": "HAProxy",
+   "aliases": []
+  },
+  {
+   "name": "Kong",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Apache",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Tomcat",
+   "aliases": []
+  },
+  {
+   "name": "Jetty",
+   "aliases": []
+  },
+  {
+   "name": "Jenkins",
+   "aliases": []
+  },
+  {
+   "name": "CircleCI",
+   "aliases": []
+  },
+  {
+   "name": "Travis CI",
+   "aliases": [
+    "travisci"
+   ]
+  },
+  {
+   "name": "TeamCity",
+   "aliases": []
+  },
+  {
+   "name": "Bamboo",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Flux",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Tekton",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Spinnaker",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Lambda",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "EC2",
+   "aliases": []
+  },
+  {
+   "name": "S3",
+   "aliases": []
+  },
+  {
+   "name": "EKS",
+   "aliases": []
+  },
+  {
+   "name": "ECS",
+   "aliases": []
+  },
+  {
+   "name": "Fargate",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "RDS",
+   "aliases": []
+  },
+  {
+   "name": "SQS",
+   "aliases": []
+  },
+  {
+   "name": "SNS",
+   "aliases": []
+  },
+  {
+   "name": "CloudFront",
+   "aliases": []
+  },
+  {
+   "name": "Route 53",
+   "aliases": []
+  },
+  {
+   "name": "IAM",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Azure Functions",
+   "aliases": [
+    "azurefunctions"
+   ]
+  },
+  {
+   "name": "AKS",
+   "aliases": []
+  },
+  {
+   "name": "App Engine",
+   "aliases": []
+  },
+  {
+   "name": "Cloud Run",
+   "aliases": []
+  },
+  {
+   "name": "GKE",
+   "aliases": []
+  },
+  {
+   "name": "Firebase",
+   "aliases": []
+  },
+  {
+   "name": "Supabase",
+   "aliases": []
+  },
+  {
+   "name": "Vercel",
+   "aliases": []
+  },
+  {
+   "name": "Netlify",
+   "aliases": []
+  },
+  {
+   "name": "Heroku",
+   "aliases": []
+  },
+  {
+   "name": "Cloudflare",
+   "aliases": []
+  },
+  {
+   "name": "DigitalOcean",
+   "aliases": []
+  },
+  {
+   "name": "OpenStack",
+   "aliases": []
+  },
+  {
+   "name": "VMware",
+   "aliases": []
+  },
+  {
+   "name": "Linux",
+   "aliases": []
+  },
+  {
+   "name": "Ubuntu",
+   "aliases": []
+  },
+  {
+   "name": "Debian",
+   "aliases": []
+  },
+  {
+   "name": "CentOS",
+   "aliases": []
+  },
+  {
+   "name": "Red Hat",
+   "aliases": [
+    "rhel"
+   ]
+  },
+  {
+   "name": "Windows Server",
+   "aliases": []
+  },
+  {
+   "name": "macOS",
+   "aliases": []
+  },
+  {
+   "name": "Android",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "iOS",
+   "aliases": []
+  },
+  {
+   "name": "Git",
+   "aliases": []
+  },
+  {
+   "name": "GitHub",
+   "aliases": [
+    "github"
+   ]
+  },
+  {
+   "name": "GitLab",
+   "aliases": []
+  },
+  {
+   "name": "Bitbucket",
+   "aliases": []
+  },
+  {
+   "name": "Jira",
+   "aliases": []
+  },
+  {
+   "name": "Confluence",
+   "aliases": []
+  },
+  {
+   "name": "Selenium",
+   "aliases": []
+  },
+  {
+   "name": "Cypress",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Playwright",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "JUnit",
+   "aliases": []
+  },
+  {
+   "name": "TestNG",
+   "aliases": []
+  },
+  {
+   "name": "Jest",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Mocha",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Vitest",
+   "aliases": []
+  },
+  {
+   "name": "Postman",
+   "aliases": []
+  },
+  {
+   "name": "Swagger",
+   "aliases": []
+  },
+  {
+   "name": "OpenAPI",
+   "aliases": []
+  },
+  {
+   "name": "Protobuf",
+   "aliases": []
+  },
+  {
+   "name": "Thrift",
+   "aliases": []
+  },
+  {
+   "name": "Avro",
+   "aliases": []
+  },
+  {
+   "name": "Parquet",
+   "aliases": []
+  },
+  {
+   "name": "JSON",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "YAML",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "XML",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "REST",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "SOAP",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "WebSocket",
+   "aliases": []
+  },
+  {
+   "name": "MQTT",
+   "aliases": []
+  },
+  {
+   "name": "NATS",
+   "aliases": []
+  },
+  {
+   "name": "ActiveMQ",
+   "aliases": []
+  },
+  {
+   "name": "Pulsar",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Kafka Streams",
+   "aliases": []
+  },
+  {
+   "name": "TensorFlow",
+   "aliases": []
+  },
+  {
+   "name": "PyTorch",
+   "aliases": []
+  },
+  {
+   "name": "Keras",
+   "aliases": []
+  },
+  {
+   "name": "XGBoost",
+   "aliases": []
+  },
+  {
+   "name": "LightGBM",
+   "aliases": []
+  },
+  {
+   "name": "OpenCV",
+   "aliases": []
+  },
+  {
+   "name": "Hugging Face",
+   "aliases": [
+    "huggingface"
+   ]
+  },
+  {
+   "name": "Transformers",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "LlamaIndex",
+   "aliases": []
+  },
+  {
+   "name": "MLflow",
+   "aliases": []
+  },
+  {
+   "name": "Kubeflow",
+   "aliases": []
+  },
+  {
+   "name": "OpenAI",
+   "aliases": []
+  },
+  {
+   "name": "Anthropic",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Claude",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "GPT",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Gemini",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Llama",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Mistral",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Ollama",
+   "aliases": []
+  },
+  {
+   "name": "Weaviate",
+   "aliases": []
+  },
+  {
+   "name": "Pinecone",
+   "aliases": []
+  },
+  {
+   "name": "Milvus",
+   "aliases": []
+  },
+  {
+   "name": "Qdrant",
+   "aliases": []
+  },
+  {
+   "name": "Chroma",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "FAISS",
+   "aliases": []
+  },
+  {
+   "name": "Unity",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Unreal Engine",
+   "aliases": [
+    "unreal"
+   ],
+   "case_sensitive": true
+  },
+  {
+   "name": "Shopify",
+   "aliases": []
+  },
+  {
+   "name": "WordPress",
+   "aliases": []
+  },
+  {
+   "name": "Drupal",
+   "aliases": []
+  },
+  {
+   "name": "Magento",
+   "aliases": []
+  },
+  {
+   "name": "Salesforce",
+   "aliases": []
+  },
+  {
+   "name": "SAP",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Tableau",
+   "aliases": []
+  },
+  {
+   "name": "Power BI",
+   "aliases": [
+    "powerbi"
+   ]
+  },
+  {
+   "name": "Looker",
+   "aliases": []
+  },
+  {
+   "name": "Metabase",
+   "aliases": []
+  },
+  {
+   "name": "Superset",
+   "aliases": []
+  },
+  {
+   "name": "Excel",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Sidekiq",
+   "aliases": []
+  },
+  {
+   "name": "Resque",
+   "aliases": []
+  },
+  {
+   "name": "Dramatiq",
+   "aliases": []
+  },
+  {
+   "name": "Flyway",
+   "aliases": []
+  },
+  {
+   "name": "Liquibase",
+   "aliases": []
+  },
+  {
+   "name": "Mongoose",
+   "aliases": []
+  },
+  {
+   "name": "Prisma",
+   "aliases": []
+  },
+  {
+   "name": "TypeORM",
+   "aliases": []
+  },
+  {
+   "name": "Sequelize",
+   "aliases": []
+  },
+  {
+   "name": "Knex",
+   "aliases": []
+  },
+  {
+   "name": "GraphQL Apollo",
+   "aliases": []
+  },
+  {
+   "name": "Apollo",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Relay",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "tRPC",
+   "aliases": []
+  },
+  {
+   "name": "Zod",
+   "aliases": []
+  },
+  {
+   "name": "Vuex",
+   "aliases": []
+  },
+  {
+   "name": "Pinia",
+   "aliases": []
+  },
+  {
+   "name": "Vue Router",
+   "aliases": []
+  },
+  {
+   "name": "React Router",
+   "aliases": []
+  },
+  {
+   "name": "Next",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Remix",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Astro",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Parcel",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "esbuild",
+   "aliases": []
+  },
+  {
+   "name": "Babel",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Prettier",
+   "aliases": []
+  },
+  {
+   "name": "Husky",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Lerna",
+   "aliases": []
+  },
+  {
+   "name": "Nx",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Turborepo",
+   "aliases": []
+  },
+  {
+   "name": "Yarn",
+   "aliases": []
+  },
+  {
+   "name": "npm",
+   "aliases": []
+  },
+  {
+   "name": "pnpm",
+   "aliases": []
+  },
+  {
+   "name": "pip",
+   "aliases": []
+  },
+  {
+   "name": "Poetry",
+   "aliases": []
+  },
+  {
+   "name": "Conda",
+   "aliases": []
+  },
+  {
+   "name": "Cargo",
+   "aliases": []
+  },
+  {
+   "name": "Maven",
+   "aliases": []
+  },
+  {
+   "name": "Gradle",
+   "aliases": []
+  },
+  {
+   "name": "CMake",
+   "aliases": []
+  },
+  {
+   "name": "Make",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Docker Swarm",
+   "aliases": [
+    "swarm"
+   ]
+  },
+  {
+   "name": "Podman",
+   "aliases": []
+  },
+  {
+   "name": "containerd",
+   "aliases": []
+  },
+  {
+   "name": "Nomad",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Rancher",
+   "aliases": []
+  },
+  {
+   "name": "OpenShift",
+   "aliases": []
+  },
+  {
+   "name": "Helm Charts",
+   "aliases": []
+  },
+  {
+   "name": "Kustomize",
+   "aliases": []
+  },
+  {
+   "name": "Skaffold",
+   "aliases": []
+  },
+  {
+   "name": "Grafana Loki",
+   "aliases": []
+  },
+  {
+   "name": "Thanos",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Cortex",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Fluentd",
+   "aliases": []
+  },
+  {
+   "name": "Fluent Bit",
+   "aliases": []
+  },
+  {
+   "name": "Telegraf",
+   "aliases": []
+  },
+  {
+   "name": "InfluxDB",
+   "aliases": []
+  },
+  {
+   "name": "TimescaleDB",
+   "aliases": []
+  },
+  {
+   "name": "Redis Streams",
+   "aliases": []
+  },
+  {
+   "name": "Ceph",
+   "aliases": []
+  },
+  {
+   "name": "MinIO",
+   "aliases": []
+  },
+  {
+   "name": "HDFS",
+   "aliases": []
+  },
+  {
+   "name": "Nginx Plus",
+   "aliases": []
+  },
+  {
+   "name": "Caddy",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Varnish",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Squid",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "OIDC",
+   "aliases": []
+  },
+  {
+   "name": "SAML",
+   "aliases": []
+  },
+  {
+   "name": "JWT",
+   "aliases": []
+  },
+  {
+   "name": "Keycloak",
+   "aliases": []
+  },
+  {
+   "name": "Auth0",
+   "aliases": []
+  },
+  {
+   "name": "Okta",
+   "aliases": []
+  },
+  {
+   "name": "Cognito",
+   "aliases": []
+  },
+  {
+   "name": "LDAP",
+   "aliases": []
+  },
+  {
+   "name": "Kerberos",
+   "aliases": []
+  },
+  {
+   "name": "TLS",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "SSL",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "SSH",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "VPN",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "DNS",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "HTTP",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "HTTPS",
+   "aliases": []
+  },
+  {
+   "name": "TCP",
+   "aliases": []
+  },
+  {
+   "name": "UDP",
+   "aliases": []
+  },
+  {
+   "name": "gRPC-Web",
+   "aliases": []
+  },
+  {
+   "name": "WebRTC",
+   "aliases": []
+  },
+  {
+   "name": "OpenGL",
+   "aliases": []
+  },
+  {
+   "name": "Vulkan",
+   "aliases": []
+  },
+  {
+   "name": "CUDA",
+   "aliases": []
+  },
+  {
+   "name": "ROS",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Arduino",
+   "aliases": []
+  },
+  {
+   "name": "Raspberry Pi",
+   "aliases": []
+  },
+  {
+   "name": "FPGA",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Verilog",
+   "aliases": []
+  },
+  {
+   "name": "VHDL",
+   "aliases": []
+  },
+  {
+   "name": "RTOS",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "FreeRTOS",
+   "aliases": []
+  },
+  {
+   "name": "Zephyr",
+   "aliases": [],
+   "case_sensitive": true
+  },
+  {
+   "name": "Ray",
+   "aliases": [],
+   "case_sensitive": true
+  }
+ ]
+}
