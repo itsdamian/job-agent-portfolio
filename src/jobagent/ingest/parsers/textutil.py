@@ -111,3 +111,21 @@ def visible_lines(html: str) -> list[str]:
     text = re.sub(r"<[^>]+>", "", text)
     lines = (clean(html_module.unescape(line)) for line in text.split("\n"))
     return [line for line in lines if line]
+
+
+_ANCHOR = re.compile(r"""(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""")
+
+
+def text_with_links(html: str) -> str:
+    """The visible text of an HTML body with every link written out as ``text [url]``."""
+    stripped = strip_hidden(html)
+    written = _ANCHOR.sub(
+        lambda m: (
+            f"{re.sub(r'<[^>]+>', ' ', m.group(2))} [{html_module.unescape(m.group(1)).strip()}] "
+        ),
+        stripped,
+    )
+    text = re.sub(r"(?i)</?(?:p|td|th|tr|div|h\d|li|table|ul|ol)\b[^>]*>|<br\s*/?>", "\n", written)
+    text = re.sub(r"<[^>]+>", "", text)
+    lines = (clean(html_module.unescape(line)) for line in text.split("\n"))
+    return "\n".join(line for line in lines if line)
