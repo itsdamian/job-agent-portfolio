@@ -157,8 +157,9 @@ def _unknown_capitalised(
     nfkc = unicodedata.normalize("NFKC", text)
     stop = english_stopwords()
     explained = normalize_for_match(f"{source} {organisations}")
+    spellings = {sp for name in known for sp in _spellings(name)}
     known_words = {
-        w for name in (*known, *shaped) for w in re.findall(r"[a-z0-9]+", name.casefold())
+        w for name in (*spellings, *shaped) for w in re.findall(r"[a-z0-9]+", name.casefold())
     }
     unknown = set()
     for match in _CAPITALISED.finditer(nfkc):

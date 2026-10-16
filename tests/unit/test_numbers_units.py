@@ -5,8 +5,8 @@ import pytest
 from jobagent.core.experience import ExperienceItem
 from jobagent.core.validators import Bullet, Context, ResumeDraft
 from jobagent.core.validators.numbers import cjk_quantities
-from jobagent.core.validators.numbers_grounded import numbers_grounded
-from jobagent.core.validators.units import classify, key_hint, word_quantities
+from jobagent.core.validators.numbers_grounded import numbers_grounded, quantities
+from jobagent.core.validators.units import Measure, key_hint, word_quantities
 
 
 def source(text, metrics=None, tags=("python",)):
@@ -104,11 +104,6 @@ def test_the_same_value_for_another_kind_of_thing_is_not(bullet, text):
     assert check(bullet, text), (bullet, text)
 
 
-def test_time_is_one_kind_whatever_the_unit_the_known_limit():
-    # "2 days" grounds "two weeks": units are compared by kind, not converted
-    assert check("Cut it by half in two weeks.", "Cut it by half in 2 days.") == []
-
-
 def test_a_plain_count_is_a_kind_of_its_own():
     assert not blocked("Handled 1,000 events a second.", "Handled 1,000 events a second.")
     assert blocked("Handled 1,000 events a second.", "Waited 1,000 ms for events.")
@@ -162,7 +157,7 @@ def test_the_years_of_the_period_still_count_for_any_kind():
         ("3 times", "multiple"),
         ("3 years", "years"),
         ("3-year", "years"),
-        ("18 months", "years"),
+        ("18 months", "time"),
         ("a team of 3", "people"),
         ("5 engineers", "people"),
         ("5 人", "people"),
@@ -171,23 +166,21 @@ def test_the_years_of_the_period_still_count_for_any_kind():
     ],
 )
 def test_the_unit_of_a_written_number(text, unit):
-    from jobagent.core.experience import scan_numbers
+    (quantity,) = quantities(text, [])
 
-    (quantity,) = scan_numbers(text)
-
-    assert classify(text, quantity) == unit
+    assert quantity.measure.unit == unit
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("twelve engineers", [("twelve", [12.0], "people")]),
-        ("three years", [("three", [3.0], "years")]),
-        ("twenty percent", [("twenty", [20.0], "percent")]),
-        ("twenty-five days", [("twenty-five", [25.0], "time")]),
-        ("a team of five", [("five", [5.0], "people")]),
-        ("tripled it", [("tripled", [3.0], "multiple")]),
-        ("it halved", [("halved", [0.5], "multiple")]),
+        ("twelve engineers", [("twelve", [12.0], Measure("people"))]),
+        ("three years", [("three", [3.0], Measure("years"))]),
+        ("twenty percent", [("twenty", [20.0], Measure("percent"))]),
+        ("twenty-five days", [("twenty-five", [25.0], Measure("time", 86_400.0))]),
+        ("a team of five", [("five", [5.0], Measure("people"))]),
+        ("tripled it", [("tripled", [3.0], Measure("multiple"))]),
+        ("it halved", [("halved", [0.5], Measure("multiple"))]),
         ("one of the best", []),
         ("one service", []),
     ],
@@ -199,13 +192,13 @@ def test_number_words(text, expected):
 @pytest.mark.parametrize(
     ("text", "written", "values", "unit"),
     [
-        ("十分之三", "十分之三", [30.0, 0.3], "percent"),
-        ("約三成", "三", [3.0, 30.0], "percent"),
-        ("百分之三十", "百分之三十", [30.0], "percent"),
-        ("三倍", "三", [3.0], "multiple"),
-        ("五人", "五", [5.0], "people"),
-        ("三年", "三", [3.0], "years"),
-        ("二十秒", "二十", [20.0], "time"),
+        ("十分之三", "十分之三", [30.0, 0.3], Measure("percent")),
+        ("約三成", "三", [3.0, 30.0], Measure("percent")),
+        ("百分之三十", "百分之三十", [30.0], Measure("percent")),
+        ("三倍", "三", [3.0], Measure("multiple")),
+        ("五人", "五", [5.0], Measure("people")),
+        ("三年", "三", [3.0], Measure("years")),
+        ("二十秒", "二十", [20.0], Measure("time", 1.0)),
     ],
 )
 def test_chinese_quantities_carry_their_kind(text, written, values, unit):
@@ -243,3 +236,230 @@ def test_chinese_kinds_must_match_too():
 )
 def test_metric_name_hints(key, hint):
     assert key_hint(key) == hint
+
+
+# --- time: years are their own kind, the rest is compared in seconds ----------
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Ran it for 30 years.", "Ran it for 30 months."),
+        ("Ran it for 30 months.", "Ran it for 30 years."),
+        ("負責 30 年。", "負責 30 個月。"),
+        ("負責 30 個月。", "負責 30 年。"),
+        ("Ran it for 3 years.", "Ran it for 3 weeks."),
+        ("Cut it to 30 s.", "Cut it to 30 ms."),
+        ("Cut it to 30 ms.", "Cut it to 30 seconds."),
+        ("Cut it to 30 minutes.", "Cut it to 30 ms."),
+        ("Done in 2 weeks.", "Done in 2 days."),
+        ("Done in 2 days.", "Done in 2 weeks."),
+        ("Done in 3 months.", "Done in 3 days."),
+        ("Done in 10 hours.", "Done in 20 hours."),
+        ("Done in 20 hours.", "Done in 10 hours."),
+    ],
+)
+def test_different_durations_do_not_ground_each_other(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Done in 24 hours.", "Done in 1 day."),
+        ("Done in 1 day.", "Done in 24 hours."),
+        ("Done in 90 minutes.", "Done in 1.5 hours."),
+        ("Done in 2 weeks.", "Done in 14 days."),
+        ("Done in 10 hours.", "Done in 12 hours."),  # within a factor of 1.5
+        ("Done in 10 hours.", "Done in 15 hours."),  # exactly 1.5
+        ("Done in 1 minute.", "Done in 60 seconds."),
+        ("Done in 3 years.", "Done in three years."),
+        ("負責 3 年。", "Ran it for 3 years."),
+        ("Done in 2 months.", "Done in 2 months."),
+        ("Done in 1.2 s.", "Done in 1200 ms."),
+    ],
+)
+def test_the_same_duration_in_other_units_is_grounded(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+def test_the_tolerance_ends_beyond_one_and_a_half():
+    assert check("Done in 10 hours.", "Done in 15 hours.") == []
+    assert check("Done in 10 hours.", "Done in 15.5 hours.")
+
+
+# --- rates keep their denominator ----------
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Handled 1,000 events per minute.", "Handled 1,000 events per second."),
+        ("Handled 1,000 events per second.", "Handled 1,000 events per minute."),
+        ("Handled 1,000 events a day.", "Handled 1,000 events per hour."),
+        ("Handled 1,000 events per second.", "Handled 1,000 events."),
+        ("每分鐘處理 1,000 筆。", "每秒處理 1,000 筆。"),
+        ("Handled 1,000 events/min.", "Handled 1,000 events/s."),
+    ],
+)
+def test_a_rate_with_another_denominator_is_not_grounded(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Handled 1,000 events per second.", "Handled 1,000 events per second."),
+        ("Handled 1,000 events/s.", "Handled 1,000 events per second."),
+        ("Handled 1,000 events a second.", "Handled 1,000 events per sec."),
+        ("Handled 1,000 events per hour.", "Handled 1,000 events every hour."),
+        ("Handled 1,000 events.", "Handled 1,000 events per second."),  # says less: not blamed
+        ("每秒處理 1,000 筆。", "Handled 1,000 events per second."),
+    ],
+)
+def test_the_same_rate_is_grounded(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+def test_a_metric_named_for_a_time_unit_grounds_the_same_duration_in_any_unit():
+    metrics = {"latency_ms": 30}
+
+    assert check("Cut it to 30 ms.", "Cut latency.", metrics) == []
+    assert check("Cut it to 0.03 seconds.", "Cut latency.", metrics) == []
+    assert check("Cut it to 30 seconds.", "Cut latency.", metrics)
+    assert check("Cut it to 30 minutes.", "Cut latency.", metrics)
+
+
+# --- magnitudes always scale, in both directions ----------
+
+
+@pytest.mark.parametrize(
+    "bullet",
+    [
+        "Served 10M customers.",
+        "Served 10 million customers.",
+        "Served 10 billion customers.",
+        "Served 10 M customers.",
+        "Served 10B customers.",
+        "Served 10 thousand customers.",
+        "Served 10k customers.",
+        "Served 10K customers.",
+        "服務 10 萬名客戶。",
+        "服務 10 億名客戶。",
+        "服務十萬名客戶。",
+    ],
+)
+def test_a_magnitude_does_not_fall_back_to_the_unscaled_number(bullet):
+    assert blocked(bullet, "Served 10 customers.", {"customers": 10})
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Served 10 customers.", "Served 10M customers."),
+        ("Served 10 customers.", "Served 10 million customers."),
+        ("Served 10 customers.", "Served 10k customers."),
+        ("Served 10 customers.", "服務 10 萬名客戶。"),
+        ("Served 10 customers.", "Served 10 billion customers."),
+    ],
+)
+def test_the_unscaled_number_does_not_ground_a_scaled_source(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Served 10M customers.", "Served 10 million customers."),
+        ("Served 10 million customers.", "Served 10M customers."),
+        ("Served 10 million customers.", "Served 10,000,000 customers."),
+        ("Served 10,000,000 customers.", "Served 10M customers."),
+        ("Served 10k customers.", "Served 10 thousand customers."),
+        ("Served 10 thousand customers.", "Served 10,000 customers."),
+        ("Served 1.5 million customers.", "Served 1,500,000 customers."),
+        ("Served 2B customers.", "Served 2 billion customers."),
+        ("服務 3 萬名客戶。", "Served 30,000 customers."),
+        ("服務三萬名客戶。", "Served 30k customers."),
+        ("服務三億名客戶。", "Served 300 million customers."),
+        ("Served 30,000 customers.", "服務 3 萬名客戶。"),
+    ],
+)
+def test_the_scaled_values_are_compared(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+def test_a_lower_case_m_after_a_space_is_not_a_million():
+    from jobagent.core.validators.numbers_grounded import quantities
+
+    (quantity,) = quantities("a 10 m cable", [])
+
+    assert quantity.candidates == [10.0]
+
+
+def test_a_chinese_magnitude_is_compared_in_both_directions():
+    assert check("服務 3 人。", "服務 3 萬人。")
+    assert check("服務 3 萬人。", "服務 3 人。")
+    assert check("服務 3 億人。", "服務 3 萬人。")
+
+
+# --- money ----------
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Saved $30k a year.", "Served 30k users."),
+        ("Served 30k users.", "Saved $30k a year."),
+        ("Saved NT$30,000.", "Served 30,000 users."),
+        ("Saved USD 30,000.", "Served 30,000 users."),
+        ("Saved 30,000 元。", "Served 30,000 users."),
+        ("Saved 30 percent.", "Saved $30."),
+        ("Saved $30.", "Saved 30 percent."),
+        ("節省三萬元。", "服務三萬名客戶。"),
+        ("服務三萬名客戶。", "節省三萬元。"),
+    ],
+)
+def test_money_is_its_own_kind(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Saved $30k.", "Saved $30,000."),
+        ("Saved NT$30,000.", "Saved 30,000 TWD."),
+        ("Saved USD 30,000.", "Saved US$30k."),
+        ("Saved 30,000 dollars.", "Saved $30k."),
+        ("節省三萬元。", "Saved NT$30,000."),
+        ("節省 30,000 元。", "節省新台幣三萬元。"),
+        ("Saved SGD 5,000 a month.", "Saved S$5,000 per month."),
+        ("Saved $5,000 a month.", "Saved $5,000 per month."),
+    ],
+)
+def test_the_same_amount_in_the_same_currency_kind_is_grounded(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+def test_a_money_rate_keeps_its_denominator():
+    assert check("Saved $5,000 a year.", "Saved $5,000 per month.")
+
+
+# --- tech: Postgres ----------
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Tuned Postgres.", "Tuned PostgreSQL."),
+        ("Tuned PostgreSQL.", "Tuned Postgres."),
+        ("Tuned psql queries.", "Tuned PostgreSQL."),
+        ("Tuned PostgreSQL.", "Tuned postgres for search."),
+    ],
+)
+def test_postgres_and_postgresql_are_the_same_technology(bullet, text):
+    from jobagent.core.validators.tech_grounded import tech_grounded
+
+    item = source(text=text, tags=("python",))
+    draft = ResumeDraft(bullets=(Bullet(text=bullet, source_item_ids=("src-item",)),))
+
+    assert tech_grounded(draft, {"src-item": item}, Context()) == []

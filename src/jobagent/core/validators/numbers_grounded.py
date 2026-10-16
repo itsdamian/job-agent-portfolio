@@ -9,9 +9,11 @@ period count as known numbers. Chinese numerals (三年, 兩百人, 百分之三
 number words (twelve engineers, three years, twenty percent, team of five) and multiples
 (doubled, tripled, halved) are read too.
 
-A number is compared with its unit: percent, time (ms, seconds, hours ...), multiple (3x, 3倍),
-years, people, or a plain count (see ``units``). "team of 3" does not ground "3 years", and
-"30 ms" does not ground "30%".
+A number is compared with what it measures (see ``units``): percent, time (compared in seconds,
+within a factor of 1.5), multiple, years, people, money or a plain count, and a rate keeps its
+denominator. A magnitude always scales: "10M" and "10 million" are 10,000,000 and never 10, in
+the bullet and in the source alike, so "10 customers" does not ground "10M" and "10M" does not
+ground "10".
 """
 
 import math
@@ -24,7 +26,16 @@ from jobagent.core.experience import ExperienceItem, scan_numbers
 
 from .numbers import cjk_quantities
 from .types import Context, Finding, ResumeDraft, SourceItems, cited_items
-from .units import UnitClass, classify, key_hint, word_quantities
+from .units import (
+    SCALE_GLUED,
+    TIME_TOLERANCE,
+    Measure,
+    classify,
+    key_measure,
+    magnitude_after,
+    same_measure,
+    word_quantities,
+)
 
 NAME = "numbers_grounded"
 
@@ -33,32 +44,42 @@ NAME = "numbers_grounded"
 class Quantity:
     written: str
     candidates: list[float]
-    unit: UnitClass
+    measure: Measure
+
+    @property
+    def unit(self) -> str:
+        return self.measure.unit
 
 
 @dataclass(frozen=True, slots=True)
 class Known:
     value: float
-    units: frozenset[str] | None  # None: any kind of thing
+    measure: Measure | None  # None: a metric that says nothing about its kind (any kind)
+    loose: bool = False  # from a metric: the time unit and the rate are not written down
 
 
 def quantities(text: str, tags: list[str]) -> list[Quantity]:
     folded = unicodedata.normalize("NFKC", text)
-    found = [
-        Quantity(q.written, q.candidates, classify(folded, q))
-        for q in scan_numbers(folded, tags=tags)
-    ]
-    found += [Quantity(w, v, u) for w, v, u in cjk_quantities(folded)]
-    found += [Quantity(w, v, u) for w, v, u in word_quantities(folded)]
+    found = []
+    for q in scan_numbers(folded, tags=tags):
+        factor, end = magnitude_after(folded, q.end, q.unit)
+        values, glued = q.candidates, q.unit
+        if q.unit in SCALE_GLUED:
+            values, glued = [q.candidates[-1]], ""  # 10k, 3萬: the scaled value only
+        elif factor != 1.0:
+            values, glued = [c * factor for c in q.candidates], ""  # 10 million, 10 M
+        found.append(Quantity(q.written, values, classify(folded, q.start, end, glued)))
+    found += [Quantity(w, v, m) for w, v, m in cjk_quantities(folded)]
+    found += [Quantity(w, v, m) for w, v, m in word_quantities(folded)]
     return found
 
 
-def _metric_values(metrics: Mapping[str, Any]) -> list[tuple[float, UnitClass | None]]:
-    values: list[tuple[float, UnitClass | None]] = []
+def _metric_values(metrics: Mapping[str, Any]) -> list[tuple[float, Measure | None]]:
+    values: list[tuple[float, Measure | None]] = []
     for key, value in metrics.items():
         for entry in value if isinstance(value, list) else [value]:
             if isinstance(entry, int | float) and not isinstance(entry, bool):
-                values.append((float(entry), key_hint(key)))
+                values.append((float(entry), key_measure(key)))
     return values
 
 
@@ -66,25 +87,36 @@ def known_quantities(item: ExperienceItem) -> list[Known]:
     """What an item states: its text (with kinds), its metrics (kind from the same value in the
     text, else from the metric's name, else any) and the years of its period (any kind)."""
     from_text = quantities(item.text, item.tags)
-    known = [Known(c, frozenset({q.unit})) for q in from_text for c in q.candidates]
+    known = [Known(c, q.measure) for q in from_text for c in q.candidates]
     for value, hint in _metric_values(item.metrics):
-        units = {q.unit for q in from_text for c in q.candidates if math.isclose(c, value)}
-        if hint:
-            units.add(hint)
-        known.append(Known(value, frozenset(units) if units else None))
+        written = [q.measure for q in from_text for c in q.candidates if math.isclose(c, value)]
+        measures = written or ([hint] if hint else [])
+        if measures:
+            known.extend(Known(value, m, loose=not written) for m in measures)
+        else:
+            known.append(Known(value, None))
     known.extend(
         Known(float(d.year), None) for d in (item.period_start, item.period_end) if d is not None
     )
     return known
 
 
+def _same_value(bullet: Quantity, candidate: float, known: Known) -> bool:
+    if bullet.measure.unit == "time" and known.measure is not None:
+        if bullet.measure.seconds and known.measure.seconds:
+            a, b = candidate * bullet.measure.seconds, known.value * known.measure.seconds
+            low, high = sorted((a, b))
+            return low > 0 and high / low <= TIME_TOLERANCE
+    return math.isclose(candidate, known.value, rel_tol=1e-9, abs_tol=1e-9)
+
+
 def _grounded(quantity: Quantity, known: list[Known]) -> bool:
-    return any(
-        math.isclose(candidate, k.value, rel_tol=1e-9, abs_tol=1e-9)
-        and (k.units is None or quantity.unit in k.units)
-        for candidate in quantity.candidates
-        for k in known
-    )
+    for k in known:
+        if k.measure is not None and not same_measure(quantity.measure, k.measure, loose=k.loose):
+            continue
+        if any(_same_value(quantity, c, k) for c in quantity.candidates):
+            return True
+    return False
 
 
 def numbers_grounded(draft: ResumeDraft, items: SourceItems, context: Context) -> list[Finding]:
