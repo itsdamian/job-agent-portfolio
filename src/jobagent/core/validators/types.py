@@ -20,13 +20,26 @@ class Bullet(BaseModel):
     source_item_ids: tuple[str, ...] = ()
 
 
+class RoleHeading(BaseModel):
+    """One entry of the experience section as printed: its title line and its dates."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    organisation: str | None = None
+    period: str | None = None  # as printed: "2021 - 2023", "2024 - Present"
+
+
 class ResumeDraft(BaseModel):
-    """The bullets of a resume and its Technical Skills line (skills have no source ids)."""
+    """The bullets of a resume, its Technical Skills line (skills have no source ids), the headline
+    under the name and the experience entries. The last two are empty when the draft has none."""
 
     model_config = ConfigDict(frozen=True)
 
     bullets: tuple[Bullet, ...]
     skills: tuple[str, ...] = ()
+    headline: str | None = None
+    roles: tuple[RoleHeading, ...] = ()
 
 
 # The experience items the draft may cite, by id (the caller leaves out what must stay hidden).
@@ -40,6 +53,11 @@ class Context:
     # Keywords of the posting's hard requirements, for keyword_coverage.
     hard_keywords: tuple[str, ...] = ()
     min_keyword_coverage: float = 0.7
+    # The job description (None: not known, the rules that need it stay silent), and which part of
+    # the career the resume shows ("recent_only" from ``recent_since`` on, or "full_history").
+    jd_text: str | None = None
+    career_window: Literal["recent_only", "full_history"] | None = None
+    recent_since: int = 2024
 
 
 @dataclass(frozen=True, slots=True)

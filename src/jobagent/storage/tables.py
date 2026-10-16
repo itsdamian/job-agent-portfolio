@@ -175,3 +175,12 @@ job_screening = Table(
     Column("screen_version", Text, nullable=False),
     Column("created_at", DateTime(timezone=True)),
 )
+
+rule = Table(
+    "rule",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("description", Text, nullable=False),
+    Column("check_fn", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+)
