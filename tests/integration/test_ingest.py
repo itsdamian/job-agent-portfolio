@@ -851,6 +851,7 @@ import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
+from alert_fixtures import expected as fixture_labels  # noqa: E402
 from alert_fixtures import raw as fixture_raw  # noqa: E402
 
 from jobagent.ingest.registry import default_registry  # noqa: E402
@@ -894,3 +895,49 @@ def test_the_work_mode_of_imported_alert_jobs_is_readable_by_the_screening(db_ur
             assert (written, work_mode(posting.facts)) in by_snippet, written
         else:
             assert work_mode(posting.facts) is None
+
+
+def test_the_real_parsers_import_the_daily_mails_end_to_end(db_url, engine, store):
+    mails = [
+        fixture_email("indeed_01.eml", "ffff0001"),  # one job, with a job key
+        fixture_email("indeed_04.eml", "ffff0002"),  # a sponsored link: no job key
+        fixture_email("linkedin_alert_01.eml", "ffff0003"),  # 10 cards, one listed twice
+        fixture_email("linkedin_applied_02.eml", "ffff0004"),  # applied + 3 similar
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails), registry=default_registry())
+
+    labels = fixture_labels()
+    digest = labels["linkedin_alert_01.eml"]["jobs"]
+    digest_ids = {j["job_id"] for j in digest}
+    assert len(digest) == 10 and len(digest_ids) == 9
+    assert result.status == "succeeded" and result.emails_processed == 4
+    statuses = {
+        r["gmail_message_id"]: r["parse_status"] for r in rows(engine, "SELECT * FROM alert_email")
+    }
+    assert set(statuses.values()) == {"parsed"}  # the applied card is not a defect
+    # 1 + 1 + 9 (the twice-listed job counts once) + 3 (the applied one is not imported)
+    assert rows(engine, "SELECT count(*) AS n FROM job_posting")[0]["n"] == 14
+    assert result.new_jobs == 14 and result.duplicate_jobs == 1
+    linkedin = result.source_stats["sources"]["linkedin"]
+    assert linkedin["already_applied"] == 1 and linkedin["emails"] == 2
+    indeed_rows = rows(
+        engine, "SELECT source_job_id, url FROM job_posting WHERE source = 'indeed' ORDER BY id"
+    )
+    assert indeed_rows[0]["source_job_id"] == labels["indeed_01.eml"]["jobs"][0]["job_id"]
+    assert indeed_rows[1]["source_job_id"] is None  # keyed by the link instead
+    snippets = rows(engine, "SELECT snippet FROM job_posting WHERE source = 'indeed' ORDER BY id")
+    assert all(r["snippet"] for r in snippets)  # the description preview
+
+
+def test_importing_the_same_real_mails_again_creates_nothing(db_url, engine, store):
+    mails = [
+        fixture_email("linkedin_alert_02.eml", "ffff0010"),
+        fixture_email("indeed_02.eml", "ffff0011"),
+    ]
+    run(db_url, engine, store, Mailbox(mails), registry=default_registry())
+
+    again = run(db_url, engine, store, Mailbox(mails), registry=default_registry())
+
+    assert again.new_jobs == 0 and again.emails_processed == 0  # the emails were seen before
+    assert rows(engine, "SELECT count(*) AS n FROM job_posting")[0]["n"] == 7
