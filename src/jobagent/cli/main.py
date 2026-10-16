@@ -1,19 +1,26 @@
-"""jobagent command-line entry point."""
+"""jobagent command-line entry point.
+
+Commands import the service they use inside the command: `jobagent config check` (the container's
+healthcheck) and `--help` must not load SQLAlchemy, Alembic, the Gmail client and the other
+libraries behind the other commands, which takes seconds on a slow disk.
+"""
 
 import sys
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from jobagent.services import database, experience, gmail, preference
 from jobagent.settings import (
     SettingsError,
     load_experience_settings,
     load_gmail_settings,
     load_settings,
 )
+
+if TYPE_CHECKING:
+    from jobagent.services import preference
 
 app = typer.Typer(help="Personal job-search agent.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect configuration.", no_args_is_help=True)
@@ -50,7 +57,10 @@ def config_check() -> None:
     typer.echo("Configuration OK")
 
 
-_DB_ERRORS = (SettingsError, database.InvalidDatabaseURLError, database.DatabaseCommandError)
+def _db_errors() -> tuple[type[Exception], ...]:
+    from jobagent.services import database
+
+    return (SettingsError, database.InvalidDatabaseURLError, database.DatabaseCommandError)
 
 
 def _fail(message: str) -> typer.Exit:
@@ -61,10 +71,12 @@ def _fail(message: str) -> typer.Exit:
 @db_app.command("upgrade")
 def db_upgrade(revision: str = typer.Argument("head", help="Target revision.")) -> None:
     """Apply migrations up to REVISION (default: head)."""
+    from jobagent.services import database
+
     try:
         database.upgrade(revision)
         now = database.current_revision()
-    except _DB_ERRORS as exc:
+    except _db_errors() as exc:
         raise _fail(str(exc)) from None
     typer.echo(f"Database at revision {now}")
 
@@ -72,10 +84,12 @@ def db_upgrade(revision: str = typer.Argument("head", help="Target revision.")) 
 @db_app.command("downgrade")
 def db_downgrade(revision: str = typer.Argument(..., help="Target revision, e.g. base.")) -> None:
     """Revert migrations down to REVISION."""
+    from jobagent.services import database
+
     try:
         database.downgrade(revision)
         now = database.current_revision()
-    except _DB_ERRORS as exc:
+    except _db_errors() as exc:
         raise _fail(str(exc)) from None
     typer.echo(f"Database at revision {now or 'base'}")
 
@@ -83,9 +97,11 @@ def db_downgrade(revision: str = typer.Argument(..., help="Target revision, e.g.
 @db_app.command("current")
 def db_current() -> None:
     """Print the database's current revision."""
+    from jobagent.services import database
+
     try:
         revision = database.current_revision()
-    except _DB_ERRORS as exc:
+    except _db_errors() as exc:
         raise _fail(str(exc)) from None
     typer.echo(revision or "base")
 
@@ -98,6 +114,8 @@ def experience_lint(
     ] = None,
 ) -> None:
     """Check the experience YAML files and list every problem."""
+    from jobagent.services import experience
+
     try:
         settings = load_experience_settings()
     except SettingsError as exc:
@@ -122,6 +140,8 @@ def experience_import(
     ] = None,
 ) -> None:
     """Lint the experience YAML, then sync it into the database (one transaction)."""
+    from jobagent.services import experience
+
     try:
         settings = load_settings()
         result = experience.import_experience(directory or settings.experience_dir, settings)
@@ -142,11 +162,14 @@ def experience_import(
     )
 
 
-_PREFERENCE_ERRORS = (
-    SettingsError,
-    preference.PreferenceDatabaseError,
-    preference.PreferenceChangedError,
-)
+def _preference_errors() -> tuple[type[Exception], ...]:
+    from jobagent.services import preference
+
+    return (
+        SettingsError,
+        preference.PreferenceDatabaseError,
+        preference.PreferenceChangedError,
+    )
 
 
 def _stdin_is_interactive() -> bool:
@@ -154,7 +177,7 @@ def _stdin_is_interactive() -> bool:
     return sys.stdin.isatty()
 
 
-def _fail_preference_file(exc: preference.PreferenceFileError) -> typer.Exit:
+def _fail_preference_file(exc: "preference.PreferenceFileError") -> typer.Exit:
     for problem in exc.problems:
         typer.echo(f"error: {exc.path}: {problem}", err=True)
     return _fail(str(exc))
@@ -172,6 +195,8 @@ def preference_init(
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask before overwriting.")] = False,
 ) -> None:
     """Initialize job_preference from the YAML file when the database has none."""
+    from jobagent.services import preference
+
     try:
         settings = load_settings()
         source = file or settings.preference_file
@@ -196,7 +221,7 @@ def preference_init(
             result = preference.init_preference(settings, path=source)
     except preference.PreferenceFileError as exc:
         raise _fail_preference_file(exc) from None
-    except _PREFERENCE_ERRORS as exc:
+    except _preference_errors() as exc:
         raise _fail(str(exc)) from None
     if result.status == "initialized":
         typer.echo(f"Initialized job_preference from {source}.")
@@ -217,9 +242,11 @@ def preference_init(
 @preference_app.command("show")
 def preference_show() -> None:
     """Print the preferences stored in the database, as YAML."""
+    from jobagent.services import preference
+
     try:
         current = preference.get_preference(load_settings())
-    except _PREFERENCE_ERRORS as exc:
+    except _preference_errors() as exc:
         raise _fail(str(exc)) from None
     if current is None:
         typer.echo("No preferences in the database yet; run `jobagent preference init`.")
@@ -239,6 +266,8 @@ def experience_search(
     ] = False,
 ) -> None:
     """Hybrid search over active experience items (full-text + vector, RRF)."""
+    from jobagent.services import experience
+
     try:
         settings = load_settings()
         hits = experience.search(settings, query, tags=tag, k=k, include_private=include_private)
@@ -262,6 +291,8 @@ def experience_search(
 @gmail_app.command("auth")
 def gmail_auth() -> None:
     """Authorise read-only (gmail.readonly) access in your browser and store the token."""
+    from jobagent.services import gmail
+
     try:
         gmail.authorize(load_gmail_settings())
     except (SettingsError, gmail.GmailError) as exc:

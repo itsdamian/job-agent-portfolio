@@ -19,8 +19,6 @@ from pydantic import (
     field_validator,
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError
 
 ENV_PREFIX = "JOBAGENT_"
 _DB_SCHEMES = ("postgresql", "postgres", "postgresql+psycopg")
@@ -119,7 +117,11 @@ class Settings(ExperienceSettings):
     @field_validator("database_url")
     @classmethod
     def _database_url_parses(cls, value: str) -> str:
-        # Messages must never include the URL: it carries the password.
+        # Messages must never include the URL: it carries the password. SQLAlchemy is loaded here,
+        # not at import time: `jobagent --help` and `jobagent version` never need it.
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.exc import ArgumentError
+
         try:
             url = make_url(value)
         except (ValueError, ArgumentError):

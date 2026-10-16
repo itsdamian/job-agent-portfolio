@@ -18,19 +18,17 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import getaddresses
-from typing import Any
-
-import httplib2
-import requests
-from google.auth.exceptions import GoogleAuthError, RefreshError, TransportError
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
-from oauthlib.oauth2.rfc6749.errors import OAuth2Error
+from typing import TYPE_CHECKING, Any
 
 from jobagent.settings import GMAIL_LABEL
 from jobagent.storage.files import FileStore, FileStoreError, KeyNotFoundError
+
+if TYPE_CHECKING:
+    from google.auth.exceptions import RefreshError
+    from google.oauth2.credentials import Credentials
+
+# The Google client libraries are imported where they are used: loading them takes seconds on a
+# slow disk (a container), and only a run that really talks to Gmail needs them.
 
 SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
 TOKEN_KEY = "gmail_token.json"
@@ -209,12 +207,15 @@ def _signing_domain(header_d: str | None, header_i: str | None) -> str | None:
 # --- credentials ---------------------------------------------------------------------------
 
 
-def credentials_from_token(token_json: str | bytes) -> Credentials:
+def credentials_from_token(token_json: str | bytes) -> "Credentials":
     """Credentials from an authorised-user token JSON, refusing anything but gmail.readonly.
 
     Errors are raised outside the ``except`` blocks so the parser's exception (it holds the
     token text) is on neither ``__cause__`` nor ``__context__``.
     """
+    from google.auth.exceptions import GoogleAuthError
+    from google.oauth2.credentials import Credentials
+
     retry = "run `jobagent gmail auth`"
     info: object = None
     failure: GmailAuthError | None = None
@@ -247,7 +248,7 @@ def credentials_from_token(token_json: str | bytes) -> Credentials:
     return credentials
 
 
-def load_credentials(*, token_json: str | None, store: FileStore) -> Credentials:
+def load_credentials(*, token_json: str | None, store: FileStore) -> "Credentials":
     """The env-provided token if set, else the one in the file store."""
     if token_json:
         return credentials_from_token(token_json)
@@ -264,16 +265,24 @@ def load_credentials(*, token_json: str | None, store: FileStore) -> Credentials
     return credentials_from_token(data)
 
 
-def build_service(credentials: Credentials) -> Any:
+def build_service(credentials: "Credentials") -> Any:
     """The Gmail API client. Bundled discovery documents: building it needs no network."""
+    from googleapiclient.discovery import build
+
     return build("gmail", "v1", credentials=credentials, cache_discovery=False)
 
 
 def run_auth_flow(client_secret_file: str, store: FileStore) -> None:
     """Desktop OAuth: open the browser, ask for gmail.readonly only, store the token."""
-    flow: InstalledAppFlow | None = None
+    import requests
+    from oauthlib.oauth2.rfc6749.errors import OAuth2Error
+
+    flow_class = globals().get("InstalledAppFlow")  # tests put a stand-in here
+    if flow_class is None:
+        from google_auth_oauthlib.flow import InstalledAppFlow as flow_class
+    flow = None
     try:
-        flow = InstalledAppFlow.from_client_secrets_file(client_secret_file, scopes=list(SCOPES))
+        flow = flow_class.from_client_secrets_file(client_secret_file, scopes=list(SCOPES))
     except (OSError, ValueError, KeyError):
         pass
     if flow is None:
@@ -502,6 +511,10 @@ def _from_headers(meta: dict[str, Any]) -> list[str] | None:
 
 def _execute(request: Any) -> dict[str, Any]:
     """Run one API request, turning every failure into a GmailError without leaking bodies."""
+    import httplib2
+    from google.auth.exceptions import RefreshError, TransportError
+    from googleapiclient.errors import HttpError
+
     failure: Exception | None = None
     try:
         result = request.execute(num_retries=API_RETRIES)
@@ -542,7 +555,7 @@ def _execute(request: Any) -> dict[str, Any]:
 _SERVER_SIDE_ERRORS = frozenset({"server_error", "temporarily_unavailable", "internal_failure"})
 
 
-def _token_was_rejected(exc: RefreshError) -> bool:
+def _token_was_rejected(exc: "RefreshError") -> bool:
     """True only when the token endpoint answered with a JSON OAuth error that blames the
     credentials (invalid_grant, invalid_client ...). Anything else, including a non-JSON body
     of any status, a retryable failure and a server_error, is trouble on Google's side."""
@@ -578,3 +591,13 @@ def _decode_raw(value: object) -> bytes | None:
     except (binascii.Error, ValueError):
         return None
     return data or None
+
+
+def __getattr__(name: str) -> Any:
+    """``InstalledAppFlow`` stays reachable as a module attribute (tests replace it) without
+    importing google_auth_oauthlib when the module is loaded."""
+    if name == "InstalledAppFlow":
+        from google_auth_oauthlib.flow import InstalledAppFlow
+
+        return InstalledAppFlow
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
