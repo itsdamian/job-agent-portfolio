@@ -44,7 +44,11 @@ _EXTRA = re.compile(
     r"^(?:apply with resume (?:&|and) profile|easy apply|be an early applicant|actively "
     r"(?:recruiting|hiring)|this company is actively hiring|fast growing|top applicant|promoted"
     r"|\d+ (?:school alumni|alumni|connections?|people (?:clicked|applied)[^\n]*)"
-    r"|使用履歷與個人檔案應徵|一鍵應徵|簡單申請|搶先應徵|積極招募中|成長快速"
+    r"|viewed|verified|saved|applied|new|reposted|closed|expired"
+    r"|(?:posted|viewed|saved|applied|reposted)\s+"
+    r"(?:\d+\s+\w+\s+ago|on\s[^\n]*|today|yesterday|just now)"
+    r"|\d+\s+(?:minutes?|hours?|days?|weeks?|months?)\s+ago"
+    r"|使用履歷與個人檔案應徵|一鍵應徵|簡單申請|搶先應徵|積極招募中|成長快速|已查看|已儲存|已應徵|新職缺"
     r"|\d+\s*位(?:校友|人脈|聯絡人)[^\n]*)$",
     re.IGNORECASE,
 )
@@ -120,12 +124,17 @@ _NAME_LIKE = re.compile(
 
 
 def _looks_like_place(location: str) -> bool:
-    """A comma, a country / city / region word, or a short run of capitalised words. Not
-    "Fast growing", "6 connections", "Top applicant" or a sentence."""
+    """A comma, a country / city / region word, or a run of two to four capitalised words
+    ("Jurong West"). A single word must be a known place: "Viewed", "Verified", "New" and the
+    like are capitalised too. Not "Fast growing", "6 connections" or a sentence."""
     return (
         "," in location
         or _PLACE_WORDS.search(location) is not None
-        or (_NAME_LIKE.fullmatch(location) is not None and not any(c.isdigit() for c in location))
+        or (
+            " " in location
+            and _NAME_LIKE.fullmatch(location) is not None
+            and not any(c.isdigit() for c in location)
+        )
     )
 
 
