@@ -68,9 +68,7 @@ def ingest_status(engine: Engine) -> IngestStatus:
 
 
 def import_is_running(engine: Engine) -> bool:
-    """True if another process holds the import's advisory lock right now."""
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        if repo.try_lock(conn):
-            repo.unlock(conn)
-            return False
-        return True
+    """True if a session holds the import's advisory lock right now. Only looks: the lock is
+    never taken, so this cannot make a starting import fail to get it."""
+    with engine.connect() as conn:
+        return repo.is_locked(conn)
