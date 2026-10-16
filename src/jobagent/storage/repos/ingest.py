@@ -28,6 +28,24 @@ def unlock(conn: Connection) -> None:
     conn.execute(text("SELECT pg_advisory_unlock(hashtext(:name))"), {"name": LOCK_NAME})
 
 
+def is_locked(conn: Connection, name: str = LOCK_NAME) -> bool:
+    """Does any session hold the import's advisory lock? Looked up in ``pg_locks``: the lock is
+    never taken, so asking cannot make a starting import (the 06:30 run, the watchdog) fail
+    its own ``try_lock``. ``pg_advisory_lock(bigint)`` stores the high half of the key in
+    ``classid`` and the low half in ``objid`` (``objsubid`` 1 marks the one-argument form)."""
+    return bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                "AND objsubid = 1 "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND ((classid::bigint << 32) | objid::bigint) = hashtext(:name)::bigint)"
+            ),
+            {"name": name},
+        ).scalar_one()
+    )
+
+
 def fail_stale_runs(conn: Connection, now: datetime) -> int:
     """Runs still marked running while we hold the lock were interrupted (crash, kill)."""
     result = conn.execute(
