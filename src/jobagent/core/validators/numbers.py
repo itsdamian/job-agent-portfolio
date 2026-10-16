@@ -44,15 +44,32 @@ def cjk_value(numeral: str) -> int | None:
     return total + section + digit
 
 
-def cjk_numbers(text: str) -> list[tuple[str, list[float]]]:
-    """Quantities written in Chinese numerals, as (as written, candidate values).
+_MEASURE_CLASS = {
+    "年": "years", "個月": "years", "倍": "multiple", "人": "people", "位": "people",
+    "名": "people", "成": "percent", "%": "percent", "天": "time", "週": "time", "周": "time",
+    "小時": "time", "分鐘": "time", "秒": "time",
+}  # fmt: skip
+_FRACTION = re.compile(rf"([{_NUMERAL}]+)分之([{_NUMERAL}]+)")
+
+
+def cjk_quantities(text: str) -> list[tuple[str, list[float], str]]:
+    """Quantities written in Chinese numerals as (as written, candidate values, unit class).
+
+    The class is "percent", "time", "multiple", "years", "people" or "count". 三成 is 3 tenths:
+    30 percent (and 3); 十分之三 is 30 percent (and 0.3); 百分之三十 is 30 percent.
     ``text`` should already be NFKC-normalised."""
-    found: list[tuple[str, list[float]]] = []
+    found: list[tuple[str, list[float], str]] = []
     taken: list[tuple[int, int]] = []
     for match in _PERCENT.finditer(text):
         value = cjk_value(match.group(1))
         if value is not None:
-            found.append((match.group(0), [float(value)]))
+            found.append((match.group(0), [float(value)], "percent"))
+            taken.append(match.span())
+    for match in _FRACTION.finditer(text):
+        denominator, numerator = cjk_value(match.group(1)), cjk_value(match.group(2))
+        if denominator and numerator is not None:
+            ratio = numerator / denominator
+            found.append((match.group(0), [ratio * 100, ratio], "percent"))
             taken.append(match.span())
     for match in _RUN.finditer(text):
         if any(start <= match.start() < end for start, end in taken):
@@ -70,5 +87,12 @@ def cjk_numbers(text: str) -> list[tuple[str, list[float]]]:
             continue
         if measure == "年" and len(numeral) == 4 and all(c in _DIGITS for c in numeral):
             continue  # 二零二四年: a calendar year
-        found.append((numeral, [float(value)]))
+        unit_class = _MEASURE_CLASS.get(measure or "", "count")
+        candidates = [float(value)] + ([float(value * 10)] if measure == "成" else [])
+        found.append((numeral, candidates, unit_class))
     return found
+
+
+def cjk_numbers(text: str) -> list[tuple[str, list[float]]]:
+    """Quantities written in Chinese numerals, as (as written, candidate values)."""
+    return [(written, values) for written, values, _ in cjk_quantities(text)]

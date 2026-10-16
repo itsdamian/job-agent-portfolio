@@ -42,7 +42,7 @@ def test_an_empty_numeral_has_no_value():
 def test_quantities_are_found(text, written, value):
     found = cjk_numbers(text)
 
-    assert (written, [float(value)]) in found
+    assert any(w == written and float(value) in values for w, values in found)
 
 
 @pytest.mark.parametrize(

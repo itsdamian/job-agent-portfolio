@@ -11,7 +11,7 @@ _MARKER = re.compile(
     r"\bin[\s-]progress\b|\bongoing\b|\bcurrently\b|\bpresently\b|\bunderway\b|\bwip\b"
     r"|\bworking\s+on\b|\bin\s+development\b|\bunder\s+development\b|\bbeing\s+(?:built|developed)\b"
     r"|\bactively\s+(?:building|developing)\b|\bto\s+present\b|[-–—]\s*present\b"
-    r"|進行中|開發中|建置中|實作中|規劃中|研發中|籌備中|持續進行|目前|現正|正在|尚未完成|未完成",
+    r"|進行中|開發中|建置中|實作中|規劃中|研發中|籌備中|持續進行|目前(?!為止|爲止)|現正|正在|尚未完成|未完成",
     re.IGNORECASE,
 )
 

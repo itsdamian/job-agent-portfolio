@@ -214,10 +214,28 @@ def _looks_like_year(text: str, match: re.Match[str], max_year: int) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Scanned:
+    """One quantity found in text, with where it stands (the text is NFKC-normalised)."""
+
+    written: str
+    candidates: list[float]
+    start: int
+    end: int
+    unit: str  # the letters or sign glued to the number ("ms", "x", "%", "k"), lower case
+
+
 def numbers_in_text(
     text: str, *, tags: Collection[str] = (), max_year: int | None = None
 ) -> list[tuple[str, list[float]]]:
-    """Quantities in ``text`` as (as written, candidate values).
+    """Quantities in ``text`` as (as written, candidate values); see ``scan_numbers``."""
+    return [(q.written, q.candidates) for q in scan_numbers(text, tags=tags, max_year=max_year)]
+
+
+def scan_numbers(
+    text: str, *, tags: Collection[str] = (), max_year: int | None = None
+) -> list[Scanned]:
+    """Quantities in ``text`` with their positions.
 
     Skipped: ordinals (1st), the 24/7 idiom, years in a year-like context, and dotted
     versions right after one of ``tags`` (``Python 3.12`` when tags include python). An
@@ -250,14 +268,14 @@ def numbers_in_text(
         if match.group("den"):
             denominator = float(match.group("den"))
             if denominator == 0:
-                found.append((written, []))
+                found.append(Scanned(written, [], match.start(), match.end(), unit))
                 continue
             candidates = [value / denominator, value / denominator * 100]
         else:
             candidates = [value]
             if unit in _SCALE:
                 candidates.append(value * _SCALE[unit])
-        found.append((written, candidates))
+        found.append(Scanned(written, candidates, match.start(), match.end(), unit))
     return found
 
 
