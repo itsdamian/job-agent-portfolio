@@ -157,7 +157,7 @@ def _unknown_capitalised(
     nfkc = unicodedata.normalize("NFKC", text)
     stop = english_stopwords()
     explained = normalize_for_match(f"{source} {organisations}")
-    spellings = {sp for name in known for sp in _spellings(name)}
+    spellings = {sp for name in known for sp in spellings_of(name)}
     known_words = {
         w for name in (*spellings, *shaped) for w in re.findall(r"[a-z0-9]+", name.casefold())
     }
@@ -187,7 +187,7 @@ def tech_grounded(draft: ResumeDraft, items: SourceItems, context: Context) -> l
         grounded = technologies_in(f"{source} {organisations}", lenient=True)
         named = technologies_in(bullet.text)
         ungrounded = sorted(named - grounded)
-        explained = {sp.casefold() for name in named for sp in _spellings(name)}
+        explained = {sp.casefold() for name in named for sp in spellings_of(name)}
         shaped = sorted(
             token
             for token in shaped_like_technologies(bullet.text)
@@ -223,7 +223,7 @@ def tech_grounded(draft: ResumeDraft, items: SourceItems, context: Context) -> l
     return findings
 
 
-def _spellings(name: str) -> tuple[str, ...]:
+def spellings_of(name: str) -> tuple[str, ...]:
     for term in (*tech_terms(), *tech_catalog()):
         if term.name == name:
             return term.spellings
