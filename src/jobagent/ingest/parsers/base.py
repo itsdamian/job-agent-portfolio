@@ -7,7 +7,11 @@ import picks one by the sender's domain; a source without a parser goes to the L
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
+
+# Why the email shows a job: a job-alert match, a "similar jobs" suggestion, a saved job, or the
+# job the user has just applied to. The import does not create a posting for an applied one.
+ListedAs = Literal["alert", "similar", "saved", "applied"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +24,7 @@ class AlertJob:
     location: str | None = None
     salary_text: str | None = None
     snippet: str | None = None
+    listed_as: ListedAs = "alert"
 
 
 @dataclass(frozen=True, slots=True)

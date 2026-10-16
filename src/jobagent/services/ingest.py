@@ -181,18 +181,21 @@ def _process_email(
     version = f"{parser.name}@{parser.version}" if parser else "none"
     prepared: list[repo.NewPosting] = []
     dropped = 0
+    applied = 0  # jobs the user has already applied to: nothing to import, not a parse defect
     failed = parser is None
     if parser is not None:
         try:
             body = read_alert(email.raw)
             parsed = parser.parse(body.html, body.text)
             jobs, dropped = list(parsed.jobs), int(parsed.dropped)
+            applied = sum(1 for j in jobs if getattr(j, "listed_as", None) == "applied")
+            jobs = [j for j in jobs if getattr(j, "listed_as", None) != "applied"]
             prepared = _prepare(jobs, source_name)
             dropped += len(jobs) - len(prepared)
         except Exception:  # EmlError, a parser bug, data of the wrong shape: this email fails
             failed = True
-            prepared, dropped = [], 0
-    if failed or not prepared:
+            prepared, dropped, applied = [], 0, 0
+    if failed or not (prepared or applied):
         status = "failed"
     else:
         status = "partial" if dropped else "parsed"
@@ -229,14 +232,16 @@ def _process_email(
     tally.emails += 1
     tally.new_jobs += new
     tally.duplicate_jobs += duplicate
-    tally.dropped_jobs += dropped
+    tally.dropped_jobs += dropped + applied
     counter = tally.source(source_name)
     counter["emails"] += 1
     counter[status] += 1
     counter["jobs"] += len(prepared)
     counter["new_jobs"] += new
     counter["duplicate_jobs"] += duplicate
-    counter["dropped_jobs"] += dropped
+    counter["dropped_jobs"] += dropped + applied
+    if applied:
+        counter["already_applied"] += applied
 
 
 def _prepare(jobs: Sequence[AlertJob], source_name: str) -> list[repo.NewPosting]:
