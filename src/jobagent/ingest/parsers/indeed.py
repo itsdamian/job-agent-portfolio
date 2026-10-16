@@ -83,15 +83,36 @@ def _html_card(html: str) -> tuple[list[str], str | None]:
     return above[-3:], preview
 
 
-def _html_link(html: str) -> str | None:
-    """The href of the "View job" button (a link nobody can see is not the card's link)."""
+def _html_links(html: str) -> list[tuple[int, str]]:
+    """(position, href) of every visible "View job" link (a link nobody can see is not the
+    card's link)."""
+    visible = strip_hidden(html)
+    found = []
     for match in re.finditer(
-        r"""<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>(.*?)</a>""", strip_hidden(html), re.S | re.I
+        r"""<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>(.*?)</a>""", visible, re.S | re.I
     ):
-        label = clean(html_module.unescape(re.sub(r"<[^>]+>", "", match.group(2)))).strip("​ ")
+        label = clean(html_module.unescape(re.sub(r"<[^>]+>", "", match.group(2)))).strip("\u200b ")
         if re.fullmatch(r"(?i)view job|查看職缺|查看工作", label):
-            return html_module.unescape(match.group(1))
-    return None
+            found.append((match.start(), html_module.unescape(match.group(1))))
+    return found
+
+
+def _html_link(html: str) -> str | None:
+    """The "View job" link closest to the card (the description preview sits right under it):
+    an email may carry more than one, and the first is not always the card's."""
+    links = _html_links(html)
+    if not links:
+        return None
+    visible = strip_hidden(html)
+    anchor = None
+    for marker in (r"job description preview", r"職缺說明預覽", r"職位說明預覽"):
+        hit = re.search(marker, visible, re.I)
+        if hit:
+            anchor = hit.start()
+            break
+    if anchor is None:
+        return links[0][1]
+    return min(links, key=lambda link: abs(link[0] - anchor))[1]
 
 
 class IndeedParser:
@@ -123,4 +144,6 @@ class IndeedParser:
                 return ParseResult([], 1)
             title, company, location = html_lines
             return ParseResult([AlertJob(title, company, url, location or None, None, preview)])
-        return ParseResult([], 0)
+        # No readable card: a "View job" link without one is a card we could not read (counted),
+        # an email with neither simply has no job in it.
+        return ParseResult([], 1 if html and _html_links(html) else 0)
