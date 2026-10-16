@@ -28,7 +28,7 @@ from .numbers import cjk_quantities
 from .types import Context, Finding, ResumeDraft, SourceItems, cited_items
 from .units import (
     SCALE_GLUED,
-    TIME_TOLERANCE,
+    UNIT_TOLERANCE,
     Measure,
     classify,
     key_measure,
@@ -102,17 +102,41 @@ def known_quantities(item: ExperienceItem) -> list[Known]:
 
 
 def _same_value(bullet: Quantity, candidate: float, known: Known) -> bool:
-    if bullet.measure.unit == "time" and known.measure is not None:
-        if bullet.measure.seconds and known.measure.seconds:
-            a, b = candidate * bullet.measure.seconds, known.value * known.measure.seconds
-            low, high = sorted((a, b))
-            return low > 0 and high / low <= TIME_TOLERANCE
+    """The same amount: a time in the same unit must be the same number, in another unit it is
+    converted first (2% apart at most); a rate is compared per second; 12 months are 1 year."""
+    bm, km = bullet.measure, known.measure
+    if km is None:
+        return math.isclose(candidate, known.value, rel_tol=1e-9, abs_tol=1e-9)
+    if {bm.unit, km.unit} == {"years", "time"}:
+        return _years_and_months(bm, candidate, km, known.value)
+    if bm.unit == "time" and bm.seconds and km.seconds and bm.seconds != km.seconds:
+        a, b = candidate * bm.seconds, known.value * km.seconds
+        return math.isclose(a, b, rel_tol=UNIT_TOLERANCE)
+    if not known.loose and bm.per and km.per:
+        return math.isclose(candidate / bm.per, known.value / km.per, rel_tol=1e-6)
     return math.isclose(candidate, known.value, rel_tol=1e-9, abs_tol=1e-9)
+
+
+_MONTH = 2_592_000.0
+
+
+def _years_and_months(bm: Measure, value: float, km: Measure, known_value: float) -> bool:
+    """Exactly 12 months to the year: "18 months" is "1.5 years"; nothing else crosses."""
+    if bm.unit == "years" and km.unit == "time" and km.seconds == _MONTH:
+        return math.isclose(value * 12, known_value, rel_tol=1e-9)
+    if bm.unit == "time" and bm.seconds == _MONTH and km.unit == "years":
+        return math.isclose(value, known_value * 12, rel_tol=1e-9)
+    return False
 
 
 def _grounded(quantity: Quantity, known: list[Known]) -> bool:
     for k in known:
-        if k.measure is not None and not same_measure(quantity.measure, k.measure, loose=k.loose):
+        crossing = k.measure is not None and {quantity.unit, k.measure.unit} == {"years", "time"}
+        if (
+            k.measure is not None
+            and not crossing
+            and not same_measure(quantity.measure, k.measure, loose=k.loose)
+        ):
             continue
         if any(_same_value(quantity, c, k) for c in quantity.candidates):
             return True

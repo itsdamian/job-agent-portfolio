@@ -6,7 +6,7 @@ Only a numeral that is clearly a quantity counts: it must stand before a countin
 
 import re
 
-from .units import Measure, money_follows, rate_denominator
+from .units import Measure, money_after, rate_denominator
 
 _DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6,
            "七": 7, "八": 8, "九": 9}  # fmt: skip
@@ -53,7 +53,7 @@ _MEASURE = {
     "成": Measure("percent"), "%": Measure("percent"), "天": Measure("time", 86_400.0),
     "週": Measure("time", 604_800.0), "周": Measure("time", 604_800.0),
     "小時": Measure("time", 3_600.0), "分鐘": Measure("time", 60.0), "秒": Measure("time", 1.0),
-    "元": Measure("money"), "塊": Measure("money"),
+    "元": Measure("money", currency="TWD"), "塊": Measure("money", currency="TWD"),
 }  # fmt: skip
 _ROLE = re.compile(
     r"(?:工程師|成員|開發者|開發人員|同事|員工|設計師|分析師|主管|經理|實習生|夥伴|組員)"
@@ -104,10 +104,11 @@ def cjk_quantities(text: str) -> list[tuple[str, list[float], Measure]]:
         if measure in ("位", "名") and _ROLE.match(text, match.end()):
             kind = Measure("people")  # 三位工程師; 三萬名客戶 counts customers
         if kind is None:
-            kind = Measure("money" if money_follows(text, match.end()) else "count")
+            currency = money_after(text, match.end())
+            kind = Measure("money", currency=currency) if currency else Measure("count")
         rate = rate_denominator(text, match.start(), match.end())
         if rate is not None and kind.unit in ("count", "money"):
-            kind = Measure(kind.unit, None, rate)
+            kind = Measure(kind.unit, None, rate, kind.currency)
         candidates = [float(value)] + ([float(value * 10)] if measure == "成" else [])
         found.append((numeral, candidates, kind))
     return found

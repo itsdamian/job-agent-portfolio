@@ -270,8 +270,6 @@ def test_different_durations_do_not_ground_each_other(bullet, text):
         ("Done in 1 day.", "Done in 24 hours."),
         ("Done in 90 minutes.", "Done in 1.5 hours."),
         ("Done in 2 weeks.", "Done in 14 days."),
-        ("Done in 10 hours.", "Done in 12 hours."),  # within a factor of 1.5
-        ("Done in 10 hours.", "Done in 15 hours."),  # exactly 1.5
         ("Done in 1 minute.", "Done in 60 seconds."),
         ("Done in 3 years.", "Done in three years."),
         ("負責 3 年。", "Ran it for 3 years."),
@@ -283,9 +281,78 @@ def test_the_same_duration_in_other_units_is_grounded(bullet, text):
     assert check(bullet, text) == [], (bullet, text)
 
 
-def test_the_tolerance_ends_beyond_one_and_a_half():
-    assert check("Done in 10 hours.", "Done in 15 hours.") == []
-    assert check("Done in 10 hours.", "Done in 15.5 hours.")
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Cut it to 140 ms.", "Cut it to 100 ms."),
+        ("Cut it to 100 ms.", "Cut it to 140 ms."),
+        ("Done in 14 days.", "Done in 10 days."),
+        ("Done in 10 days.", "Done in 14 days."),
+        ("Cut it to 40 ms.", "Cut it to 60 ms."),
+        ("Cut it to 60 ms.", "Cut it to 40 ms."),
+        ("Done in 10 hours.", "Done in 12 hours."),
+        ("Done in 10 hours.", "Done in 15 hours."),
+        ("Done in 2 minutes.", "Done in 3 minutes."),
+        ("Done in 1 hour.", "Done in 80 minutes."),
+        ("Done in 1 hour.", "Done in 89 minutes."),
+        ("Done in 80 minutes.", "Done in 1 hour."),
+        ("Done in 2 weeks.", "Done in 20 days."),
+        ("Done in 2 weeks.", "Done in 21 days."),
+        ("Done in 1 day.", "Done in 30 hours."),
+    ],
+)
+def test_the_same_unit_needs_the_same_number_and_another_unit_a_near_exact_one(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Done in 1 hour.", "Done in 59 minutes."),  # 1.7% apart: rounding, not a different claim
+        ("Done in 7 days.", "Done in 1 week."),
+        ("Done in 1.2 s.", "Done in 1200 ms."),
+        ("Done in 3 years.", "Done in 3 years."),
+    ],
+)
+def test_conversion_across_units_allows_two_percent(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+def test_the_two_percent_edge():
+    assert check("Done in 1 hour.", "Done in 61 minutes.") == []  # 1.67%
+    assert check("Done in 1 hour.", "Done in 62 minutes.")  # 3.3%
+
+
+# --- twelve months are a year, nothing else crosses ----------
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Ran it for 2 years.", "Ran it for 24 months."),
+        ("Ran it for 24 months.", "Ran it for 2 years."),
+        ("Ran it for 1.5 years.", "Ran it for 18 months."),
+        ("Ran it for 18 months.", "Ran it for 1.5 years."),
+        ("負責 2 年。", "Ran it for 24 months."),
+        ("Ran it for 24 個月。".replace("24 個月。", "24 months."), "負責 2 年。"),
+    ],
+)
+def test_twelve_months_are_exactly_one_year(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Ran it for 30 years.", "Ran it for 30 months."),
+        ("Ran it for 2 years.", "Ran it for 25 months."),
+        ("Ran it for 2 years.", "Ran it for 104 weeks."),
+        ("Ran it for 2 years.", "Ran it for 730 days."),
+        ("Ran it for 25 months.", "Ran it for 2 years."),
+    ],
+)
+def test_nothing_else_crosses_between_years_and_other_durations(bullet, text):
+    assert check(bullet, text), (bullet, text)
 
 
 # --- rates keep their denominator ----------
@@ -300,6 +367,8 @@ def test_the_tolerance_ends_beyond_one_and_a_half():
         ("Handled 1,000 events per second.", "Handled 1,000 events."),
         ("每分鐘處理 1,000 筆。", "每秒處理 1,000 筆。"),
         ("Handled 1,000 events/min.", "Handled 1,000 events/s."),
+        ("Handled 301,000 events per minute.", "Handled 5,000 events per second."),
+        ("Handled 5,000 events per minute.", "Handled 5,000 events per second."),
     ],
 )
 def test_a_rate_with_another_denominator_is_not_grounded(bullet, text):
@@ -315,6 +384,9 @@ def test_a_rate_with_another_denominator_is_not_grounded(bullet, text):
         ("Handled 1,000 events per hour.", "Handled 1,000 events every hour."),
         ("Handled 1,000 events.", "Handled 1,000 events per second."),  # says less: not blamed
         ("每秒處理 1,000 筆。", "Handled 1,000 events per second."),
+        ("Handled 300,000 events per minute.", "Handled 5,000 events per second."),
+        ("Handled 5,000 events/s.", "Handled 300,000 events per minute."),
+        ("Handled 120 events per hour.", "Handled 2 events per minute."),
     ],
 )
 def test_the_same_rate_is_grounded(bullet, text):
@@ -437,6 +509,47 @@ def test_money_is_its_own_kind(bullet, text):
     ],
 )
 def test_the_same_amount_in_the_same_currency_kind_is_grounded(bullet, text):
+    assert check(bullet, text) == [], (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Saved NT$30,000.", "Saved US$30,000."),
+        ("Saved US$30,000.", "Saved NT$30,000."),
+        ("Saved USD 30,000.", "Saved TWD 30,000."),
+        ("Saved SGD 30,000.", "Saved USD 30,000."),
+        ("Saved S$30,000.", "Saved NT$30,000."),
+        ("Saved $30,000.", "Saved NT$30,000."),
+        ("Saved NT$30,000.", "Saved $30,000."),
+        ("Saved $30,000.", "Saved S$30,000."),
+        ("Saved 30,000 元。".replace("。", "."), "Saved US$30,000."),
+        ("節省三萬元。", "Saved 美金三萬."),
+        ("Saved 30,000 美金.", "Saved NT$30,000."),
+        ("Saved EUR 30,000.", "Saved GBP 30,000."),
+        ("Saved RMB 30,000.", "Saved NT$30,000."),
+    ],
+)
+def test_different_currencies_do_not_ground_each_other(bullet, text):
+    assert check(bullet, text), (bullet, text)
+
+
+@pytest.mark.parametrize(
+    ("bullet", "text"),
+    [
+        ("Saved $30,000.", "Saved US$30,000."),
+        ("Saved US$30,000.", "Saved $30,000."),
+        ("Saved $30,000.", "Saved USD 30,000."),
+        ("Saved USD 30,000.", "Saved 30,000 美金."),
+        ("Saved NT$30,000.", "Saved 30,000 元."),
+        ("Saved NT$30,000.", "Saved 台幣 30,000."),
+        ("節省 30,000 元。", "Saved TWD 30,000."),
+        ("Saved SGD 30,000.", "Saved S$30,000."),
+        ("Saved 30,000 dollars.", "Saved $30,000."),
+        ("Saved ¥30,000.", "Saved ¥30,000."),
+    ],
+)
+def test_the_same_currency_group_grounds_the_amount(bullet, text):
     assert check(bullet, text) == [], (bullet, text)
 
 

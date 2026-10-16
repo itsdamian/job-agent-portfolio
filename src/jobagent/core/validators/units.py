@@ -6,9 +6,12 @@ of thing*, read from the words around the number in English and Chinese:
 
 - ``percent``, ``multiple`` (3x, 3倍, tripled), ``people``, ``money`` ($, NT$, USD, 元 ...),
   ``years`` (years, 年: only that), a plain ``count``;
-- ``time``: ms, seconds, minutes, hours, days, weeks, months. They are compared in seconds, within
-  a factor of 1.5, so "24 hours" is "1 day" and "30 ms" is neither "30 s" nor "30 minutes";
-- a rate keeps its denominator: "per second" is not "per minute".
+- ``time``: ms, seconds, minutes, hours, days, weeks, months. The same unit must give the same
+  number ("10 days" is not "14 days"); another unit is converted first and may differ by 2%
+  ("24 hours" is "1 day", "30 ms" is neither "30 s" nor "30 minutes"). 12 months are 1 year;
+- a rate keeps its denominator and is compared per second: "5,000/s" is "300,000 per minute";
+- money keeps its currency: NT$ / TWD / 元, US$ / USD / 美金, S$ / SGD ... are different; a bare
+  "$" is the same as USD and nothing else.
 
 Magnitudes (k, M, B, thousand, million, billion, 萬, 億) always scale the number, in the bullet and
 in the source alike: "10M" is 10,000,000, never 10.
@@ -24,7 +27,7 @@ from typing import Literal
 
 UnitClass = Literal["percent", "time", "multiple", "years", "people", "money", "count"]
 
-TIME_TOLERANCE = 1.5  # two durations within this factor are the same
+UNIT_TOLERANCE = 0.02  # durations in different units are the same within 2%
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,7 @@ class Measure:
     unit: UnitClass
     seconds: float | None = None  # time: seconds in one unit (ms 0.001, day 86400 ...)
     per: float | None = None  # a rate: seconds in its denominator ("per minute" 60)
+    currency: str | None = None  # money: TWD, USD, SGD ... or "$" (a bare dollar sign)
 
 
 _SECONDS_OF = {
@@ -55,16 +59,23 @@ _PEOPLE = (
     r"staff|employees?|colleagues?|teammates?|interns?|reports|researchers?|scientists?|"
     r"contributors?|reviewers?|testers?|folks|headcount"
 )
-_MONEY_BEFORE = re.compile(
-    r"(?:nt\s?\$|us\s?\$|s\s?\$|a\s?\$|hk\s?\$|\$|€|£|¥|￥|usd|twd|ntd|sgd|jpy|eur|gbp|rmb|cny|aud|hkd|"
-    r"nt|新台幣|新台币|台幣|台币|美金|美元|人民幣|人民币|日圓|日元)\s*$",
-    re.I,
+# Currency words and signs, most specific first; the code is what two amounts must share.
+_CURRENCIES: tuple[tuple[str, str], ...] = (
+    (r"nt\s?\$|ntd|twd|新台幣|新台币|台幣|台币|元|塊|块|圓", "TWD"),
+    (r"us\s?\$|usd|美金|美元", "USD"),
+    (r"s\s?\$|sgd", "SGD"),
+    (r"a\s?\$|aud", "AUD"),
+    (r"hk\s?\$|hkd", "HKD"),
+    (r"€|eur", "EUR"),
+    (r"£|gbp", "GBP"),
+    (r"jpy|日圓|日元", "JPY"),
+    (r"rmb|cny|人民幣|人民币", "CNY"),
+    (r"¥|￥", "¥"),
+    (r"\$|dollars?|bucks", "$"),
 )
-_MONEY_AFTER = re.compile(
-    r"\s*(?:dollars?|bucks|usd|twd|ntd|sgd|jpy|eur|gbp|rmb|cny|aud|hkd|元|塊|块|圓|美金|美元|台幣|台币|"
-    r"新台幣|新台币|人民幣|人民币|日圓|日元|萬元|万元)",
-    re.I,
-)
+_CURRENCY_ALT = "|".join(f"(?P<c{i}>{pattern})" for i, (pattern, _) in enumerate(_CURRENCIES))
+_MONEY_BEFORE = re.compile(rf"(?:{_CURRENCY_ALT})\s*$", re.I)
+_MONEY_AFTER = re.compile(rf"\s*(?:{_CURRENCY_ALT}|萬元|万元)", re.I)
 _CJK_ROLE = "工程師|成員|開發者|開發人員|同事|員工|設計師|分析師|主管|經理|實習生|夥伴|組員"
 _AFTER: tuple[tuple[UnitClass, re.Pattern[str]], ...] = (
     (
@@ -125,9 +136,26 @@ def seconds_of(unit: str) -> float:
     return _SECONDS_OF[unit.lower()]
 
 
-def money_follows(text: str, end: int) -> bool:
-    """A currency word right after the number: "30 dollars", "三萬元"."""
-    return _MONEY_AFTER.match(text, end) is not None
+def _code(match: re.Match[str] | None) -> str | None:
+    if match is None:
+        return None
+    for index, (_, code) in enumerate(_CURRENCIES):
+        if match.group(f"c{index}"):
+            return code
+    return "TWD"  # 萬元
+
+
+def money_after(text: str, end: int) -> str | None:
+    """The currency code of a currency word right after the number ("30 dollars", "三萬元"), or
+    None."""
+    return _code(_MONEY_AFTER.match(text, end))
+
+
+def compatible_currencies(a: str | None, b: str | None) -> bool:
+    """Same currency; a bare "$" and "USD" are the same, but never NT$ or S$."""
+    if a == b:
+        return True
+    return {a, b} == {"$", "USD"}
 
 
 def magnitude_after(text: str, end: int, glued: str) -> tuple[float, int]:
@@ -163,8 +191,9 @@ def classify(text: str, start: int, end: int, glued: str) -> Measure:
     if known is not None:
         return Measure(known.unit, known.seconds, rate_denominator(text, start, end))
     before = text[max(0, start - 8) : start]
-    if _MONEY_BEFORE.search(before) or _MONEY_AFTER.match(text, end):
-        return Measure("money", None, rate_denominator(text, start, end))
+    currency = _code(_MONEY_BEFORE.search(before)) or money_after(text, end)
+    if currency:
+        return Measure("money", None, rate_denominator(text, start, end), currency)
     if _TEAM_OF.search(text[max(0, start - 24) : start]):
         return Measure("people")
     after = text[end : end + 30]
@@ -294,16 +323,14 @@ def key_hint(key: str) -> UnitClass | None:
 
 
 def same_measure(bullet: Measure, known: Measure, *, loose: bool) -> bool:
-    """Do the two numbers count the same kind of thing (units and rate denominators)? A bullet
-    that states a rate must match the source's rate; one that leaves it out is not blamed.
-    ``loose``: ``known`` comes from a metric, whose time unit and rate are not written down."""
+    """Do the two numbers count the same kind of thing (kind, currency, whether a rate)? A
+    bullet that states a rate must match a source that states one; one that leaves it out is not
+    blamed. The values are compared by the caller. ``loose``: ``known`` comes from a metric, whose
+    currency, time unit and rate are not written down."""
     if bullet.unit != known.unit:
         return False
-    if loose or bullet.per is None:
-        return True  # a bullet that leaves the denominator out says less than the source
-    return known.per is not None and _within(bullet.per, known.per)
-
-
-def _within(a: float, b: float) -> bool:
-    low, high = sorted((a, b))
-    return low > 0 and high / low <= TIME_TOLERANCE
+    if loose:
+        return True
+    if bullet.unit == "money" and not compatible_currencies(bullet.currency, known.currency):
+        return False
+    return bullet.per is None or known.per is not None
