@@ -77,11 +77,10 @@ services:
     healthcheck:
       # Fails if the JOBAGENT_* environment does not form a valid configuration.
       test: ["CMD", "jobagent", "config", "check"]
-      interval: 60s
-      # Importing the CLI (Gmail / Google client libraries) takes ~15 s on Docker Desktop.
-      timeout: 60s
+      interval: 30s
+      timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 5s
 
   migrate:
     # One-shot: brings the database schema up to date (idempotent) before api and worker start.
