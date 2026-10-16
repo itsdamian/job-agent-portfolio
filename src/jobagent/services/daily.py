@@ -9,6 +9,8 @@ from sqlalchemy import Engine
 
 from jobagent.ingest.gmail import GmailError
 from jobagent.ingest.parsers.base import ParserRegistry
+from jobagent.ingest.parsers.fallback import PROMPT_NAME as ALERT_FALLBACK_PROMPT
+from jobagent.ingest.parsers.fallback import LLMFallbackParser
 from jobagent.ingest.registry import default_registry
 from jobagent.ingest.source import MailSource
 from jobagent.llm.base import LLMError, LLMProvider
@@ -52,12 +54,17 @@ def build_daily_deps(
     settings: Settings, llm_settings: LLMSettings, gmail_settings: GmailSettings
 ) -> DailyDeps:
     """The real mailbox, parsers, file store, models and embedder, from the environment."""
+    provider = build_provider(llm_settings)
+    library = prompt_library(llm_settings)
+    fallback = LLMFallbackParser(
+        provider, library.load(ALERT_FALLBACK_PROMPT), model=llm_settings.small_model
+    )
     return DailyDeps(
         make_source=lambda: build_gmail_client(gmail_settings),
-        registry=default_registry(),
+        registry=default_registry(fallback),
         store=LocalFileStore(settings.data_dir),
-        provider=build_provider(llm_settings),
-        library=prompt_library(llm_settings),
+        provider=provider,
+        library=library,
         embedder=embedder_from_settings(settings),
     )
 

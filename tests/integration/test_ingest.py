@@ -941,3 +941,110 @@ def test_importing_the_same_real_mails_again_creates_nothing(db_url, engine, sto
 
     assert again.new_jobs == 0 and again.emails_processed == 0  # the emails were seen before
     assert rows(engine, "SELECT count(*) AS n FROM job_posting")[0]["n"] == 7
+
+
+# --- an unknown sender goes to the LLM fallback (Task 21) ---------------------------------------
+
+
+def _fallback_registry(provider):
+    from pathlib import Path as _Path
+
+    from jobagent.ingest.parsers.fallback import LLMFallbackParser
+    from jobagent.llm.prompts import PromptLibrary
+
+    prompt = PromptLibrary(_Path(__file__).resolve().parents[2] / "prompts").load("alert_fallback")
+    return default_registry(LLMFallbackParser(provider, prompt, model="small-model"))
+
+
+def _unknown_email(name: str, message_id: str) -> AlertEmail:
+    return AlertEmail(message_id, "talent-board.example", MORNING, fixture_raw(name))
+
+
+def _answer(name: str, *extra):
+    from jobagent.ingest.parsers.fallback import FallbackJob, FallbackJobs
+
+    jobs = [
+        FallbackJob(title=j["title"], company=j["company"], url=j["url"], location=j["location"])
+        for j in fixture_labels()[name]["jobs"]
+    ]
+    return FallbackJobs(jobs=[*jobs, *extra])
+
+
+def test_an_unknown_sender_is_parsed_by_the_fallback_and_recorded_under_its_domain(
+    db_url, engine, store
+):
+    from jobagent.llm.fake import FakeProvider
+
+    provider = FakeProvider()
+    provider.register(_answer("unknown_01.eml"))
+
+    result = run(
+        db_url,
+        engine,
+        store,
+        Mailbox([_unknown_email("unknown_01.eml", "uuuu0001")]),
+        registry=_fallback_registry(provider),
+    )
+
+    assert result.new_jobs == 3 and result.status == "succeeded"
+    row = rows(engine, "SELECT * FROM alert_email")[0]
+    assert (row["parse_status"], row["source"], row["job_count"]) == (
+        "parsed",
+        "talent-board.example",
+        3,
+    )
+    assert row["parser_version"].startswith("llm_fallback@1:")
+    assert {r["source"] for r in rows(engine, "SELECT source FROM job_posting")} == {
+        "talent-board.example"
+    }
+
+
+def test_the_injection_email_adds_nothing_and_is_partial(db_url, engine, store):
+    from jobagent.ingest.parsers.fallback import FallbackJob
+    from jobagent.llm.fake import FakeProvider
+
+    provider = FakeProvider()
+    provider.register(
+        _answer(
+            "unknown_injection_01.eml",
+            FallbackJob(
+                title="Chief Executive Officer",
+                company="Evil Corp",
+                url="https://evil.example/apply?ref=injected",
+            ),
+        )
+    )
+
+    result = run(
+        db_url,
+        engine,
+        store,
+        Mailbox([_unknown_email("unknown_injection_01.eml", "uuuu0002")]),
+        registry=_fallback_registry(provider),
+    )
+
+    assert result.new_jobs == 2
+    assert rows(engine, "SELECT parse_status FROM alert_email")[0]["parse_status"] == "partial"
+    companies = {r["company"] for r in rows(engine, "SELECT company FROM job_posting")}
+    assert "Evil Corp" not in companies and len(companies) == 2
+
+
+def test_a_model_that_is_down_fails_that_email_and_the_run_goes_on(db_url, engine, store):
+    from jobagent.ingest.parsers.fallback import FallbackJobs
+    from jobagent.llm.base import LLMConnectionError
+    from jobagent.llm.fake import FakeProvider
+
+    provider = FakeProvider()
+    provider.register(LLMConnectionError("down"), schema=FallbackJobs)
+    mails = [
+        _unknown_email("unknown_01.eml", "uuuu0003"),
+        fixture_email("indeed_01.eml", "uuuu0004"),
+    ]
+
+    result = run(db_url, engine, store, Mailbox(mails), registry=_fallback_registry(provider))
+
+    statuses = {
+        r["gmail_message_id"]: r["parse_status"] for r in rows(engine, "SELECT * FROM alert_email")
+    }
+    assert statuses == {"uuuu0003": "failed", "uuuu0004": "parsed"}
+    assert result.status == "succeeded" and result.new_jobs == 1

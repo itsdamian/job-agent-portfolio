@@ -57,4 +57,7 @@ class ParserRegistry:
         for parser in self._parsers:
             if parser.matches(sender_domain):
                 return parser
-        return self._fallback
+        if self._fallback is None:
+            return None
+        bind = getattr(self._fallback, "for_domain", None)  # a fallback that knows the domain
+        return bind(sender_domain) if callable(bind) else self._fallback
