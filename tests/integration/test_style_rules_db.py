@@ -56,14 +56,14 @@ def test_a_switched_off_or_reworded_builtin_is_left_alone(engine):
     rules.sync_builtin_rules(engine)
     with engine.begin() as conn:
         conn.execute(
-            text("UPDATE rule SET enabled = false, description = 'mine' WHERE id = 'no-em-dash'")
+            text("UPDATE rule SET enabled = false, description = 'mine' WHERE id = 'no_em_dash'")
         )
 
     rules.sync_builtin_rules(engine)
 
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT description, enabled FROM rule WHERE id = 'no-em-dash'")
+            text("SELECT description, enabled FROM rule WHERE id = 'no_em_dash'")
         ).one()
     assert (row.description, row.enabled) == ("mine", False)
 
@@ -76,29 +76,29 @@ def test_start_up_passes_with_the_builtins_and_with_an_empty_table(engine):
 
 def test_an_enabled_rule_without_a_function_stops_the_start_and_names_it(engine):
     rules.sync_builtin_rules(engine)
-    add(engine, "my-rule", "no_such_function")
+    add(engine, "my_rule", "no_such_function")
 
     with pytest.raises(rules.UnknownRuleFunctionError) as caught:
         rules.ensure_rules(engine)
 
-    assert caught.value.missing == {"my-rule": "no_such_function"}
+    assert caught.value.missing == {"my_rule": "no_such_function"}
     message = str(caught.value)
-    assert "my-rule" in message and "no_such_function" in message
+    assert "my_rule" in message and "no_such_function" in message
 
 
 def test_several_missing_functions_are_all_reported(engine):
-    add(engine, "a-rule", "gone_one")
-    add(engine, "b-rule", "gone_two")
-    add(engine, "c-rule", "no_em_dash")
+    add(engine, "a_rule", "gone_one")
+    add(engine, "b_rule", "gone_two")
+    add(engine, "c_rule", "no_em_dash")
 
     with pytest.raises(rules.UnknownRuleFunctionError) as caught:
         rules.verify_rules(engine)
 
-    assert caught.value.missing == {"a-rule": "gone_one", "b-rule": "gone_two"}
+    assert caught.value.missing == {"a_rule": "gone_one", "b_rule": "gone_two"}
 
 
 def test_a_disabled_rule_without_a_function_is_not_a_problem(engine):
-    add(engine, "old-rule", "removed_long_ago", enabled=False)
+    add(engine, "old_rule", "removed_long_ago", enabled=False)
 
     rules.ensure_rules(engine)
 
@@ -128,7 +128,7 @@ def test_only_enabled_rules_run(engine):
 
     both = rules.run_enabled_style_rules(engine, draft, {}, context)
     with engine.begin() as conn:
-        conn.execute(text("UPDATE rule SET enabled = false WHERE id = 'no-em-dash'"))
+        conn.execute(text("UPDATE rule SET enabled = false WHERE id = 'no_em_dash'"))
     without_dash = rules.run_enabled_style_rules(engine, draft, {}, context)
     with engine.begin() as conn:
         conn.execute(text("UPDATE rule SET enabled = false"))
@@ -145,3 +145,91 @@ def test_running_the_rules_refuses_a_table_with_a_missing_function(engine):
 
     with pytest.raises(rules.UnknownRuleFunctionError):
         rules.run_enabled_style_rules(engine, draft, {}, Context())
+
+
+# --- the identifier constraint (migration 0005) ----------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["no-em-dash", "Upper", "1starts_with_digit", "has space", "", "a" * 65, "dot.ted", "ünï"],
+)
+def test_a_rule_id_must_be_a_lower_case_identifier(engine, bad):
+    with pytest.raises(Exception, match="ck_rule_id_identifier|check constraint"):
+        add(engine, bad, "no_em_dash")
+
+
+@pytest.mark.parametrize("bad", ["no-fn", "Fn", "9fn", "a b", "", "x" * 65, "mod.fn"])
+def test_a_check_fn_must_be_a_lower_case_identifier(engine, bad):
+    with pytest.raises(Exception, match="ck_rule_check_fn|check constraint"):
+        add(engine, "fine_id", bad)
+
+
+@pytest.mark.parametrize("good", ["a", "_x", "no_em_dash", "r" + "0" * 63, "x_1_2"])
+def test_identifiers_up_to_64_characters_are_accepted(engine, good):
+    add(engine, good, good)
+
+    assert good in rows(engine)
+
+
+def test_the_migration_renames_kebab_case_ids_and_keeps_the_rest(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    import psycopg
+
+    with psycopg.connect(url.replace("+psycopg", ""), autocommit=True) as conn:
+        for rule_id, fn, enabled in (
+            ("no-em-dash", "no_em_dash", False),
+            ("php-not-emphasised", "php_not_emphasised", True),
+            ("custom_rule", "custom_fn", True),
+        ):
+            conn.execute(
+                "INSERT INTO rule (id, description, check_fn, enabled) VALUES (%s, 'd', %s, %s)",
+                (rule_id, fn, enabled),
+            )
+
+    database.upgrade(url=url)
+
+    with psycopg.connect(url.replace("+psycopg", "")) as conn:
+        found = dict(conn.execute("SELECT id, enabled FROM rule").fetchall())
+    assert found == {"no_em_dash": False, "php_not_emphasised": True, "custom_rule": True}
+
+
+def test_the_migration_drops_the_old_row_when_the_new_id_exists(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    import psycopg
+
+    with psycopg.connect(url.replace("+psycopg", ""), autocommit=True) as conn:
+        for rule_id, enabled in (("no-em-dash", False), ("no_em_dash", True)):
+            conn.execute(
+                "INSERT INTO rule (id, description, check_fn, enabled) "
+                "VALUES (%s, 'd', 'no_em_dash', %s)",
+                (rule_id, enabled),
+            )
+
+    database.upgrade(url=url)
+
+    with psycopg.connect(url.replace("+psycopg", "")) as conn:
+        assert conn.execute("SELECT id, enabled FROM rule").fetchall() == [("no_em_dash", True)]
+
+
+def test_the_migration_round_trips(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade(url=url)
+
+    database.downgrade("0004", url=url)
+    database.upgrade(url=url)
+
+    assert database.current_revision(url) == "0005"
+
+
+def test_a_deleted_builtin_rule_comes_back_at_the_next_start(engine):
+    rules.sync_builtin_rules(engine)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM rule WHERE id = 'no_em_dash'"))
+    assert "no_em_dash" not in rows(engine)
+
+    rules.ensure_rules(engine)
+
+    assert rows(engine)["no_em_dash"] == ("no_em_dash", True)

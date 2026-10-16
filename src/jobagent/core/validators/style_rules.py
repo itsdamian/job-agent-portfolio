@@ -7,29 +7,49 @@ enabled row whose function is missing stops the program at start (services/rules
 
 Built in:
 
-- ``no_em_dash``: no em dash (U+2014, U+2015) anywhere in the text;
+- ``no_em_dash``: no em dash (U+2014 and its look-alikes, a spaced ` -- `) anywhere in the text;
 - ``no_tech_in_role_title``: a role's title line does not list technologies in parentheses; they
   belong in the Technical Skills section;
-- ``php_not_emphasised``: when the job description does not mention PHP, PHP is not the headline,
-  not how the first bullet starts, and not what most bullets are about;
+- ``php_not_emphasised``: when the job description does not mention PHP (or a PHP framework such
+  as Laravel), PHP is not in the headline, not in the first bullet, and not what most bullets
+  are about;
 - ``career_window_format``: with ``recent_only`` only roles from 2024 on are listed; with
-  ``full_history`` dates are printed as years only.
+  ``full_history`` dates are printed as years only; a role without dates is reported.
 
 (Not claiming technologies without experience is ``tech_grounded`` / ``claim_supported``; filling a
 page is ``page_fit``.)
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .tech_grounded import technologies_in
 from .types import Context, Finding, ResumeDraft, SourceItems, Validator, shown
 
-EM_DASHES = ("—", "―")
+# Dashes that read as an em dash: U+2014, the horizontal bar, the double and triple oblique
+# hyphens, the vertical and small em dashes, the figure dash and the full-width hyphen (the last
+# two before NFKC turns them into a plain hyphen). The en dash stays allowed for ranges.
+EM_DASHES = ("\u2014", "\u2015", "\u2e3a", "\u2e3b", "\ufe31", "\ufe58", "\u2012", "\uff0d")
+_SPACED_DOUBLE_HYPHEN = re.compile(r"\s-{2,}\s")
 
 _PAREN = re.compile(r"[(（\[【]([^)）\]】]*)[)）\]】]")
-_PHP = re.compile(r"(?<![A-Za-z0-9])php(?![A-Za-z0-9])", re.IGNORECASE)
-_STARTS_WITH_PHP = re.compile(r"^[\W_]*php(?![A-Za-z0-9])", re.IGNORECASE)
+# PHP itself (PHP8, php7.4 count) and the frameworks that mean PHP: a posting that asks for Laravel
+# asks for PHP, and a resume that leads with Laravel leads with PHP.
+PHP_FRAMEWORKS = (
+    "Laravel",
+    "Symfony",
+    "CodeIgniter",
+    "WordPress",
+    "Drupal",
+    "Magento",
+    "CakePHP",
+    "Yii",
+)
+_PHP = re.compile(
+    rf"(?<![A-Za-z0-9])(?:php(?![A-Za-z])|(?:{'|'.join(PHP_FRAMEWORKS)})(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 _PRESENT = r"(?:present|now|current|ongoing|至今|現在|现在|迄今|目前)"
 # "2021", "2021 - 2023", "2024 至 Present", "2021年 - 2023年": years and nothing else.
 _SEP = r"(?:-|–|~|至|到|to)"
@@ -56,7 +76,10 @@ def _texts(draft: ResumeDraft) -> list[tuple[int | None, str]]:
 def no_em_dash(draft: ResumeDraft, items: SourceItems, context: Context) -> list[Finding]:
     findings = []
     for index, text in _texts(draft):
-        if any(dash in text for dash in EM_DASHES):
+        folded = unicodedata.normalize("NFKC", text)
+        if any(
+            dash in text or dash in folded for dash in EM_DASHES
+        ) or _SPACED_DOUBLE_HYPHEN.search(folded):
             findings.append(
                 Finding("no_em_dash", index, "block", f"the text has an em dash: {shown(text)}")
             )
@@ -68,19 +91,23 @@ def no_tech_in_role_title(
 ) -> list[Finding]:
     findings = []
     for role in draft.roles:
-        for inner in _PAREN.findall(role.title):
-            named = sorted(technologies_in(inner))
-            if named:
-                findings.append(
-                    Finding(
-                        "no_tech_in_role_title",
-                        None,
-                        "block",
-                        f"the title {shown(role.title)} lists technologies ({', '.join(named)}) "
-                        "in parentheses; put them in the Technical Skills section",
-                    )
+        in_parentheses = {
+            name for inner in _PAREN.findall(role.title) for name in technologies_in(inner)
+        }
+        everywhere = technologies_in(role.title)
+        # a technology in parentheses, or two or more technologies whatever separates them
+        # ("Engineer | Python | Go", "Engineer: Python / Go", "Engineer - Python, Go")
+        if in_parentheses or len(everywhere) >= 2:
+            named = sorted(everywhere)
+            findings.append(
+                Finding(
+                    "no_tech_in_role_title",
+                    None,
+                    "block",
+                    f"the title {shown(role.title)} lists technologies ({', '.join(named)}); "
+                    "put them in the Technical Skills section",
                 )
-                break
+            )
     return findings
 
 
@@ -94,17 +121,19 @@ def php_not_emphasised(draft: ResumeDraft, items: SourceItems, context: Context)
                 "php_not_emphasised",
                 None,
                 "block",
-                "the headline names PHP, which the job description does not mention; lead with "
-                "the whole career (backend, full-stack, software engineer, DevOps)",
+                "the headline names PHP (or a PHP framework), which the job description does not "
+                "mention; lead with the whole career (backend, full-stack, software engineer, "
+                "DevOps)",
             )
         )
-    if draft.bullets and _STARTS_WITH_PHP.match(draft.bullets[0].text):
+    if draft.bullets and _PHP.search(draft.bullets[0].text):
         findings.append(
             Finding(
                 "php_not_emphasised",
                 0,
                 "block",
-                "the resume starts with PHP, which the job description does not mention",
+                "the first bullet is about PHP (or a PHP framework), which the job description "
+                "does not mention",
             )
         )
     mentioning = [i for i, b in enumerate(draft.bullets) if _PHP.search(b.text)]
@@ -142,9 +171,19 @@ def career_window_format(draft: ResumeDraft, items: SourceItems, context: Contex
     window = context.career_window
     findings = []
     for role in draft.roles:
-        if not role.period:
-            continue
         label = shown(role.title)
+        if not role.period:
+            if window == "recent_only":
+                findings.append(
+                    Finding(
+                        "career_window_format",
+                        None,
+                        "warn",
+                        f"{label} has no dates, so it cannot be checked against "
+                        f"{context.recent_since} to now",
+                    )
+                )
+            continue
         if window == "full_history" and not _YEAR_ONLY.match(role.period):
             findings.append(
                 Finding(
@@ -201,20 +240,20 @@ class RuleDefinition:
 
 
 BUILTIN_RULES: tuple[RuleDefinition, ...] = (
-    RuleDefinition("no-em-dash", "No em dash anywhere in the resume.", "no_em_dash"),
+    RuleDefinition("no_em_dash", "No em dash anywhere in the resume.", "no_em_dash"),
     RuleDefinition(
-        "no-tech-in-role-title",
+        "no_tech_in_role_title",
         "A role's title line does not list technologies in parentheses; they go in the "
         "Technical Skills section.",
         "no_tech_in_role_title",
     ),
     RuleDefinition(
-        "php-not-emphasised",
+        "php_not_emphasised",
         "When the job description does not mention PHP, PHP does not lead or dominate the resume.",
         "php_not_emphasised",
     ),
     RuleDefinition(
-        "career-window-format",
+        "career_window_format",
         "Recent-only resumes list only 2024 onwards; full histories print dates as years only.",
         "career_window_format",
     ),

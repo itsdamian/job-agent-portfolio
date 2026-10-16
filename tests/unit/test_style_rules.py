@@ -1,5 +1,7 @@
 """The user's style rules: what each passes and what each blocks (Task 38)."""
 
+import re
+
 import pytest
 
 from jobagent.core.validators import Bullet, Context, ResumeDraft, RoleHeading
@@ -171,7 +173,7 @@ def test_any_mention_of_php_in_the_posting_counts(jd):
     assert php_not_emphasised(draft("PHP services."), {}, Context(jd_text=jd)) == []
 
 
-@pytest.mark.parametrize("jd", ["We use phpunit.", "Graphpad", "Sphpinx", "php8-ish"])
+@pytest.mark.parametrize("jd", ["We use phpunit.", "Graphpad", "Sphpinx", "phpx"])
 def test_a_word_that_merely_contains_php_is_not_a_mention(jd):
     found = php_not_emphasised(draft("PHP services."), {}, Context(jd_text=jd))
 
@@ -279,7 +281,7 @@ def test_the_rule_is_silent_without_a_window_or_without_dates():
 
     assert career_window_format(dated, {}, Context(career_window=None)) == []
     assert career_window_format(undated, {}, Context(career_window="full_history")) == []
-    assert career_window_format(undated, {}, Context(career_window="recent_only")) == []
+    assert career_window_format(undated, {}, Context(career_window=None)) == []
 
 
 @pytest.mark.parametrize(
@@ -305,7 +307,8 @@ def test_every_builtin_rule_names_a_function_and_every_function_has_a_rule():
     assert {r.check_fn for r in BUILTIN_RULES} == set(STYLE_CHECKS)
     assert len({r.id for r in BUILTIN_RULES}) == len(BUILTIN_RULES)
     assert all(r.description.strip() for r in BUILTIN_RULES)
-    assert all("_" not in r.id and r.id == r.id.lower() for r in BUILTIN_RULES)
+    assert all(re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", r.id) for r in BUILTIN_RULES)
+    assert all(r.id == r.check_fn for r in BUILTIN_RULES)
 
 
 def test_the_runner_runs_only_the_named_checks_and_puts_resume_wide_findings_last():
@@ -342,3 +345,181 @@ def test_a_clean_draft_has_no_findings():
             )
             == []
         )
+
+
+# --- QA round: em dashes in disguise ----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Built it \u2e3a fast.",
+        "Built it \u2e3b fast.",
+        "Built it \ufe31 fast.",
+        "Built it \ufe58 fast.",
+        "Built it \u2012 fast.",
+        "Built it \uff0d fast.",
+        "Built it \u2014 fast.",
+        "Built it -- fast.",
+        "Built it --- fast.",
+        "Built it  --  fast.",
+        "Built it\t--\tfast.",
+        "Built it \uff0d\uff0d fast.",
+    ],
+)
+def test_look_alikes_of_the_em_dash_are_blocked(text):
+    found = no_em_dash(draft(text), {}, Context())
+
+    assert [f.level for f in found] == ["block"], repr(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2021-2023",
+        "2021 \u2013 2023",
+        "a-b",
+        "well-known --help",
+        "-- flag",
+        "x--y",
+        "git commit --amend",
+        "ー",
+        "\u2010",
+        "\u2011",
+    ],
+)
+def test_hyphens_en_dashes_and_attached_double_hyphens_are_allowed(text):
+    assert no_em_dash(draft(text), {}, Context()) == []
+
+
+def test_the_look_alikes_are_found_in_every_part_of_the_draft():
+    for dash in ("\u2e3a", "\ufe58", "--"):
+        where = [
+            draft("ok", skills=[f"Python {dash} Go".replace("--", " -- ")]),
+            draft("ok", headline=f"A {dash} B".replace("--", " -- ")),
+            draft("ok", roles=[role(title=f"Eng {dash} Lead".replace("--", " -- "))]),
+        ]
+        for d in where:
+            assert no_em_dash(d, {}, Context()), (dash, d)
+
+
+# --- QA round: PHP anywhere in the first bullet, PHP8, frameworks ----------
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "Built PHP services for a logistics platform.",
+        "Rebuilt the PHP monolith.",
+        "Led the move away from php.",
+        "Maintained PHP8 services.",
+        "Ran php7.4 workers.",
+        "Built services in Laravel.",
+        "Ran the Symfony backend.",
+        "Migrated CodeIgniter apps.",
+        "Built WordPress plugins.",
+        "Themed Drupal sites.",
+        "Extended Magento stores.",
+    ],
+)
+def test_any_mention_of_php_or_a_framework_in_the_first_bullet_is_blocked(first):
+    found = php_not_emphasised(draft(first, "ok"), {}, Context(jd_text=NO_PHP_JD))
+
+    assert [(f.level, f.bullet_index) for f in found] == [("block", 0)]
+
+
+def test_php_later_in_the_resume_is_not_the_first_bullets_problem():
+    d = draft("Led a platform team.", "Built PHP services.", "Ran jobs.", "Fixed bugs.")
+
+    assert php_not_emphasised(d, {}, Context(jd_text=NO_PHP_JD)) == []
+
+
+@pytest.mark.parametrize(
+    "framework", ["Laravel", "Symfony", "CodeIgniter", "WordPress", "Drupal", "Magento"]
+)
+def test_a_framework_in_the_headline_is_php_emphasis(framework):
+    d = draft("Led a team.", headline=f"{framework} and Python engineer")
+
+    found = php_not_emphasised(d, {}, Context(jd_text=NO_PHP_JD))
+
+    assert [(f.level, f.bullet_index) for f in found] == [("block", None)]
+
+
+@pytest.mark.parametrize(
+    "jd",
+    [
+        "We use Laravel.",
+        "Symfony experience",
+        "WordPress plugin work",
+        "Drupal 10",
+        "Magento 2 stores",
+        "CodeIgniter apps",
+        "PHP8 required",
+        "php7.4",
+    ],
+)
+def test_a_posting_that_names_a_framework_or_php8_does_ask_for_php(jd):
+    d = draft("PHP services.", "PHP jobs.", "PHP APIs.", headline="PHP and Laravel engineer")
+
+    assert php_not_emphasised(d, {}, Context(jd_text=jd)) == []
+
+
+def test_framework_names_inside_other_words_are_not_mentions():
+    assert php_not_emphasised(draft("Led a team."), {}, Context(jd_text="Yiiii Laravelish")) == []
+    d = draft("Led a team.", headline="Symfonyx expert")
+    assert php_not_emphasised(d, {}, Context(jd_text=NO_PHP_JD)) == []
+
+
+# --- QA round: two technologies in a title, whatever separates them ----------
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Backend Engineer | Python | Go",
+        "Backend Engineer: Python / Go",
+        "Backend Engineer - Python, Go",
+        "Backend Engineer, Python and Go",
+        "Python Go Engineer",
+        "Python/Django Developer",
+        "Full-stack Engineer \u2013 React & Node.js",
+        "Engineer \u2022 Kafka \u2022 Redis",
+        "後端工程師 | Python | Docker",
+    ],
+)
+def test_two_technologies_in_a_title_are_blocked_whatever_the_separator(title):
+    found = no_tech_in_role_title(draft("x", roles=[role(title=title)]), {}, Context())
+
+    assert [f.level for f in found] == ["block"], title
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Python Developer",
+        "Backend Engineer - Platform",
+        "Senior Go Engineer",
+        "Kubernetes Platform Lead",
+    ],
+)
+def test_one_technology_in_a_title_is_a_job_title_not_a_list(title):
+    assert no_tech_in_role_title(draft("x", roles=[role(title=title)]), {}, Context()) == []
+
+
+# --- QA round: undated roles in a recent-only resume ----------
+
+
+def test_a_role_without_dates_in_a_recent_only_resume_is_reported():
+    d = draft("x", roles=[role(title="Backend Engineer", period=None), role(period="2025")])
+
+    found = career_window_format(d, {}, Context(career_window="recent_only"))
+
+    assert [f.level for f in found] == ["warn"] and "no dates" in found[0].message
+
+
+def test_a_blank_period_counts_as_no_dates():
+    d = draft("x", roles=[role(period="")])
+
+    assert [f.level for f in career_window_format(d, {}, Context(career_window="recent_only"))] == [
+        "warn"
+    ]
