@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 from jobagent.agents.claim import (
+    CHUNK,
     MAX_BULLETS,
+    MAX_TOKENS,
     BulletVerdict,
     ClaimSupportedJudge,
     ClaimVerdicts,
@@ -481,8 +483,8 @@ def test_bullets_past_the_limit_are_blocked_not_passed_unseen():
 
     assert [f.bullet_index for f in findings] == list(range(MAX_BULLETS, MAX_BULLETS + 5))
     assert all("too many bullets, not judged" in f.message for f in findings)
-    assert len(provider.calls) == 1
-    assert provider.calls[0].user_text.count('"index"') == MAX_BULLETS
+    assert len(provider.calls) == MAX_BULLETS // CHUNK
+    assert sum(c.user_text.count('"index"') for c in provider.calls) == MAX_BULLETS
 
 
 def test_exactly_forty_bullets_are_all_judged():
@@ -490,6 +492,48 @@ def test_exactly_forty_bullets_are_all_judged():
     provider.register(full_verdicts(MAX_BULLETS))
 
     assert run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * MAX_BULLETS) == []
+
+
+def test_each_call_judges_at_most_a_chunk_of_bullets_with_room_for_the_answer():
+    # Ten two-clause bullets took 3,300-4,700 output tokens with the small model, so 40 in one call
+    # were cut off at 8,000 and every bullet came back "not judged".
+    provider = FakeProvider()
+    provider.register(full_verdicts(MAX_BULLETS))
+
+    run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * 25)
+
+    assert [c.user_text.count('"index"') for c in provider.calls] == [CHUNK, CHUNK, 5]
+    assert all(c.max_tokens == MAX_TOKENS and c.effort == "low" for c in provider.calls)
+    assert MAX_TOKENS >= 2.5 * 4700  # the largest answer seen for a chunk
+
+
+def test_a_cut_off_chunk_leaves_only_its_own_bullets_not_judged():
+    provider = FakeProvider()
+    provider.register(
+        LLMMaxTokensError(JUDGE, MAX_TOKENS), schema=ClaimVerdicts, contains='"index": 10'
+    )
+    provider.register(full_verdicts(MAX_BULLETS))
+
+    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * 25)
+
+    assert [f.bullet_index for f in findings] == list(range(10, 20))
+    assert all("did not check" in f.message for f in findings)
+
+
+def test_an_answer_about_a_bullet_of_another_chunk_is_ignored():
+    stray = full_verdicts(10, first=10)
+    stray.bullets.append(
+        BulletVerdict(
+            bullet_index=0, covers_full_bullet=True, statements=[no("Built a pipeline on Kafka")]
+        )
+    )
+    provider = FakeProvider()
+    provider.register(stray, contains='"index": 10')
+    provider.register(full_verdicts(MAX_BULLETS))
+
+    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * 20)
+
+    assert findings == []  # the stray NO about bullet 0 came from the call that asked 10-19
 
 
 def test_bullets_without_sources_do_not_use_up_the_limit():

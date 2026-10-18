@@ -39,7 +39,11 @@ from jobagent.retrieval.tokenize import tokenize
 NAME = "claim_supported"
 PROMPT_NAME = "claim_judge"
 MAX_BULLETS = 40
-MAX_TOKENS = 8000
+# One call judges at most CHUNK bullets. Measured with the small model: ten two-clause bullets took
+# 4,700 output tokens (about 470 each), so 40 in one call were cut off at 8,000 and every bullet
+# came back "not judged". Ten per call leaves 2.5x headroom, and a cut-off costs only its chunk.
+CHUNK = 10
+MAX_TOKENS = 12000
 ATTEMPTS = 2  # the first call plus one retry when the answer is unusable
 _OPENAI = re.compile(r"(gpt-|chatgpt-|o\d)")
 
@@ -186,6 +190,17 @@ class ClaimSupportedJudge:
         """Every verdict the judge gave, by bullet index (a bullet may be answered more than
         once); empty when it could not be asked or understood (every bullet is then reported as
         not judged)."""
+        by_index: dict[int, list[BulletVerdict]] = {}
+        entries = list(asked.items())
+        for start in range(0, len(entries), CHUNK):
+            chunk = dict(entries[start : start + CHUNK])
+            for index, answers in self._ask_chunk(chunk, texts, items).items():
+                by_index[index] = answers
+        return by_index
+
+    def _ask_chunk(
+        self, asked: dict[int, tuple[str, ...]], texts: dict[int, str], items: SourceItems
+    ) -> dict[int, list[BulletVerdict]]:
         payload = [
             {
                 "index": index,
@@ -214,7 +229,8 @@ class ClaimSupportedJudge:
                 return {}
             by_index: dict[int, list[BulletVerdict]] = {}
             for entry in result.output.bullets:
-                by_index.setdefault(entry.bullet_index, []).append(entry)
+                if entry.bullet_index in asked:  # an answer about a bullet of another call is noise
+                    by_index.setdefault(entry.bullet_index, []).append(entry)
             return by_index
         return {}
 

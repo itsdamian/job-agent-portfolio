@@ -57,7 +57,10 @@ JUDGE_PROMPT = "fit_judge"
 SUMMARY_PROMPT = "fit_summary"
 CANDIDATES_PER_REQUIREMENT = 6
 ATTEMPTS = 2  # the first call plus one retry
-JUDGE_MAX_TOKENS = 8000
+# Measured with the main model at medium effort: the judge writes about 130 output tokens per
+# requirement (19 requirements: 2,430) and the summary about 350 (limit 2,000). A posting can have
+# up to MAX_REQUIREMENTS = 60 requirements, which is about 7,800 tokens: the limit is twice that.
+JUDGE_MAX_TOKENS = 16000
 SUMMARY_MAX_TOKENS = 2000
 
 # Given a requirement's text, the best experience items for it (a bound search_experience).

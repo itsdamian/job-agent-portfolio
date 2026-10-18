@@ -7,6 +7,7 @@ import pytest
 from jobagent.agents.parse import (
     ATTEMPTS,
     MAX_JD_CHARS,
+    MAX_TOKENS,
     JDRequirements,
     JDTooLongError,
     parse_jd,
@@ -96,7 +97,7 @@ def test_the_request_wraps_the_jd_as_data_and_asks_for_low_effort(prompt):
 
     (call,) = fake.calls
     assert call.model == MODEL
-    assert call.effort == "low"
+    assert call.effort == "low" and call.max_tokens == MAX_TOKENS
     assert call.schema is JDRequirements
     assert call.system == prompt.system
     assert text in call.user_text
