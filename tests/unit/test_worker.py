@@ -458,6 +458,7 @@ def test_the_worker_says_once_at_start_that_reasons_use_templates_without_a_key(
     monkeypatch.setattr(worker, "load_llm_settings", lambda: LLMSettings(anthropic_api_key=None))
     monkeypatch.setattr(worker, "load_gmail_settings", lambda: object())
     monkeypatch.setattr(worker.daily, "build_daily_deps", lambda *args: object())
+    monkeypatch.setattr(worker.rules, "ensure_rules_for", lambda settings: None)
 
     class Stop(Exception):
         pass
@@ -482,6 +483,7 @@ def test_the_worker_is_silent_about_keys_when_one_is_set(monkeypatch, caplog):
     )
     monkeypatch.setattr(worker, "load_gmail_settings", lambda: object())
     monkeypatch.setattr(worker.daily, "build_daily_deps", lambda *args: object())
+    monkeypatch.setattr(worker.rules, "ensure_rules_for", lambda settings: None)
 
     class Stop(Exception):
         pass
