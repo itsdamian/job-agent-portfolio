@@ -43,7 +43,9 @@ from jobagent.llm.prompts import Prompt
 PROMPT_NAME = "alert_fallback"
 MAX_EMAIL_CHARS = 30_000
 MAX_JOBS = 50
-MAX_TOKENS = 4000
+# Measured with the small model on alert emails with long tracking links: about 140 output tokens
+# per job (25 jobs: 3,460; 50 jobs did not fit in 4,000). MAX_JOBS jobs need about 7,000.
+MAX_TOKENS = 12000
 _URL = re.compile(r"https?://[^\s<>\"'\])]+", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}>'\""
 

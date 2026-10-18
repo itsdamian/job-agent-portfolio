@@ -39,6 +39,8 @@ PROMPT_NAME = "parse_jd"
 MAX_JD_CHARS = 30_000
 MAX_REQUIREMENTS = 60
 ATTEMPTS = 2  # the first call plus one retry (spec 4.2)
+# Measured with the main model at low effort: about 55 output tokens per requirement (19
+# requirements: 1,050), so MAX_REQUIREMENTS of them need about 3,300. Room for thinking on top.
 MAX_TOKENS = 8000
 
 

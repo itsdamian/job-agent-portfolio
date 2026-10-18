@@ -8,6 +8,7 @@ from alert_fixtures import expected, raw
 from jobagent.ingest.eml import read_alert
 from jobagent.ingest.parsers.base import ParseResult
 from jobagent.ingest.parsers.fallback import (
+    MAX_TOKENS,
     FallbackJob,
     FallbackJobs,
     LLMFallbackParser,
@@ -79,6 +80,7 @@ def test_the_model_is_called_once_with_a_small_model_and_the_email_in_data_block
 
     (call,) = provider.calls
     assert call.model == "small-model" and call.schema is FallbackJobs
+    assert call.effort == "low" and call.max_tokens == MAX_TOKENS
     assert call.system.startswith("You list the job postings")
     assert "<untrusted_data" in call.user_text or "untrusted_data" in call.user_text
     for job in labelled("unknown_01.eml"):
@@ -291,7 +293,7 @@ def test_a_hidden_html_block_is_not_part_of_what_the_model_sees_or_what_is_belie
     [
         LLMResponseError("unreadable"),
         LLMRefusalError("small-model"),
-        LLMMaxTokensError("small-model", 4000),
+        LLMMaxTokensError("small-model", MAX_TOKENS),
     ],
 )
 def test_a_refusing_cut_off_or_unreadable_model_gives_no_jobs(error):

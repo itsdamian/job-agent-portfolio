@@ -10,6 +10,8 @@ import pytest
 from jobagent.agents.fit import (
     ATTEMPTS,
     CANDIDATES_PER_REQUIREMENT,
+    JUDGE_MAX_TOKENS,
+    SUMMARY_MAX_TOKENS,
     assess_fit,
 )
 from jobagent.core.fit import (
@@ -204,7 +206,10 @@ def test_each_requirement_is_searched_by_the_program_and_years_are_not_sent_to_t
     ]
     assert [c["id"] for c in sent["requirements"][1]["candidates"]] == ["kafka-1", "rabbit-1"]
     assert call.effort == "medium" and call.model == MODEL
+    assert call.max_tokens == JUDGE_MAX_TOKENS
     assert call.system.endswith(DATA_NOTICE)
+    (summary_call,) = [c for c in fake.calls if c.schema is Summary]
+    assert summary_call.effort == "medium" and summary_call.max_tokens == SUMMARY_MAX_TOKENS
 
 
 def test_the_candidate_list_is_capped(prompts):
