@@ -195,23 +195,120 @@ def test_the_migration_renames_kebab_case_ids_and_keeps_the_rest(postgres_admin_
     assert found == {"no_em_dash": False, "php_not_emphasised": True, "custom_rule": True}
 
 
-def test_the_migration_drops_the_old_row_when_the_new_id_exists(postgres_admin_url):
-    url = create_database(postgres_admin_url)
-    database.upgrade("0004", url=url)
+def pg(url):
     import psycopg
 
-    with psycopg.connect(url.replace("+psycopg", ""), autocommit=True) as conn:
-        for rule_id, enabled in (("no-em-dash", False), ("no_em_dash", True)):
+    return psycopg.connect(url.replace("+psycopg", ""), autocommit=True)
+
+
+def test_when_both_ids_exist_the_new_row_takes_the_old_rows_switch_and_description(
+    postgres_admin_url,
+):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    with pg(url) as conn:
+        conn.execute(
+            "INSERT INTO rule (id, description, check_fn, enabled) "
+            "VALUES ('no-em-dash', 'my wording', 'no_em_dash', false)"
+        )
+        conn.execute(
+            "INSERT INTO rule (id, description, check_fn, enabled) "
+            "VALUES ('no_em_dash', 'built in', 'no_em_dash', true)"
+        )
+
+    database.upgrade(url=url)
+
+    with pg(url) as conn:
+        found = conn.execute("SELECT id, description, enabled FROM rule").fetchall()
+    assert found == [("no_em_dash", "my wording", False)]  # the user's switch is kept
+
+
+def test_a_sync_by_the_new_program_before_the_migration_keeps_the_users_switch(
+    postgres_admin_url,
+):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    with pg(url) as conn:
+        conn.execute(
+            "INSERT INTO rule (id, description, check_fn, enabled) "
+            "VALUES ('php-not-emphasised', 'turned off by me', 'php_not_emphasised', false)"
+        )
+    engine = make_engine(url)
+    try:
+        rules.sync_builtin_rules(engine)  # the new program starts first: adds the snake_case rows
+    finally:
+        engine.dispose()
+    with pg(url) as conn:
+        before = dict(conn.execute("SELECT id, enabled FROM rule").fetchall())
+    assert before["php_not_emphasised"] is True and before["php-not-emphasised"] is False
+
+    database.upgrade(url=url)
+
+    with pg(url) as conn:
+        found = {
+            r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, enabled, description FROM rule")
+        }
+    assert found["php_not_emphasised"] == (False, "turned off by me")
+    assert "php-not-emphasised" not in found
+    assert len(found) == len(BUILTIN_RULES)  # the other built-ins were added by the sync
+
+
+def test_the_rest_of_the_collision_rows_are_untouched(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    with pg(url) as conn:
+        for rule_id, enabled in (("no-em-dash", False), ("no_em_dash", True), ("other_rule", True)):
             conn.execute(
                 "INSERT INTO rule (id, description, check_fn, enabled) "
-                "VALUES (%s, 'd', 'no_em_dash', %s)",
-                (rule_id, enabled),
+                "VALUES (%s, %s, 'no_em_dash', %s)",
+                (rule_id, f"d {rule_id}", enabled),
             )
 
     database.upgrade(url=url)
 
-    with psycopg.connect(url.replace("+psycopg", "")) as conn:
-        assert conn.execute("SELECT id, enabled FROM rule").fetchall() == [("no_em_dash", True)]
+    with pg(url) as conn:
+        found = dict(conn.execute("SELECT id, enabled FROM rule").fetchall())
+    assert found == {"no_em_dash": False, "other_rule": True}
+
+
+def test_rows_the_constraint_would_refuse_are_named_in_one_line(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    with pg(url) as conn:
+        for rule_id, fn in (("Bad Id", "ok_fn"), ("good_id", "Bad.Fn"), ("fine_one", "fine_fn")):
+            conn.execute(
+                "INSERT INTO rule (id, description, check_fn, enabled) VALUES (%s, 'd', %s, true)",
+                (rule_id, fn),
+            )
+
+    with pytest.raises(RuntimeError) as caught:
+        database.upgrade(url=url)
+
+    message = str(caught.value)
+    assert "Bad Id" in message and "Bad.Fn" in message and "good_id" in message
+    assert "fine_one" not in message and "\n" not in message.strip().split("RuleNamesError")[-1]
+    assert "constraint" not in message.lower()
+    with pg(url) as conn:  # nothing was half done
+        assert database.current_revision(url) == "0004"
+        assert conn.execute("SELECT count(*) FROM rule").fetchone()[0] == 3
+
+
+def test_after_renaming_the_rows_the_migration_goes_through(postgres_admin_url):
+    url = create_database(postgres_admin_url)
+    database.upgrade("0004", url=url)
+    with pg(url) as conn:
+        conn.execute(
+            "INSERT INTO rule (id, description, check_fn, enabled) "
+            "VALUES ('Bad Id', 'd', 'ok_fn', true)"
+        )
+    with pytest.raises(RuntimeError):
+        database.upgrade(url=url)
+    with pg(url) as conn:
+        conn.execute("UPDATE rule SET id = 'good_id'")
+
+    database.upgrade(url=url)
+
+    assert database.current_revision(url) == "0005"
 
 
 def test_the_migration_round_trips(postgres_admin_url):
