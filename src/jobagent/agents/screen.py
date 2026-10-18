@@ -42,7 +42,11 @@ from jobagent.llm.prompts import Prompt
 
 PROMPT_NAME = "screen_reason"
 SNIPPET_CHARS = 600
-MAX_TOKENS = 300
+# The answer is one sentence (about 70 tokens). Haiku writes an adaptive "thinking" block first at
+# the default effort, 450-600 tokens: with a 300 limit two of three real postings were cut off and
+# fell back to the template. "low" effort skips it; the limit leaves room if it thinks anyway.
+EFFORT = "low"
+MAX_TOKENS = 800
 
 
 class ScreenReason(BaseModel):
@@ -135,6 +139,7 @@ def _ask(
             ],
             ScreenReason,
             model=model,
+            effort=EFFORT,
             max_tokens=MAX_TOKENS,
         )
     except (LLMResponseError, LLMRefusalError, LLMMaxTokensError, LLMConfigError):

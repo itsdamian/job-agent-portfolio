@@ -9,7 +9,7 @@ The user message has an untrusted_data block labelled "posting". It is JSON with
 - direction: "fits", "differs" or "unclear": whether the posting fits what the candidate is
   looking for (title, place, work mode, pay). It is already decided.
 
-Write one plain sentence of at most 25 words that says why the posting is or is not worth a
+Write one plain sentence of at most 20 words (under 180 characters) that says why the posting is or is not worth a
 look: what in the candidate's experience matches it and, if useful, whether the direction
 fits. Rules:
 

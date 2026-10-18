@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from jobagent.agents.screen import ScreenReason, screen_posting
+from jobagent.agents.screen import EFFORT, MAX_TOKENS, ScreenReason, screen_posting
 from jobagent.core.preference import JobPreference
 from jobagent.core.screening import PostingFacts, ScreenHit
 from jobagent.llm import (
@@ -71,7 +71,7 @@ def test_the_request_gives_the_posting_as_data_and_only_the_matched_tags(prompt)
     run(fake, prompt)
 
     (call,) = fake.calls
-    assert call.model == SMALL and call.effort is None
+    assert call.model == SMALL and call.effort == EFFORT
     assert call.system == prompt.system and call.system.endswith(DATA_NOTICE)
     sent = call.user_text
     assert '<untrusted_data label="posting">' in sent
@@ -212,3 +212,23 @@ def test_the_template_leaves_out_a_certificate_and_starts_with_what_the_posting_
     assert outcome.reason_source == "template"
     assert outcome.reason.startswith("Matches your python, fastapi")
     assert "gcp" not in outcome.reason
+
+
+def test_the_request_asks_for_low_effort_and_room_for_thinking_anyway(prompt):
+    # Default effort made the small model think for 450-600 tokens before its one sentence, and a
+    # 300-token limit then cut two thirds of the answers off (found on the first real import).
+    fake = FakeProvider()
+    fake.register(ScreenReason(reason=GOOD))
+
+    run(fake, prompt)
+
+    (call,) = fake.calls
+    assert call.effort == "low"
+    assert call.max_tokens == MAX_TOKENS >= 600
+
+
+def test_the_prompt_asks_for_a_sentence_that_fits_the_length_check(prompt):
+    from jobagent.core.screening import MAX_REASON_CHARS
+
+    assert "180 characters" in prompt.system
+    assert 180 < MAX_REASON_CHARS
