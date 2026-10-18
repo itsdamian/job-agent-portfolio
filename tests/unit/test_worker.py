@@ -447,3 +447,48 @@ def test_the_check_goes_through_the_guard_so_it_cannot_overlap_the_daily_run():
     first.join(10)
 
     assert calls == ["scheduled"]
+
+
+def test_the_worker_says_once_at_start_that_reasons_use_templates_without_a_key(
+    monkeypatch, caplog
+):
+    from jobagent.settings import LLMSettings
+
+    monkeypatch.setattr(worker, "load_settings", lambda: settings())
+    monkeypatch.setattr(worker, "load_llm_settings", lambda: LLMSettings(anthropic_api_key=None))
+    monkeypatch.setattr(worker, "load_gmail_settings", lambda: object())
+    monkeypatch.setattr(worker.daily, "build_daily_deps", lambda *args: object())
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    monkeypatch.setattr(worker, "build_scheduler", stop)
+
+    with caplog.at_level(logging.WARNING, logger="jobagent.worker"), pytest.raises(Stop):
+        worker.main()
+
+    assert caplog.text.count("未設定 ANTHROPIC_API_KEY，初篩理由使用模板") == 1
+
+
+def test_the_worker_is_silent_about_keys_when_one_is_set(monkeypatch, caplog):
+    from jobagent.settings import LLMSettings
+
+    monkeypatch.setattr(worker, "load_settings", lambda: settings())
+    monkeypatch.setattr(
+        worker, "load_llm_settings", lambda: LLMSettings(anthropic_api_key="sk-test-not-real")
+    )
+    monkeypatch.setattr(worker, "load_gmail_settings", lambda: object())
+    monkeypatch.setattr(worker.daily, "build_daily_deps", lambda *args: object())
+
+    class Stop(Exception):
+        pass
+
+    monkeypatch.setattr(worker, "build_scheduler", lambda *a, **k: (_ for _ in ()).throw(Stop()))
+
+    with caplog.at_level(logging.WARNING, logger="jobagent.worker"), pytest.raises(Stop):
+        worker.main()
+
+    assert "未設定" not in caplog.text

@@ -8,7 +8,7 @@ from sqlalchemy import Engine
 from jobagent.agents.screen import PROMPT_NAME, ScreenOutcome, screen_posting
 from jobagent.core.preference import JobPreference
 from jobagent.core.screening import ScreenHit
-from jobagent.llm.base import LLMProvider
+from jobagent.llm.base import LLMConfigError, LLMProvider
 from jobagent.llm.prompts import PromptLibrary
 from jobagent.retrieval.embedder import Embedder
 from jobagent.retrieval.search import SearchHit
@@ -29,6 +29,44 @@ class ScreeningSummary:
     filtered_out: int
     model_reasons: int
     template_reasons: int
+    # The model could not be used at all (no API key): every reason is a template.
+    model_unavailable: bool = False
+
+
+def missing_key_variable(llm_settings: LLMSettings) -> str | None:
+    """The environment variable whose absence stops the small model from being used for the
+    screening reasons (ANTHROPIC_API_KEY or OPENAI_API_KEY), or None when its key is set."""
+    model = llm_settings.small_model
+    if model.startswith("claude-") and llm_settings.anthropic_api_key is None:
+        return "ANTHROPIC_API_KEY"
+    if not model.startswith("claude-") and llm_settings.openai_api_key is None:
+        return "OPENAI_API_KEY"
+    return None
+
+
+class _KeyGuard(LLMProvider):
+    """Asks the real provider until it reports a missing key, then stops asking: the first
+    posting finds out, the rest go straight to the template."""
+
+    def __init__(self, inner: LLMProvider) -> None:
+        self._inner = inner
+        self.missing_key = False
+
+    def structured(self, system, user_blocks, schema, *, model, effort=None, max_tokens):
+        if self.missing_key:
+            raise LLMConfigError("no API key for the screening model")
+        try:
+            return self._inner.structured(
+                system,
+                user_blocks,
+                schema,
+                model=model,
+                effort=effort,
+                max_tokens=max_tokens,
+            )
+        except LLMConfigError:
+            self.missing_key = True
+            raise
 
 
 def screen_pending(
@@ -97,6 +135,7 @@ def _screen(
     with engine.connect() as conn:
         preference = preference_repo.get(conn) or JobPreference()
     prompt = library.load(PROMPT_NAME)
+    guard = _KeyGuard(provider)
     screened = filtered = by_model = by_template = 0
     for row in rows:
         hits = [
@@ -111,7 +150,7 @@ def _screen(
             )
         ]
         outcome = screen_posting(
-            provider,
+            guard,
             prompt,
             preference,
             row.facts,
@@ -124,7 +163,7 @@ def _screen(
         filtered += not outcome.hard_filter_passed
         by_model += outcome.reason_source == "model"
         by_template += outcome.reason_source == "template"
-    return ScreeningSummary(screened, filtered, by_model, by_template)
+    return ScreeningSummary(screened, filtered, by_model, by_template, guard.missing_key)
 
 
 def _query(row: repo.PostingRow) -> str:

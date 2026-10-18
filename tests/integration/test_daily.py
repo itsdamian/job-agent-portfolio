@@ -151,3 +151,22 @@ def test_screening_trouble_does_not_undo_the_import(db_url, engine, tmp_path):
     provider2.register(ScreenReason(reason="Matches your kafka experience."))
     nxt = run(db_url, engine, deps(tmp_path, Mailbox([JOBS]), provider2))
     assert nxt.ingest.emails_processed == 0 and nxt.screening.screened == 1
+
+
+def test_without_an_api_key_the_daily_run_imports_and_screens_with_templates(
+    db_url, engine, tmp_path
+):
+    from jobagent.llm.base import LLMConfigError
+
+    provider = FakeProvider()
+    provider.register(LLMConfigError("ANTHROPIC_API_KEY is not set"), schema=ScreenReason)
+
+    result = run(db_url, engine, deps(tmp_path, Mailbox([JOBS]), provider))
+
+    assert result.ingest.new_jobs == 1
+    assert result.screening is not None and result.screening.screened == 1
+    assert result.screening.model_unavailable is True and result.screening.template_reasons == 1
+    assert result.screening_error is None  # a missing key is no longer a failure of the run
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT score, reason FROM job_screening")).one()
+    assert row.reason.strip()

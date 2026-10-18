@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from jobagent.core.dedupe import normalize_company
-from jobagent.core.places import canonical_place
+from jobagent.core.places import canonical_place, place_codes
 from jobagent.core.preference import JobPreference
 from jobagent.core.requirements import (
     looks_like_instruction,
@@ -120,17 +120,57 @@ def _mode_fits(preference: str, mode: str | None) -> bool | None:
     return mode in accepted
 
 
-def _location_fits(preference: JobPreference, posting: PostingFacts) -> bool | None:
-    """True/False for a stated location, None when the posting gives none. A remote posting
-    is not tied to a place and fits unless the user wants on-site work. Places are compared
-    after 臺/台 and the Taiwanese city names (台北 = Taipei, 新北 = New Taipei ...) are made
-    one spelling."""
+def location_rank(preference: JobPreference, posting: PostingFacts) -> int | None:
+    """Position (0 is the first choice) of the best wanted location the posting fits, or None when
+    it fits none; ``UNKNOWN_PLACE`` when the posting gives no location at all. A remote posting
+    is not tied to a place: it takes the place of a listed remote entry ("遠端", "Remote"), else it
+    fits first, and fits nothing for someone who wants on-site work. Cities and countries are
+    understood (台灣 fits Kaohsiung, 新加坡 is Singapore, 澳洲 includes Sydney); other places
+    are compared as text after 臺/台."""
     if not posting.location or not posting.location.strip():
-        return None
+        return UNKNOWN_PLACE
     if _affirmed(_REMOTE, posting.location):
-        return preference.remote_preference != "onsite"
+        if preference.remote_preference == "onsite":
+            return None
+        for index, wanted in enumerate(preference.locations):
+            if _REMOTE.search(normalize_for_match(wanted)):
+                return index
+        return 0
+    named, with_parents = place_codes(posting.location)
     place = canonical_place(posting.location)
-    return any(span_in_text(canonical_place(wanted), place) for wanted in preference.locations)
+    for index, wanted in enumerate(preference.locations):
+        if _REMOTE.search(normalize_for_match(wanted)):
+            continue  # a remote entry is for remote postings
+        wanted_codes, _ = place_codes(wanted)
+        if wanted_codes:
+            if wanted_codes & with_parents:
+                return index
+        elif span_in_text(canonical_place(wanted), place):
+            return index
+    return None
+
+
+UNKNOWN_PLACE = -1
+
+
+def _location_fits(preference: JobPreference, posting: PostingFacts) -> bool | None:
+    """True/False for a stated location, None when the posting gives none."""
+    rank = location_rank(preference, posting)
+    return None if rank == UNKNOWN_PLACE else rank is not None
+
+
+def location_score(preference: JobPreference, posting: PostingFacts) -> int:
+    """How well the location fits, in the order the preference lists them: the first wanted place
+    scores 100, each next one 20 less (never below 40 however long the list), a place not wanted 0,
+    an unknown place 50. One wanted place scores 100, as it always did."""
+    rank = location_rank(preference, posting)
+    if rank == UNKNOWN_PLACE:
+        return NEUTRAL
+    if rank is None:
+        return 0
+    count = len(preference.locations)
+    step = min(20.0, 60.0 / (count - 1)) if count > 1 else 0.0
+    return int(Decimal(100 - rank * step) + Decimal("0.5"))
 
 
 def _salary_fits(preference: JobPreference, posting: PostingFacts) -> bool | None:
@@ -196,7 +236,7 @@ def direction_score(preference: JobPreference, posting: PostingFacts) -> int:
         haystack = _text(posting.title, posting.snippet)
         add(not any(_affirmed(k, haystack) for k in preference.exclude_keywords))
     if preference.locations:
-        add(_location_fits(preference, posting))
+        components.append(location_score(preference, posting))
     if preference.remote_preference != "any":
         add(_mode_fits(preference.remote_preference, work_mode(posting)))
     if preference.min_salary is not None:

@@ -201,3 +201,111 @@ def test_the_relevance_weight_comes_from_the_settings(db_url, engine):
     )
 
     assert screenings(engine)[0]["screen_version"].startswith("1:0.25")
+
+
+# --- no API key (Task 25b) ----------
+
+
+def keyless_provider():
+    from jobagent.llm.router import RoutingProvider
+
+    def no_key():
+        from jobagent.llm.base import LLMConfigError
+
+        raise LLMConfigError("ANTHROPIC_API_KEY is not set")
+
+    return RoutingProvider(no_key, no_key)
+
+
+def test_without_a_key_every_posting_is_still_scored_and_filtered_with_a_template(db_url, engine):
+    with engine.begin() as conn:
+        preference_repo.save(
+            conn, JobPreference(exclude_keywords=["Pastry"], hard_filters=["exclude_keywords"])
+        )
+    strong = add_posting(
+        engine, "Backend Engineer Kafka FastAPI PostgreSQL", snippet="Python services"
+    )
+    other = add_posting(engine, "Backend Engineer", company="Beta")
+    filtered = add_posting(engine, "Pastry Chef", company="Bakery")
+
+    summary = run(db_url, engine, keyless_provider())
+
+    assert (summary.screened, summary.filtered_out) == (3, 1)
+    assert summary.model_reasons == 0 and summary.template_reasons == 3
+    assert summary.model_unavailable is True
+    rows = {r["posting_id"]: r for r in screenings(engine)}
+    assert set(rows) == {strong, other, filtered}
+    assert {r["screen_version"].count(":") for r in rows.values()} == {
+        1
+    }  # no prompt hash: template
+    assert rows[strong]["score"] > 0 and rows[filtered]["hard_filter_passed"] is False
+    assert rows[filtered]["reason"].startswith("Filtered out")
+    assert all(r["reason"].strip() for r in rows.values())
+
+
+def test_the_key_is_asked_for_once_not_for_every_posting(db_url, engine):
+    for n in range(4):
+        add_posting(engine, f"Backend Engineer Kafka {n}", company=f"Acme {n}")
+    asked = []
+
+    class Counting(LLMProvider):
+        def structured(self, system, user_blocks, schema, *, model, effort=None, max_tokens):
+            from jobagent.llm.base import LLMConfigError
+
+            asked.append(1)
+            raise LLMConfigError("ANTHROPIC_API_KEY is not set")
+
+    summary = run(db_url, engine, Counting())
+
+    assert summary.screened == 4 and len(asked) == 1
+
+
+def test_a_working_provider_is_not_marked_unavailable(db_url, engine):
+    add_posting(engine, "Backend Engineer Kafka FastAPI PostgreSQL", snippet="Python services")
+
+    summary = run(db_url, engine, TagReader())
+
+    assert summary.model_unavailable is False and summary.model_reasons == 1
+
+
+def test_scores_do_not_depend_on_whether_there_is_a_key(db_url, engine):
+    add_posting(engine, "Backend Engineer Kafka FastAPI PostgreSQL", snippet="Python services")
+    run(db_url, engine, keyless_provider())
+    keyless = screenings(engine)[0]
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM job_screening"))
+
+    run(db_url, engine, TagReader())
+    keyed = screenings(engine)[0]
+
+    assert keyless["score"] == keyed["score"]
+    assert keyless["screen_version"].count(":") == 1  # template
+    assert keyed["screen_version"].count(":") == 2  # model: the prompt hash is part of it
+
+
+def test_other_model_failures_still_surface_after_the_import(db_url, engine):
+    from jobagent.llm.base import LLMConnectionError
+
+    add_posting(engine, "Backend Engineer Kafka FastAPI PostgreSQL", snippet="Python services")
+
+    class Down(LLMProvider):
+        def structured(self, system, user_blocks, schema, *, model, effort=None, max_tokens):
+            raise LLMConnectionError("down")
+
+    with pytest.raises(LLMConnectionError):
+        run(db_url, engine, Down())
+
+
+def test_the_worker_names_the_missing_key():
+    settings = LLMSettings(anthropic_api_key=None, small_model="claude-haiku-5-5")
+    assert screening_service.missing_key_variable(settings) == "ANTHROPIC_API_KEY"
+    openai = LLMSettings(anthropic_api_key=None, openai_api_key=None, small_model="gpt-5-mini")
+    assert screening_service.missing_key_variable(openai) == "OPENAI_API_KEY"
+    keyed = LLMSettings(anthropic_api_key="sk-test-not-real", small_model="claude-haiku-5-5")
+    assert screening_service.missing_key_variable(keyed) is None
+    assert (
+        screening_service.missing_key_variable(
+            LLMSettings(openai_api_key="sk-test-not-real", small_model="gpt-5-mini")
+        )
+        is None
+    )

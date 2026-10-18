@@ -21,7 +21,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from jobagent.services import daily
+from jobagent.services import daily, screening
 from jobagent.services.ingest import IngestAlreadyRunningError
 from jobagent.settings import (
     Settings,
@@ -205,6 +205,9 @@ def main() -> None:
     except SettingsError as exc:
         log.error("%s", exc)
         raise SystemExit(1) from None
+    missing_key = screening.missing_key_variable(llm_settings)
+    if missing_key:
+        log.warning("未設定 %s，初篩理由使用模板", missing_key)
     deps = daily.build_daily_deps(settings, llm_settings, gmail_settings)
     job = GuardedRun(lambda trigger: daily.run_daily(settings, llm_settings, deps, trigger=trigger))
     scheduler = build_scheduler(settings, job)
