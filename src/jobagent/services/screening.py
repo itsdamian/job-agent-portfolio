@@ -172,7 +172,15 @@ def _query(row: repo.PostingRow) -> str:
 
 
 def _hit(hit: SearchHit) -> ScreenHit:
-    return ScreenHit(hit.id, hit.score, tuple(hit.tags), hit.lexical_rank, hit.vector_rank)
+    return ScreenHit(
+        hit.id,
+        hit.score,
+        tuple(hit.tags),
+        hit.lexical_rank,
+        hit.vector_rank,
+        hit.similarity,
+        hit.kind,
+    )
 
 
 def _store(engine: Engine, posting_id: int, outcome: ScreenOutcome) -> None:

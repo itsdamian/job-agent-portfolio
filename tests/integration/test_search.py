@@ -92,6 +92,28 @@ def test_results_carry_item_fields(conn):
     assert hit.text == ITEMS["dfc-kafka-events"]["text"]
 
 
+def test_hits_carry_the_cosine_similarity_of_the_query(conn):
+    target = "dfc-kafka-events"
+    embedder = AliasEmbedder({"Kafka": ITEMS[target]["text"]})
+
+    hits = search(conn, "Kafka", embedder, k=10)
+    by_id = {h.id: h for h in hits}
+
+    assert by_id[target].similarity == pytest.approx(1.0, abs=1e-6)  # the query is its text
+    assert all(h.similarity is not None and -1.0 <= h.similarity <= 1.0 for h in hits)
+    others = [h.similarity for h in hits if h.id != target]
+    assert others and max(others) < by_id[target].similarity
+
+
+def test_similarity_differs_between_queries_that_get_the_same_ranks(conn):
+    # the point of the field: two queries both fill k hits, but one is far from every item
+    near = search(conn, "Kafka", AliasEmbedder({"Kafka": ITEMS["dfc-kafka-events"]["text"]}), k=5)
+    far = search(conn, "Kafka", k=5)  # FakeEmbedder: unrelated vector
+
+    assert len(near) == len(far) == 5
+    assert max(h.similarity for h in near) > max(h.similarity for h in far) + 0.5
+
+
 def test_private_items_hidden_unless_requested(conn):
     query = "performance rating review"
     embedder = AliasEmbedder({query: ITEMS["sal-private-review"]["text"]})
