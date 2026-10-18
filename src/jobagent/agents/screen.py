@@ -4,7 +4,8 @@ Score, filters and matched items are computed by code (``core.screening``). The 
 words the one-line reason, from the facts and the matched items' tags; if its sentence fails
 the checks (a technology that is not in those tags, an instruction, too long) or it cannot
 be read, a template built from the facts replaces it. No retry: a template is as good here
-and costs nothing.
+and costs nothing. Without an API key for the model (a configuration error) the template is
+used the same way, so scores and filters never depend on a key.
 """
 
 import json
@@ -29,6 +30,7 @@ from jobagent.core.screening import (
 from jobagent.llm.base import (
     DataBlock,
     Instruction,
+    LLMConfigError,
     LLMMaxTokensError,
     LLMProvider,
     LLMRefusalError,
@@ -130,8 +132,8 @@ def _ask(
             model=model,
             max_tokens=MAX_TOKENS,
         )
-    except (LLMResponseError, LLMRefusalError, LLMMaxTokensError):
-        return None
+    except (LLMResponseError, LLMRefusalError, LLMMaxTokensError, LLMConfigError):
+        return None  # no usable model answer, or no key at all: the template stands in
     reason = " ".join(result.output.reason.split())
     if check_reason(reason, counted):
         return None
