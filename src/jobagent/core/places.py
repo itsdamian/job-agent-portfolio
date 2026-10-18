@@ -30,20 +30,146 @@ COUNTRIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("taiwan", ("taiwan", "台灣", "台湾")),
     ("australia", ("australia", "澳洲", "澳大利亞", "澳大利亚")),
 )
-AUSTRALIAN_CITIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+# Australian cities, states (full names; the abbreviations are in _STATE_ABBREVIATIONS) and
+# well-known suburbs and regions. A suburb name that is also a place elsewhere (Richmond, Newtown,
+# Southbank) is left out: "Richmond, VIC" is caught by the state.
+AUSTRALIAN_PLACES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sydney", ("sydney", "雪梨", "悉尼")),
     ("melbourne", ("melbourne", "墨爾本", "墨尔本")),
     ("brisbane", ("brisbane", "布里斯本")),
     ("perth", ("perth", "伯斯", "珀斯")),
     ("adelaide", ("adelaide", "阿得雷德")),
     ("canberra", ("canberra", "坎培拉")),
+    ("hobart", ("hobart", "荷巴特")),
+    ("darwin", ("darwin", "達爾文")),
+    ("goldcoast", ("gold coast", "黃金海岸")),
+    ("geelong", ("geelong",)),
+    ("wollongong", ("wollongong",)),
+    ("sunshinecoast", ("sunshine coast",)),
+    ("cairns", ("cairns",)),
+    ("townsville", ("townsville",)),
+    # states and territories
+    ("nsw", ("new south wales", "新南威爾斯", "新南威尔士")),
+    ("vic", ("維多利亞州", "维多利亚州")),
+    ("qld", ("queensland", "昆士蘭", "昆士兰")),
+    ("wa", ("western australia",)),
+    ("sa", ("south australia",)),
+    ("tas", ("tasmania", "塔斯馬尼亞")),
+    ("act", ("australian capital territory",)),
+    ("nt", ("northern territory", "北領地")),
+    # suburbs and regions
+    (
+        "melbourne_suburb",
+        (
+            "docklands",
+            "st kilda",
+            "south yarra",
+            "box hill",
+            "footscray",
+            "cremorne",
+            "collingwood",
+            "abbotsford",
+            "port melbourne",
+        ),
+    ),
+    (
+        "sydney_suburb",
+        (
+            "parramatta",
+            "chatswood",
+            "surry hills",
+            "barangaroo",
+            "pyrmont",
+            "macquarie park",
+            "north sydney",
+            "ultimo",
+            "bondi",
+            "norwest",
+            "sydney olympic park",
+        ),
+    ),
+    (
+        "brisbane_suburb",
+        (
+            "fortitude valley",
+            "south brisbane",
+            "spring hill",
+            "toowong",
+            "indooroopilly",
+            "eight mile plains",
+        ),
+    ),
+    ("perth_suburb", ("subiaco", "fremantle", "joondalup", "northbridge", "leederville")),
+)
+# Singapore's towns and districts: "Jurong East" is in Singapore though the text never says so.
+SINGAPORE_PLACES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "sg_district",
+        (
+            "jurong",
+            "tampines",
+            "changi",
+            "yishun",
+            "ang mo kio",
+            "bishan",
+            "toa payoh",
+            "bukit merah",
+            "bukit timah",
+            "bukit batok",
+            "clementi",
+            "bedok",
+            "pasir ris",
+            "punggol",
+            "sengkang",
+            "serangoon",
+            "hougang",
+            "marina bay",
+            "raffles place",
+            "one-north",
+            "paya lebar",
+            "novena",
+            "kallang",
+            "buona vista",
+            "tanjong pagar",
+            "harbourfront",
+            "sentosa",
+            "choa chu kang",
+            "geylang",
+            "裕廊",
+            "淡濱尼",
+            "樟宜",
+            "烏節路",
+            "榜鵝",
+            "盛港",
+            "實龍崗",
+            "大士",
+        ),
+    ),
+)
+# Written in capitals after the town: "Carlton, VIC", "Perth WA". The short ones are also US states
+# or ordinary words, so they count only when the text does not look American.
+_STATE_ABBREVIATIONS = re.compile(r"(?<![A-Za-z])(VIC|NSW|QLD|TAS|ACT|WA|SA|NT)(?![A-Za-z])")
+_SHORT_STATES = {"WA", "SA", "NT", "ACT"}
+# "Carlton, Victoria" is the state; "Victoria, BC" is not.
+_VICTORIA = re.compile(
+    r"(?<![a-z0-9])victoria(?!\s*,?\s*(?:bc\b|british columbia|canada|seychelles|hong kong|island))"
+)
+_US_MARKERS = re.compile(
+    r"\b(?:united states|usa|u\.s\.|seattle|bellevue|redmond|tacoma|spokane|washington|"
+    r"saudi|south africa|canada)\b",
+    re.IGNORECASE,
 )
 PARENT: dict[str, str] = {
-    **{code: "taiwan" for code, _ in CITIES if code not in ("newtaipei",)},
-    "newtaipei": "taiwan",
-    **{code: "australia" for code, _ in AUSTRALIAN_CITIES},
+    **{code: "taiwan" for code, _ in CITIES},
+    **{code: "australia" for code, _ in AUSTRALIAN_PLACES},
+    **{code: "singapore" for code, _ in SINGAPORE_PLACES},
 }
-_ALL: tuple[tuple[str, tuple[str, ...]], ...] = (*CITIES, *AUSTRALIAN_CITIES, *COUNTRIES)
+_ALL: tuple[tuple[str, tuple[str, ...]], ...] = (
+    *CITIES,
+    *AUSTRALIAN_PLACES,
+    *SINGAPORE_PLACES,
+    *COUNTRIES,
+)
 
 
 @cache
@@ -69,5 +195,13 @@ def place_codes(text: str) -> tuple[frozenset[str], frozenset[str]]:
     wanted place is compared by the first with the second of the posting."""
     folded = unicodedata.normalize("NFKC", text).casefold().replace("臺", "台")
     pattern, code_of = _pattern()
-    named = frozenset(code_of[m.group(0)] for m in pattern.finditer(folded))
+    named = {code_of[m.group(0)] for m in pattern.finditer(folded)}
+    if _VICTORIA.search(folded):
+        named.add("vic")
+    raw = unicodedata.normalize("NFKC", text)
+    american = _US_MARKERS.search(raw) is not None
+    for found in _STATE_ABBREVIATIONS.finditer(raw):
+        if not (american and found.group(1) in _SHORT_STATES):
+            named.add(found.group(1).lower())
+    named = frozenset(named)
     return named, named | {PARENT[c] for c in named if c in PARENT}

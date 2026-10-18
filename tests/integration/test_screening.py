@@ -114,7 +114,7 @@ def test_new_postings_are_screened_once(db_url, engine):
     for row in rows.values():
         assert 0 <= row["score"] <= 100 and row["hard_filter_passed"] is True
         assert row["hard_filter_reasons"] == [] and row["reason"]
-        assert row["screen_version"].startswith("1:0.6")
+        assert row["screen_version"].startswith("2:0.6")
     # the strong posting shares words with the demo seed: its matches include real items
     assert rows[strong]["matched_item_ids"]
     with engine.connect() as conn:
@@ -200,7 +200,7 @@ def test_the_relevance_weight_comes_from_the_settings(db_url, engine):
         settings, LLMSettings(), TagReader(), LIBRARY, FakeEmbedder(), engine=engine
     )
 
-    assert screenings(engine)[0]["screen_version"].startswith("1:0.25")
+    assert screenings(engine)[0]["screen_version"].startswith("2:0.25")
 
 
 # --- no API key (Task 25b) ----------

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from jobagent.core.dedupe import normalize_company
+from jobagent.core.lexicon.terms import tech_terms
 from jobagent.core.places import canonical_place, place_codes
 from jobagent.core.preference import JobPreference
 from jobagent.core.requirements import (
@@ -25,7 +26,7 @@ from jobagent.core.requirements import (
 )
 from jobagent.core.salary import parse_salary
 
-SCREEN_VERSION = "1"
+SCREEN_VERSION = "2"  # 2: relevance from similarity, locations by order, state names
 DEFAULT_RELEVANCE_WEIGHT = 0.6  # direction gets the rest (plan D6: 0.6 / 0.4)
 
 # Relevance. search_experience always fills k results, and RRF gives a result that only one
@@ -33,9 +34,13 @@ DEFAULT_RELEVANCE_WEIGHT = 0.6  # direction gets the rest (plan D6: 0.6 / 0.4)
 # found by both routes, or by one route at rank 3 or better (1 / (60 + 3)).
 MIN_HIT_SCORE = 1 / 63
 TOP_HITS = 5
-# What a strong match looks like: five hits of about this score each. Tuned on the demo seed
-# (a backend posting reaches about 100, an unrelated one stays near 0) and clipped to 100.
-RELEVANCE_CAP = 0.10
+# Relevance is how close the best hits are to the posting, by the cosine similarity of the query
+# and the experience item (BGE-M3). RRF scores cannot do this: they only keep ranks, so every query
+# gets five "both routes" hits and the same score. Calibrated on 64 real alert postings against the
+# real experience database: the mean similarity of the five best hits ran 0.44 (a project manager)
+# to 0.63 (a backend engineer), most between 0.50 and 0.57. FLOOR scores 0, CEIL scores 100.
+SIMILARITY_FLOOR = 0.45
+SIMILARITY_CEIL = 0.62
 MAX_REASON_CHARS = 200
 NEUTRAL = 50  # a direction component the posting does not let us judge
 
@@ -85,6 +90,8 @@ class ScreenHit:
     tags: tuple[str, ...]
     lexical_rank: int | None = None
     vector_rank: int | None = None
+    similarity: float | None = None
+    kind: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,10 +264,19 @@ def direction_score(preference: JobPreference, posting: PostingFacts) -> int:
 
 
 def relevance_score(hits: Sequence[ScreenHit]) -> tuple[int, list[ScreenHit]]:
-    """(0-100, the hits that counted): the five best hits that are not mere filler."""
+    """(0-100, the hits that counted): the five best hits that are not mere filler, each worth
+    how close it is (``SIMILARITY_FLOOR`` is 0, ``SIMILARITY_CEIL`` is 1); an empty slot, or a
+    hit with no similarity, is worth 0."""
     counted = sorted((h for h in hits if _counts(h)), key=lambda h: (-h.score, h.id))[:TOP_HITS]
-    raw = sum(h.score for h in counted)
-    return min(100, int(raw / RELEVANCE_CAP * 100 + 0.5)), counted
+    total = sum(_closeness(h.similarity) for h in counted)
+    return min(100, int(total / TOP_HITS * 100 + 0.5)), counted
+
+
+def _closeness(similarity: float | None) -> float:
+    if similarity is None:
+        return 0.0
+    span = SIMILARITY_CEIL - SIMILARITY_FLOOR
+    return min(1.0, max(0.0, (similarity - SIMILARITY_FLOOR) / span))
 
 
 def _counts(hit: ScreenHit) -> bool:
@@ -299,19 +315,68 @@ def check_reason(reason: str, hits: Sequence[ScreenHit]) -> list[str]:
     return problems
 
 
+# Experience that says little about a role: a certificate or a degree is not what a posting is
+# matched on. Their tags are not offered for the reason unless nothing else matched.
+WEAK_KINDS = frozenset({"certification", "education"})
+REASON_TAGS = 3
+
+
+def reason_hits(hits: Sequence[ScreenHit]) -> list[ScreenHit]:
+    """The hits whose tags may be named in a reason: not certificates or education, unless
+    those are all there is."""
+    strong = [h for h in hits if h.kind not in WEAK_KINDS]
+    return strong or list(hits)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\W+", "", normalize_for_match(text))
+
+
+def _tag_technology(tag: str) -> str | None:
+    """The lexicon term a tag is (by name or a spelling, ignoring - / and spaces), or None. Only an
+    exact match counts: the tag "go-live" is not the language Go."""
+    squashed = _squash(tag)
+    for term in tech_terms():
+        if squashed in {_squash(term.name), *(_squash(spelling) for spelling in term.spellings)}:
+            return term.name
+    return None
+
+
+def reason_tags(hits: Sequence[ScreenHit], posting: PostingFacts | None = None) -> list[str]:
+    """Up to three tags to name, best first: tags the posting's title or snippet also mentions,
+    then known technologies, then the tags more matched items share (a tag of a single item, like
+    a one-off setup, comes last)."""
+    usable = reason_hits(hits)
+    counts = Counter(tag for h in usable for tag in set(h.tags))
+    text = _text(posting.title, posting.snippet) if posting else ""
+    mentioned = terms_in(text)
+    spaced = text.replace("-", " ").replace("_", " ")
+
+    def priority(tag: str) -> tuple[int, int, int, str]:
+        technology = _tag_technology(tag)
+        in_posting = (
+            (technology in mentioned)
+            if technology
+            else span_in_text(tag.replace("-", " ").replace("_", " "), spaced)
+        )
+        return (0 if in_posting else 1, 0 if technology else 1, -counts[tag], tag)
+
+    return sorted(counts, key=priority)[:REASON_TAGS]
+
+
 def template_reason(
     hits: Sequence[ScreenHit],
     *,
     passed: bool,
     filter_reasons: Sequence[str] = (),
     direction: int = NEUTRAL,
+    posting: PostingFacts | None = None,
 ) -> str:
     """A reason built from facts only; used when no model reason passes its checks."""
     if not passed:
         return "Filtered out: " + "; ".join(filter_reasons) + "."
     if not hits:
         return "No close match with your experience."
-    tags = Counter(tag for h in hits for tag in h.tags)
-    shown = [tag for tag, _ in sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))][:3]
+    shown = reason_tags(hits, posting)
     fit = "direction fits" if direction >= 67 else "direction differs" if direction < 34 else ""
     return f"Matches your {', '.join(shown)} experience" + (f"; {fit}." if fit else ".")

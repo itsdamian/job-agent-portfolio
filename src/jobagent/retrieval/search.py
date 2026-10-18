@@ -40,6 +40,9 @@ class SearchHit:
     score: float
     lexical_rank: int | None
     vector_rank: int | None
+    # Cosine similarity of the query to the item (None without an embedding). RRF keeps only ranks,
+    # so every query gets "a best five"; this tells a close match from a far one.
+    similarity: float | None = None
 
 
 def _filters(tags: Sequence[str] | None, include_private: bool) -> tuple[str, dict[str, Any]]:
@@ -133,10 +136,14 @@ def search_experience(
         return []
     rows = conn.execute(
         text(
-            "SELECT id, kind, org, text, tags, status, visibility FROM experience_item "
+            "SELECT id, kind, org, text, tags, status, visibility, "
+            "1 - (embedding <=> CAST(:qvec AS vector)) AS similarity FROM experience_item "
             "WHERE id = ANY(:ids)"
         ),
-        {"ids": [f.id for f in fused]},
+        {
+            "ids": [f.id for f in fused],
+            "qvec": "[" + ",".join(repr(float(v)) for v in query_vector) + "]",
+        },
     )
     by_id = {row.id: row for row in rows}
     return [
@@ -151,6 +158,7 @@ def search_experience(
             score=f.score,
             lexical_rank=f.ranks.get("lexical"),
             vector_rank=f.ranks.get("vector"),
+            similarity=None if by_id[f.id].similarity is None else float(by_id[f.id].similarity),
         )
         for f in fused
     ]

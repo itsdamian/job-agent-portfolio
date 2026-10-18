@@ -24,6 +24,7 @@ from jobagent.core.screening import (
     direction_score,
     final_score,
     hard_filter,
+    reason_hits,
     relevance_score,
     template_reason,
 )
@@ -79,7 +80,11 @@ def screen_posting(
     relevance, counted = relevance_score(hits)
     score = final_score(relevance, direction, relevance_weight)
     fallback = template_reason(
-        counted, passed=filtered.passed, filter_reasons=filtered.reasons, direction=direction
+        counted,
+        passed=filtered.passed,
+        filter_reasons=filtered.reasons,
+        direction=direction,
+        posting=posting,
     )
     reason, source, usage = fallback, "template", None
     if filtered.passed and counted:
@@ -118,7 +123,7 @@ def _ask(
             "location": posting.location,
             "snippet": (posting.snippet or "")[:SNIPPET_CHARS],
         },
-        "matched_experience": [{"id": h.id, "tags": list(h.tags)} for h in counted],
+        "matched_experience": [{"id": h.id, "tags": list(h.tags)} for h in reason_hits(counted)],
         "direction": "fits" if direction >= 67 else "differs" if direction < 34 else "unclear",
     }
     try:
