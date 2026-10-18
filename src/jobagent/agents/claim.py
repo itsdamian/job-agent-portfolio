@@ -12,13 +12,15 @@ Bullets and sources go to the judge inside an untrusted-data block.
 
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from jobagent.core.requirements import looks_like_instruction, normalize_for_match
+from jobagent.core.lexicon.terms import english_stopwords
+from jobagent.core.requirements import looks_like_instruction
 from jobagent.core.validators import Context, Finding, ResumeDraft, SourceItems
 from jobagent.core.validators.numbers_grounded import quantities
 from jobagent.core.validators.tech_grounded import spellings_of, technologies_in
@@ -32,6 +34,7 @@ from jobagent.llm.base import (
     LLMResponseError,
 )
 from jobagent.llm.prompts import Prompt
+from jobagent.retrieval.tokenize import tokenize
 
 NAME = "claim_supported"
 PROMPT_NAME = "claim_judge"
@@ -50,6 +53,8 @@ class StatementVerdict(BaseModel):
 
 class BulletVerdict(BaseModel):
     bullet_index: int = Field(ge=0)
+    # The judge's own statement that its statements together say everything the bullet says.
+    covers_full_bullet: bool
     statements: list[StatementVerdict] = Field(max_length=20)
 
 
@@ -62,10 +67,26 @@ class JudgeConfigError(ValueError):
     that wrote the resume (D2: a model must not grade its own work)."""
 
 
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
+def canonical_model(model: str) -> str:
+    """One spelling of a model name for comparing: lower case, no provider prefix
+    ("anthropic/claude-..."), no trailing date (-20260101, -2026-01-01), "." and "-" the same
+    ("claude-opus-5.5" is "claude-opus-5-5")."""
+    name = model.strip().casefold().rsplit("/", 1)[-1].replace(".", "-")
+    return _DATE_SUFFIX.sub("", name)
+
+
 def vendor_of(model: str) -> str:
-    if model.startswith("claude-"):
+    stripped = model.strip().casefold()
+    prefix = stripped.rsplit("/", 1)[0] if "/" in stripped else ""
+    if prefix in ("anthropic", "openai"):
+        return prefix
+    name = canonical_model(model)
+    if name.startswith("claude-"):
         return "anthropic"
-    if _OPENAI.match(model):
+    if _OPENAI.match(name):
         return "openai"
     return "unknown"
 
@@ -83,10 +104,10 @@ def choose_judge(
     """The judge for a resume written by ``generation_model``. An explicit judge must differ from
     it. Without one the small model is used if it differs; that and a judge from the generating
     model's own vendor are reported, never silent."""
-    generator = generation_model.strip().casefold()
+    generator = canonical_model(generation_model)
     explicit = (judge_model or "").strip()
     if explicit:
-        if explicit.casefold() == generator:
+        if canonical_model(explicit) == generator:
             raise JudgeConfigError(
                 "the claim_supported judge model must differ from the generating model "
                 "(JOBAGENT_JUDGE_MODEL equals JOBAGENT_MAIN_MODEL)"
@@ -94,7 +115,7 @@ def choose_judge(
         chosen, fallback = explicit, False
     else:
         stand_in = (small_model or "").strip()
-        if not stand_in or stand_in.casefold() == generator:
+        if not stand_in or canonical_model(stand_in) == generator:
             raise JudgeConfigError(
                 "JOBAGENT_JUDGE_MODEL is not set and the small model cannot stand in (it is "
                 "missing or the same as the generating model)"
@@ -114,7 +135,7 @@ class ClaimSupportedJudge:
         *,
         generation_model: str,
     ) -> None:
-        if choice.model.strip().casefold() == generation_model.strip().casefold():
+        if canonical_model(choice.model) == canonical_model(generation_model):
             raise JudgeConfigError(
                 "the claim_supported judge model must differ from the generating model"
             )
@@ -126,12 +147,19 @@ class ClaimSupportedJudge:
     def __call__(self, draft: ResumeDraft, items: SourceItems, context: Context) -> list[Finding]:
         findings: list[Finding] = []
         notes = self._notes()
-        asked = _bullets_to_judge(draft, items)
-        if not asked:
-            return notes
-        verdicts = self._ask(asked, {i: draft.bullets[i].text for i in asked}, items)
-        for index, cited_ids in asked.items():
-            findings.extend(_check(index, draft.bullets[index].text, verdicts, cited_ids, items))
+        asked, skipped = _bullets_to_judge(draft, items)
+        findings.extend(
+            Finding(
+                NAME, index, "block", "too many bullets, not judged; it counts as not supported"
+            )
+            for index in skipped
+        )
+        if asked:
+            verdicts = self._ask(asked, {i: draft.bullets[i].text for i in asked}, items)
+            for index, cited_ids in asked.items():
+                findings.extend(
+                    _check(index, draft.bullets[index].text, verdicts, cited_ids, items)
+                )
         return [*sorted(findings, key=lambda f: f.bullet_index or 0), *notes]
 
     def _notes(self) -> list[Finding]:
@@ -154,9 +182,10 @@ class ClaimSupportedJudge:
 
     def _ask(
         self, asked: dict[int, tuple[str, ...]], texts: dict[int, str], items: SourceItems
-    ) -> dict[int, BulletVerdict]:
-        """The judge's verdicts by bullet index; empty when it could not be asked or understood
-        (every bullet is then reported as not judged)."""
+    ) -> dict[int, list[BulletVerdict]]:
+        """Every verdict the judge gave, by bullet index (a bullet may be answered more than
+        once); empty when it could not be asked or understood (every bullet is then reported as
+        not judged)."""
         payload = [
             {
                 "index": index,
@@ -183,9 +212,9 @@ class ClaimSupportedJudge:
                 continue
             except (LLMRefusalError, LLMMaxTokensError):
                 return {}
-            by_index: dict[int, BulletVerdict] = {}
+            by_index: dict[int, list[BulletVerdict]] = {}
             for entry in result.output.bullets:
-                by_index.setdefault(entry.bullet_index, entry)  # the first answer for a bullet
+                by_index.setdefault(entry.bullet_index, []).append(entry)
             return by_index
         return {}
 
@@ -202,26 +231,35 @@ def _source(item) -> dict[str, object]:
     }
 
 
-def _bullets_to_judge(draft: ResumeDraft, items: SourceItems) -> dict[int, tuple[str, ...]]:
-    """{bullet index: cited ids that exist} for the bullets the judge can say something about. A
-    bullet with no existing source is source_exists' to block, not the judge's."""
+def _bullets_to_judge(
+    draft: ResumeDraft, items: SourceItems
+) -> tuple[dict[int, tuple[str, ...]], list[int]]:
+    """({bullet index: cited ids that exist} to ask about, indexes past the limit). A bullet with
+    no existing source is source_exists' to block, not the judge's; one past ``MAX_BULLETS`` is
+    not judged and must not pass unseen."""
     asked: dict[int, tuple[str, ...]] = {}
-    for index, bullet in enumerate(draft.bullets[:MAX_BULLETS]):
+    skipped: list[int] = []
+    for index, bullet in enumerate(draft.bullets):
         cited = tuple(i.id for i in cited_items(bullet.source_item_ids, items))
-        if cited and bullet.text.strip():
+        if not cited or not bullet.text.strip():
+            continue
+        if len(asked) >= MAX_BULLETS:
+            skipped.append(index)
+        else:
             asked[index] = cited
-    return asked
+    return asked, skipped
 
 
 def _check(
     index: int,
     bullet: str,
-    verdicts: dict[int, BulletVerdict],
+    verdicts: dict[int, list[BulletVerdict]],
     cited_ids: Sequence[str],
     items: SourceItems,
 ) -> list[Finding]:
-    verdict = verdicts.get(index)
-    if verdict is None or not verdict.statements:
+    answers = verdicts.get(index, [])
+    statements = [s for answer in answers for s in answer.statements]
+    if not statements:
         return [
             Finding(
                 NAME,
@@ -233,9 +271,9 @@ def _check(
     findings = []
     allowed = set(cited_ids)
     unsupported: list[str] = []
-    for statement in verdict.statements:
+    for statement in statements:  # every answer for the bullet counts, the worst one decides
         problem = _problem(statement, allowed)
-        if statement.verdict == "NO":
+        if statement.verdict != "YES":
             unsupported.append(f"{shown(statement.statement)} ({shown(statement.reason, 100)})")
         elif problem:
             unsupported.append(f"{shown(statement.statement)} ({problem})")
@@ -248,7 +286,17 @@ def _check(
                 "not supported by the cited items: " + "; ".join(unsupported),
             )
         )
-    missed = _not_covered(bullet, verdict, items, cited_ids)
+    if not all(answer.covers_full_bullet for answer in answers):
+        findings.append(
+            Finding(
+                NAME,
+                index,
+                "block",
+                "the judge says its statements do not cover the whole bullet, so it was not "
+                "checked in full",
+            )
+        )
+    missed = _not_covered(bullet, statements)
     if missed:
         findings.append(
             Finding(
@@ -274,18 +322,50 @@ def _problem(statement: StatementVerdict, allowed: set[str]) -> str | None:
     return None
 
 
-def _not_covered(
-    bullet: str, verdict: BulletVerdict, items: SourceItems, cited_ids: Sequence[str]
-) -> list[str]:
-    """The numbers and technologies of the bullet that no statement mentions."""
-    stated = normalize_for_match(" ".join(s.statement for s in verdict.statements))
-    tags = [tag for i in cited_ids for tag in items[i].tags]
+MIN_WORD_COVERAGE = 0.7
+_NUMBER_BOUNDARY = r"(?<![\d.,])(?:{})(?![\d]|[.,]\d)"
+
+
+_CJK_FUNCTION_WORDS = frozenset("的了在與和及並之以為於等對將把被是也都而及其")
+
+
+def _content_words(text: str) -> list[str]:
+    """The words of a bullet that carry its meaning: no stop words, digits, single letters or
+    Chinese function words."""
+    stop = english_stopwords()
+    return [
+        t
+        for t in tokenize(text)
+        if t not in stop
+        and t not in _CJK_FUNCTION_WORDS
+        and not t.isdigit()
+        and (len(t) > 1 or not t.isascii())
+    ]
+
+
+def _not_covered(bullet: str, statements: Sequence[StatementVerdict]) -> list[str]:
+    """What of the bullet the statements leave out: a number or a technology none of them names
+    (whole numbers and whole words: "30%" is not "3", "Google" is not "Go"), or too many of the
+    bullet's content words (fewer than 70% are in the statements)."""
+    joined = " ".join(s.statement for s in statements)
+    stated = unicodedata.normalize("NFKC", joined).casefold()
     missed = []
-    for quantity in quantities(bullet, tags):
-        if normalize_for_match(quantity.written) not in stated:
+    for quantity in quantities(bullet, []):
+        written = unicodedata.normalize("NFKC", quantity.written).casefold()
+        pattern = _NUMBER_BOUNDARY.format(re.escape(written))
+        if not re.search(pattern, stated):
             missed.append(quantity.written)
-    for name in sorted(technologies_in(bullet)):
-        spellings = {name, *spellings_of(name)}
-        if not any(normalize_for_match(s) in stated for s in spellings):
-            missed.append(name)
+    named = technologies_in(joined, lenient=True)
+    for name in sorted(technologies_in(bullet) - named):
+        missed.append(name)
+    words = _content_words(bullet)
+    if words:
+        said = set(tokenize(joined))
+        for name in named:  # "k8s" says what "Kubernetes" says
+            said.update(t for spelling in spellings_of(name) for t in tokenize(spelling))
+            said.update(tokenize(name))
+        covered = sum(1 for w in words if w in said)
+        if covered / len(words) < MIN_WORD_COVERAGE:
+            left = [w for w in dict.fromkeys(words) if w not in said]
+            missed.append(f"{len(words) - covered} of {len(words)} words ({', '.join(left[:6])})")
     return missed

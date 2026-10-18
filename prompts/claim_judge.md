@@ -29,5 +29,7 @@ For every bullet:
 4. Give a short reason (at most 25 words) for every statement.
 
 Return JSON: "bullets", a list with exactly one entry for each bullet index you were given, each
-with "bullet_index" and "statements" (each with "statement", "verdict", "evidence_item_ids",
-"reason"). Do not add bullets, do not skip any, and do not repeat text of the sources at length.
+with "bullet_index", "covers_full_bullet" and "statements" (each with "statement", "verdict",
+"evidence_item_ids", "reason"). Set covers_full_bullet to true only if your statements together say
+everything the bullet says, nothing left out; otherwise false. Never answer for a part of a bullet:
+answer for all of it. Do not add bullets, do not skip any, and do not repeat text of the sources at length.

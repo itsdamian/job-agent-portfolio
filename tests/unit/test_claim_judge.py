@@ -74,7 +74,8 @@ def no(statement, reason="the source does not say this"):
 def verdicts(*per_bullet):
     return ClaimVerdicts(
         bullets=[
-            BulletVerdict(bullet_index=i, statements=list(s)) for i, s in enumerate(per_bullet)
+            BulletVerdict(bullet_index=i, covers_full_bullet=True, statements=list(s))
+            for i, s in enumerate(per_bullet)
         ]
     )
 
@@ -258,24 +259,6 @@ def test_a_bullet_with_no_statements_is_not_judged():
     assert len(findings) == 1 and "did not check" in findings[0].message
 
 
-def test_the_first_answer_for_a_bullet_wins():
-    provider = FakeProvider()
-    provider.register(
-        ClaimVerdicts(
-            bullets=[
-                BulletVerdict(bullet_index=0, statements=[no("a Kafka pipeline")]),
-                BulletVerdict(
-                    bullet_index=0, statements=[yes("a Kafka pipeline", "kafka-pipeline")]
-                ),
-            ]
-        )
-    )
-
-    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))])
-
-    assert len(findings) == 1
-
-
 def test_answers_for_bullets_nobody_asked_about_are_ignored():
     provider = FakeProvider()
     provider.register(
@@ -283,9 +266,12 @@ def test_answers_for_bullets_nobody_asked_about_are_ignored():
             bullets=[
                 BulletVerdict(
                     bullet_index=0,
+                    covers_full_bullet=True,
                     statements=[yes("Built a pipeline on Kafka", "kafka-pipeline")],
                 ),
-                BulletVerdict(bullet_index=9, statements=[no("something else")]),
+                BulletVerdict(
+                    bullet_index=9, covers_full_bullet=True, statements=[no("something else")]
+                ),
             ]
         )
     )
@@ -352,25 +338,6 @@ def test_an_empty_draft_never_calls_the_judge():
 
     assert judge(provider)(ResumeDraft(bullets=()), ITEMS, Context()) == []
     assert provider.calls == []
-
-
-def test_only_the_first_forty_bullets_are_sent():
-    provider = FakeProvider()
-    provider.register(
-        ClaimVerdicts(
-            bullets=[
-                BulletVerdict(
-                    bullet_index=i, statements=[yes("Built a pipeline on Kafka", "kafka-pipeline")]
-                )
-                for i in range(MAX_BULLETS)
-            ]
-        )
-    )
-
-    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * (MAX_BULLETS + 5))
-
-    assert findings == []
-    assert provider.calls[0].user_text.count('"index"') == MAX_BULLETS
 
 
 def test_an_injected_bullet_is_only_data():
@@ -491,3 +458,285 @@ def test_the_default_settings_use_the_small_model_and_say_so():
     built = build_claim_judge(FakeProvider(), LIBRARY, LLMSettings())
 
     assert built.choice.fallback and built.choice.model == LLMSettings().small_model
+
+
+def full_verdicts(count, *, first=0):
+    return ClaimVerdicts(
+        bullets=[
+            BulletVerdict(
+                bullet_index=i,
+                covers_full_bullet=True,
+                statements=[yes("Built a pipeline on Kafka", "kafka-pipeline")],
+            )
+            for i in range(first, first + count)
+        ]
+    )
+
+
+def test_bullets_past_the_limit_are_blocked_not_passed_unseen():
+    provider = FakeProvider()
+    provider.register(full_verdicts(MAX_BULLETS))
+
+    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * (MAX_BULLETS + 5))
+
+    assert [f.bullet_index for f in findings] == list(range(MAX_BULLETS, MAX_BULLETS + 5))
+    assert all("too many bullets, not judged" in f.message for f in findings)
+    assert len(provider.calls) == 1
+    assert provider.calls[0].user_text.count('"index"') == MAX_BULLETS
+
+
+def test_exactly_forty_bullets_are_all_judged():
+    provider = FakeProvider()
+    provider.register(full_verdicts(MAX_BULLETS))
+
+    assert run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))] * MAX_BULLETS) == []
+
+
+def test_bullets_without_sources_do_not_use_up_the_limit():
+    provider = FakeProvider()
+    provider.register(full_verdicts(MAX_BULLETS, first=10))
+    bullets = [("No source.", ())] * 10
+    bullets += [("Built a Kafka pipeline.", ("kafka-pipeline",))] * MAX_BULLETS
+
+    assert run(provider, bullets) == []
+
+
+# --- QA round: coverage by whole numbers and words, and by the judge's own word ----------
+
+
+def test_a_number_inside_another_number_is_not_covered():
+    findings, _ = check_one(
+        [yes("Cut costs by 30%", "kafka-pipeline")], text="Cut costs by 30% across 3 regions."
+    )
+
+    assert len(findings) == 1 and "'3'" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "Cut costs by 1.3",
+        "Cut costs by 13",
+        "Cut costs by 3.5",
+        "Cut costs by 3,000",
+        "Cut costs by 33",
+    ],
+)
+def test_a_longer_number_never_covers_a_shorter_one(statement):
+    findings, _ = check_one([yes(statement, "kafka-pipeline")], text="Cut costs by 3.")
+
+    assert len(findings) == 1 and "'3'" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "statement", ["Cut costs by 3", "Cut costs by 3.", "Cut (3) costs", "cut 3, costs"]
+)
+def test_the_whole_number_covers_it(statement):
+    findings, _ = check_one([yes(statement, "kafka-pipeline")], text="Cut costs by 3.")
+
+    assert findings == []
+
+
+def test_a_technology_inside_a_longer_word_is_not_covered():
+    findings, _ = check_one(
+        [yes("Built services at Google", "kafka-pipeline")], text="Built services in Go."
+    )
+
+    assert len(findings) == 1 and "Go" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "statement", ["Built services in Go", "Built Go services", "Built services in Golang"]
+)
+def test_the_technology_as_a_word_covers_it(statement):
+    findings, _ = check_one([yes(statement, "kafka-pipeline")], text="Built services in Go.")
+
+    assert findings == []
+
+
+def test_a_judge_that_says_it_did_not_cover_the_bullet_is_blocked():
+    provider = FakeProvider()
+    provider.register(
+        ClaimVerdicts(
+            bullets=[
+                BulletVerdict(
+                    bullet_index=0,
+                    covers_full_bullet=False,
+                    statements=[yes("Built a pipeline on Kafka", "kafka-pipeline")],
+                )
+            ]
+        )
+    )
+
+    findings = run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))])
+
+    assert len(findings) == 1 and "do not cover the whole bullet" in findings[0].message
+
+
+def test_a_partial_answer_that_leaves_out_a_claim_is_blocked_by_the_word_coverage():
+    text = "Led a team of 5 on Kafka and owned the company-wide on-call rotation."
+    findings, _ = check_one(
+        [yes("Led a team of 5", "team-lead"), yes("worked on Kafka", "kafka-pipeline")],
+        text=text,
+        ids=("team-lead", "kafka-pipeline"),
+    )
+
+    assert any("words" in f.message and "call" in f.message for f in findings)
+
+
+WORDS = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
+
+
+@pytest.mark.parametrize(
+    ("count", "blocked"), [(10, False), (8, False), (7, False), (6, True), (3, True)]
+)
+def test_at_least_seventy_percent_of_the_content_words_must_be_in_the_statements(count, blocked):
+    findings, _ = check_one(
+        [yes(" ".join(WORDS[:count]), "kafka-pipeline")], text=" ".join(WORDS) + "."
+    )
+
+    assert bool(findings) is blocked, count
+
+
+def test_stop_words_and_punctuation_are_not_content_words():
+    findings, _ = check_one(
+        [yes("Built pipeline Kafka", "kafka-pipeline")],
+        text="Built the pipeline, and then it was on Kafka.",
+    )
+
+    assert findings == []
+
+
+def test_chinese_bullets_are_covered_by_their_words():
+    items = {"zh-item": item("zh-item", "負責搜尋服務的後端開發。", ["search"])}
+    provider = FakeProvider()
+    provider.register(verdicts([yes("負責搜尋服務的後端開發", "zh-item")]))
+
+    assert (
+        judge(provider)(draft(("負責搜尋服務的後端開發。", ("zh-item",))), items, Context()) == []
+    )
+
+    provider = FakeProvider()
+    provider.register(verdicts([yes("負責搜尋", "zh-item")]))
+    found = judge(provider)(draft(("負責搜尋服務的後端開發。", ("zh-item",))), items, Context())
+    assert len(found) == 1 and "words" in found[0].message
+
+
+# --- QA round: every answer for a bullet counts ----------
+
+
+def answered_twice(first, second, *, covers=(True, True)):
+    provider = FakeProvider()
+    provider.register(
+        ClaimVerdicts(
+            bullets=[
+                BulletVerdict(bullet_index=0, covers_full_bullet=covers[0], statements=first),
+                BulletVerdict(bullet_index=0, covers_full_bullet=covers[1], statements=second),
+            ]
+        )
+    )
+    return run(provider, [("Built a Kafka pipeline.", ("kafka-pipeline",))])
+
+
+GOOD = [yes("Built a pipeline on Kafka", "kafka-pipeline")]
+
+
+def test_two_yes_answers_for_one_bullet_pass():
+    assert answered_twice(GOOD, GOOD) == []
+
+
+def test_a_no_in_the_second_answer_blocks_the_bullet():
+    findings = answered_twice(GOOD, [no("a Kafka pipeline")])
+
+    assert len(findings) == 1 and "not supported" in findings[0].message
+
+
+def test_a_no_in_the_first_answer_blocks_the_bullet_even_if_the_second_says_yes():
+    assert len(answered_twice([no("a Kafka pipeline")], GOOD)) == 1
+
+
+def test_a_yes_without_evidence_in_the_second_answer_blocks_the_bullet():
+    assert answered_twice(GOOD, [yes("a Kafka pipeline")])
+
+
+def test_a_second_answer_that_says_it_does_not_cover_the_bullet_blocks_it():
+    findings = answered_twice(GOOD, GOOD, covers=(True, False))
+
+    assert len(findings) == 1 and "do not cover" in findings[0].message
+
+
+def test_an_empty_first_answer_and_a_good_second_one_pass():
+    assert answered_twice([], GOOD) == []
+
+
+# --- QA round: the same model under another name ----------
+
+
+@pytest.mark.parametrize(
+    "judge_model",
+    [
+        "claude-opus-5-5-20260101",
+        "claude-opus-5-5-2026-01-01",
+        "claude-opus-5.5",
+        "claude-opus-5.5-20260101",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-opus-5.5-2026-01-01",
+        "Anthropic/Claude-Opus-5-5",
+        "bedrock/anthropic/claude-opus-5-5",
+        " claude-opus-5-5 ",
+    ],
+)
+def test_every_spelling_of_the_generating_model_is_refused(judge_model):
+    with pytest.raises(JudgeConfigError, match="must differ"):
+        choose_judge(GENERATOR, judge_model, "claude-haiku-5-5")
+    with pytest.raises(JudgeConfigError, match="must differ"):
+        ClaimSupportedJudge(
+            FakeProvider(),
+            PROMPT,
+            JudgeChoice(judge_model, fallback=False, same_vendor=True),
+            generation_model=GENERATOR,
+        )
+
+
+@pytest.mark.parametrize(
+    "generation_model",
+    ["claude-opus-5-5-20260101", "claude-opus-5.5", "anthropic/claude-opus-5-5"],
+)
+def test_the_generating_model_may_be_spelled_any_way_too(generation_model):
+    with pytest.raises(JudgeConfigError, match="must differ"):
+        choose_judge(generation_model, "claude-opus-5-5", None)
+
+
+@pytest.mark.parametrize(
+    "stand_in", ["claude-opus-5.5", "claude-opus-5-5-20260101", "anthropic/claude-opus-5-5"]
+)
+def test_the_small_model_fallback_is_refused_when_it_is_the_generating_model_in_disguise(stand_in):
+    with pytest.raises(JudgeConfigError, match="not set"):
+        choose_judge(GENERATOR, None, stand_in)
+
+
+@pytest.mark.parametrize(
+    "other", ["claude-opus-5-6", "claude-sonnet-5-5-20260101", "gpt-5.5", "claude-opus-5"]
+)
+def test_a_different_model_is_not_mistaken_for_the_same_one(other):
+    assert choose_judge(GENERATOR, other, None).model == other
+
+
+@pytest.mark.parametrize(
+    ("model", "vendor"),
+    [
+        ("anthropic/claude-opus-5-5", "anthropic"),
+        ("openai/gpt-5-judge", "openai"),
+        ("claude-opus-5.5-20260101", "anthropic"),
+        ("someone/claude-opus-5-5", "anthropic"),
+        ("vendor/mystery", "unknown"),
+    ],
+)
+def test_the_vendor_ignores_a_provider_prefix_and_a_date(model, vendor):
+    assert vendor_of(model) == vendor
+
+
+def test_a_prefixed_other_vendor_judge_counts_as_another_vendor():
+    choice = choose_judge("anthropic/claude-opus-5-5", "openai/gpt-5-judge", None)
+
+    assert choice.same_vendor is False
