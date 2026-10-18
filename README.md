@@ -77,6 +77,8 @@ scripts/ci.sh checks     # uv sync、ruff、import-linter、pytest
 
 - 職缺信 parser：文字路徑會接受 DKIM 驗證過的 LinkedIn 信裡偽造的「三行加 View job 連結」卡片（連結必須是 linkedin.com 的職缺連結）。風險低，接受；看不見的元素（display:none 等）不會被讀進來。
 
+- 風格規則（`rule` 資料表）：內建規則只能停用（`enabled = false`），不能刪除；刪掉的話下次啟動會補回來（`ensure_rules`）。`id` 與 `check_fn` 必須是小寫識別字（`^[a-z_][a-z0-9_]{0,63}$`），啟用中的規則找不到對應函式時，api 與 worker 會啟動失敗。
+
 ## 開發方式
 
 照 spec → plan → tasks → implement 的流程進行。每個 task 由 developer／devops worker 在獨立的 git worktree 實作，QA worker 驗證，lead 審查後合併。

@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from jobagent.api import auth, schemas
 from jobagent.core.preference import JobPreference
-from jobagent.services import daily, jd, jobs, status
+from jobagent.services import daily, jd, jobs, rules, status
 from jobagent.services import preference as preference_service
 from jobagent.services.runtime import (
     Embedder,
@@ -84,6 +84,7 @@ def default_deps() -> ApiDeps:
     llm_settings = load_llm_settings()
     gmail_settings = load_gmail_settings()
     runtime = build_runtime(settings, llm_settings)
+    rules.ensure_rules(runtime.engine)  # a rule without its function stops the start
     daily_deps = daily.build_daily_deps(settings, llm_settings, gmail_settings)
     runner = _BackgroundImport(
         lambda: daily.run_daily(settings, llm_settings, daily_deps, trigger="manual")

@@ -9,7 +9,7 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
-HEAD = "0004"
+HEAD = "0005"
 
 TABLES = {
     "experience_item",
