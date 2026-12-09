@@ -1,0 +1,43 @@
+# gitleaks 設定：沿用內建規則，再加本專案的自訂規則與唯一的測試假值例外。
+title = "job-agent gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API key"
+regex = '''sk-ant-[A-Za-z0-9_\-]{20,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "openai-api-key"
+description = "OpenAI API key"
+regex = '''sk-(?:proj-)?[A-Za-z0-9_\-]{32,}'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "google-oauth-client-secret"
+description = "Google OAuth client secret (client_secret JSON)"
+regex = '''(?i)"client_secret"\s*:\s*"[^"]{8,}"'''
+keywords = ["client_secret"]
+
+[[rules]]
+id = "google-oauth-token-json"
+description = "Google OAuth token JSON with a refresh token"
+regex = '''(?i)"refresh_token"\s*:\s*"[^"]{8,}"'''
+keywords = ["refresh_token"]
+
+[allowlist]
+description = "測試假值與文件範例"
+# tests/unit/test_gmail.py 的 "client_secret": "client-secret" 是假值（長度 13，非真實憑證）。
+regexes = ['''"client_secret"\s*:\s*"client-secret"''']
+paths = [
+  '''(^|/)\.env\.example$''',
+  # 已去識別化的告警信 fixture：追蹤 token 皆為同長度的假值（見該目錄 README）。
+  '''^tests/fixtures/alerts/.*\.(eml|json)$''',
+  # 測試用假金鑰（長度 8 的字面值，非真實憑證）。
+  '''^tests/fixtures/llm_http\.py$''',
+  '''^tests/integration/test_api\.py$''',
+  '''^tests/unit/test_gmail_settings\.py$''',
+]
