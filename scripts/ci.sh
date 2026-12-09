@@ -5,6 +5,7 @@
 #   scripts/ci.sh checks     # uv sync, ruff, import-linter, pytest
 #   scripts/ci.sh compose    # postgres + app from environment variables only
 #   scripts/ci.sh frontend   # npm ci, tsc -b, lint, test, build (needs Node, see frontend/package.json engines)
+#   scripts/ci.sh secrets    # gitleaks over the whole git history (needs a full clone, not --depth 1)
 #   scripts/ci.sh lint-ci    # actionlint (workflows) + shellcheck (scripts), in containers
 #
 # CI defaults to true, so integration tests FAIL (not skip) when Docker is unavailable.
@@ -18,6 +19,7 @@ step() { printf '\n==> %s\n' "$*"; }
 
 # Linters run from pinned images, so no host install is needed.
 ACTIONLINT_IMAGE="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+GITLEAKS_IMAGE="zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
 SHELLCHECK_IMAGE="koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
 
 run_checks() {
@@ -159,13 +161,20 @@ run_lint_ci() {
   docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" scripts/*.sh
 }
 
+run_secrets() {
+  step "gitleaks (all refs, full history)"
+  docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" git /repo \
+    --config /repo/.gitleaks.toml --redact --no-banner --log-opts="--all"
+}
+
 case "${1:-all}" in
   checks) run_checks ;;
   frontend) run_frontend ;;
   compose) run_compose ;;
   lint-ci) run_lint_ci ;;
-  all) run_checks; run_frontend; run_lint_ci; run_compose ;;
-  *) echo "usage: $0 [checks|frontend|compose|lint-ci|all]" >&2; exit 2 ;;
+  secrets) run_secrets ;;
+  all) run_checks; run_frontend; run_lint_ci; run_secrets; run_compose ;;
+  *) echo "usage: $0 [checks|frontend|compose|lint-ci|secrets|all]" >&2; exit 2 ;;
 esac
 
 step "OK"

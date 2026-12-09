@@ -66,3 +66,16 @@ jobs:
         run: scripts/ci.sh lint-ci
       - name: scripts/ci.sh compose
         run: scripts/ci.sh compose
+
+  secrets:
+    name: gitleaks (full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history is scanned, so a shallow clone would hide old leaks.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: scripts/ci.sh secrets
+        run: scripts/ci.sh secrets
