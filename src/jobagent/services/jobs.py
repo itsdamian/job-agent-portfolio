@@ -192,11 +192,16 @@ def get_job_detail(engine: Engine, posting_id: int, *, include_private: bool = F
             )
             for r in fit_repo.list_requirements(conn, posting_id)
         )
-        assessment = _latest_assessment(conn, posting_id, requirements)
+        assessment = _latest_assessment(conn, posting_id, requirements, include_private)
     return JobDetail(job, requirements, tuple(issues[0] or ()), assessment, bool(issues[1]))
 
 
-def _latest_assessment(conn, posting_id: int, requirements: tuple[RequirementView, ...]):
+WITHHELD = "Withheld: this text was written about an item that is not public."
+
+
+def _latest_assessment(
+    conn, posting_id: int, requirements: tuple[RequirementView, ...], include_private: bool
+):
     row = conn.execute(
         text(
             "SELECT id, overall_score, recommendation, recruiter_summary, career_window, "
@@ -207,16 +212,36 @@ def _latest_assessment(conn, posting_id: int, requirements: tuple[RequirementVie
     ).first()
     if row is None:
         return None
-    matches = tuple(
-        MatchView(m.requirement_id, m.verdict, m.evidence_item_ids, m.reason)
-        for m in fit_repo.list_matches(conn, row.id)
-    )
+    stored = fit_repo.list_matches(conn, row.id)
+    summary = row.recruiter_summary
+    if include_private:
+        matches = tuple(
+            MatchView(m.requirement_id, m.verdict, m.evidence_item_ids, m.reason) for m in stored
+        )
+    else:
+        # An assessment made before demo mode was switched on may cite private items. Drop their
+        # ids, and withhold the prose written about them: it cannot be filtered line by line.
+        visible = set(_items(conn, [i for m in stored for i in m.evidence_item_ids], False))
+        hidden_any = False
+        views = []
+        for m in stored:
+            shown = tuple(i for i in m.evidence_item_ids if i in visible)
+            cited_hidden = len(shown) != len(m.evidence_item_ids)
+            hidden_any = hidden_any or cited_hidden
+            views.append(
+                MatchView(
+                    m.requirement_id, m.verdict, shown, WITHHELD if cited_hidden else m.reason
+                )
+            )
+        matches = tuple(views)
+        if hidden_any:
+            summary = WITHHELD
     checks = tuple(r.id for r in requirements if r.category in UNCHECKED_CATEGORIES)
     return AssessmentView(
         row.id,
         row.overall_score,
         row.recommendation,
-        row.recruiter_summary,
+        summary,
         row.career_window,
         float(row.recent_years),
         float(row.total_years),

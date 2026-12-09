@@ -293,6 +293,57 @@ def test_matched_items_that_no_longer_exist_or_are_private_in_demo_mode_are_left
     assert [i["id"] for i in demo["matched_items"]] == ["skill-python"]
 
 
+def test_the_gap_matrix_hides_private_evidence_and_prose_in_demo_mode(db_url, engine):
+    """An assessment made before demo mode was switched on may cite private items; the detail
+    endpoint must not hand their ids or the text written about them to a demo reader."""
+    private = "sal-private-review"
+    posting_id = add_posting(engine, "Backend", score=50)
+    with engine.begin() as conn:
+        req_ids = [
+            conn.execute(
+                text(
+                    "INSERT INTO job_requirement (posting_id, text, source_span, type, category) "
+                    "VALUES (:p, :t, :t, 'hard', 'framework') RETURNING id"
+                ),
+                {"p": posting_id, "t": name},
+            ).scalar_one()
+            for name in ("Python", "Salary history")
+        ]
+        assessment_id = conn.execute(
+            text(
+                "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+                "recruiter_summary, career_window, recent_years, total_years, model, "
+                "prompt_version) VALUES (:p, 70, 'apply', 'SUMMARY-MENTIONS-PRIVATE', "
+                "'recent_only', 2, 5, 'm', 'p') RETURNING id"
+            ),
+            {"p": posting_id},
+        ).scalar_one()
+        for req_id, evidence, reason in (
+            (req_ids[0], ["skill-python"], "Public evidence."),
+            (req_ids[1], ["skill-python", private], "PRIVATE-REASON-TEXT"),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO requirement_match (assessment_id, requirement_id, verdict, "
+                    "evidence_item_ids, reason) VALUES (:a, :r, 'met', :e, :why)"
+                ),
+                {"a": assessment_id, "r": req_id, "e": evidence, "why": reason},
+            )
+
+    local = make_client(db_url, engine).get(f"/api/jobs/{posting_id}").json()["assessment"]
+    demo_response = make_client(db_url, engine, demo_mode=True).get(f"/api/jobs/{posting_id}")
+    demo = demo_response.json()["assessment"]
+
+    assert private in {i for m in local["matches"] for i in m["evidence_item_ids"]}
+    assert local["recruiter_summary"] == "SUMMARY-MENTIONS-PRIVATE"
+    assert private not in demo_response.text
+    assert "PRIVATE-REASON-TEXT" not in demo_response.text
+    assert "SUMMARY-MENTIONS-PRIVATE" not in demo_response.text
+    by_req = {m["requirement_id"]: m for m in demo["matches"]}
+    assert by_req[req_ids[0]]["reason"] == "Public evidence."  # untouched
+    assert by_req[req_ids[1]]["evidence_item_ids"] == ["skill-python"]
+
+
 def test_the_list_carries_no_apply_or_skip_recommendation(client, engine):
     add_posting(engine, "Backend", score=77)
 
