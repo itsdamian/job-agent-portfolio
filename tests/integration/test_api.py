@@ -346,6 +346,20 @@ def test_demo_mode_shows_an_assessment_that_was_made_without_private_items(db_ur
     assert demo["assessment_withheld"] is False
 
 
+def test_demo_mode_withholds_when_the_newest_assessment_used_private_items(db_url, engine):
+    """The newest assessment is the one shown; an older public-made one is not dug up, because it
+    would be stale against the current requirements. Demo mode says one is withheld."""
+    posting_id = add_posting(engine, "Backend", score=50)
+    _insert_assessment(engine, posting_id, used_private=False, marker="OLDER-PUBLIC")
+    _insert_assessment(engine, posting_id, used_private=True, marker="NEWER-PRIVATE")
+
+    demo_response = make_client(db_url, engine, demo_mode=True).get(f"/api/jobs/{posting_id}")
+
+    assert demo_response.json()["assessment"] is None
+    assert demo_response.json()["assessment_withheld"] is True
+    assert "OLDER-PUBLIC" not in demo_response.text and "NEWER-PRIVATE" not in demo_response.text
+
+
 def test_every_endpoint_that_returns_a_job_hides_private_matches_in_demo_mode(db_url, engine):
     """The triage, paste-JD and accept-requirements responses carry the job too; each handler
     passes the demo flag on separately, so each is checked."""

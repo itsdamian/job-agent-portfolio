@@ -337,6 +337,33 @@ def test_an_assessment_records_whether_private_items_were_in_view(db_url, engine
     assert used_private(demo_mode=True, include_private=True) is False  # demo ignores the request
 
 
+def test_an_assessment_made_with_private_items_is_withheld_when_demo_mode_is_switched_on(
+    db_url, engine
+):
+    """Write path to read path: assess for real with private items allowed, then read the detail
+    in demo mode."""
+    from jobagent.services import jobs as jobs_service
+
+    posting_id = add_posting(engine, REQUIREMENTS[:1])
+    assess_service.assess_posting(
+        Settings(database_url=db_url),
+        LLMSettings(),
+        ReadingJudge(),
+        LIBRARY,
+        FakeEmbedder(),
+        posting_id,
+        as_of=AS_OF,
+        include_private=True,
+        engine=engine,
+    )
+
+    normal = jobs_service.get_job_detail(engine, posting_id, include_private=True)
+    demo = jobs_service.get_job_detail(engine, posting_id, include_private=False)
+
+    assert normal.assessment is not None and normal.assessment_withheld is False
+    assert demo.assessment is None and demo.assessment_withheld is True
+
+
 def test_demo_mode_ignores_private_roles_when_measuring_tenure(db_url, engine):
     """A private role (say, a long earlier job) must not change the years that demo mode shows."""
     private_role = "zz-private-early-role"

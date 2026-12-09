@@ -17,6 +17,7 @@ from sqlalchemy import (
     SmallInteger,
     Table,
     Text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
@@ -123,7 +124,7 @@ fit_assessment = Table(
     Column("total_years", Numeric(4, 1), nullable=False),
     Column("model", Text, nullable=False),
     Column("prompt_version", Text, nullable=False),
-    Column("used_private", Boolean, nullable=False),
+    Column("used_private", Boolean, nullable=False, server_default=true()),
     Column("created_at", DateTime(timezone=True)),
 )
 
