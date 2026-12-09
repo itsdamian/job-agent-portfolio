@@ -344,6 +344,31 @@ def test_the_gap_matrix_hides_private_evidence_and_prose_in_demo_mode(db_url, en
     assert by_req[req_ids[1]]["evidence_item_ids"] == ["skill-python"]
 
 
+def test_every_endpoint_that_returns_a_job_hides_private_matches_in_demo_mode(db_url, engine):
+    """The triage, paste-JD and accept-requirements responses carry the job too; each handler
+    passes the demo flag on separately, so each is checked."""
+    private = "sal-private-review"
+    demo = make_client(db_url, engine, Pipeline(answer(GOOD[1], BAD)), demo_mode=True)
+    local = make_client(db_url, engine, Pipeline(answer(GOOD[1], BAD)))
+
+    def posting() -> int:
+        return add_posting(
+            engine, "Backend", triage="shortlisted", score=60, matched=["skill-python", private]
+        )
+
+    # triage (PATCH)
+    shown = local.patch(f"/api/jobs/{posting()}", json={"triage_status": "seen"})
+    hidden = demo.patch(f"/api/jobs/{posting()}", json={"triage_status": "seen"})
+    assert private in shown.text and private not in hidden.text
+
+    # paste a JD (PUT) then accept the requirements (POST), on the same posting
+    posting_id = posting()
+    pasted = demo.put(f"/api/jobs/{posting_id}/jd", json={"jd_text": JD_EN})
+    accepted = demo.post(f"/api/jobs/{posting_id}/accept-requirements")
+    assert pasted.status_code == 200 and accepted.status_code == 200
+    assert private not in pasted.text and private not in accepted.text
+
+
 def test_the_list_carries_no_apply_or_skip_recommendation(client, engine):
     add_posting(engine, "Backend", score=77)
 

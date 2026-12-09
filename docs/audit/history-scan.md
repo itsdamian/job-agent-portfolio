@@ -6,8 +6,8 @@
 
 | 項目 | 數量 |
 |---|---|
-| ref（`main` 與 `task/*`） | 全部 |
-| commit | 270（掃描時；不含本報告所屬的 commit） |
+| ref | 71：`main` 1、`task/*` 68、`origin/*` 2（全部掃描） |
+| commit | 270，其中 merge commit 66、非 merge 204（掃描時，基準為 `bc18a40` 之後尚未加入本階段的 commit） |
 | 不重複檔案內容（blob） | 841（掃描時） |
 | 作者／committer | 皆為 `itsdamian` |
 
@@ -15,7 +15,10 @@
 
 1. **自製掃描器**（階段一）：逐一掃描所有 blob 與全部 commit 訊息，比對機密形式、電話，以及從本機 `data/` 建立的 12 個私有識別字（對照表放在 repo 外，不入庫）。
 2. **gitleaks**（正式防線，`.gitleaks.toml`）：內建規則加四條自訂規則（Anthropic key、OpenAI key、Google OAuth `client_secret`、含 refresh token 的 token JSON）。以 `--log-opts="--all"` 掃所有 ref。
-3. **二進位與大檔檢查**：列出歷史中最大的 blob 與所有副檔名分布。
+3. **規則有效性驗證**：在拋棄式 clone 對每個 allowlist 檔案植入四種假金鑰（Anthropic、OpenAI、OAuth client secret、refresh token）逐一 commit 後掃描。Allowlist 只針對「單一規則 × 單一檔案」，其餘規則仍會抓到；僅 `generic-api-key` 在三個 fixture／測試檔中被放行，且 `.env.example` 不在 allowlist 內。
+4. **二進位與大檔檢查**：列出歷史中最大的 blob 與所有副檔名分布。
+
+> 本階段新增的 commit 會使目前的總數大於上表；上表是掃描當時的數字，公開前（P10-9）會以最終 HEAD 重跑並更新。
 
 ## 結果
 
@@ -46,6 +49,6 @@
 
 ## 限制與後續
 
-- gitleaks 回報掃描了約 204 個 commit（與 270 個不同），推測是略過了沒有 diff 的 merge commit；本報告的 blob 與內容掃描不受影響，因為是以物件而非 commit 差異為單位。
+- gitleaks 回報掃描了 204 個 commit，與「270 個 commit − 66 個 merge commit」一致：它不掃描 merge commit（沒有自己的 diff）。merge 帶進來的內容都已出現在被合併的各個 commit 中，所以不影響結果；blob 與內容掃描（自製掃描器）則是以物件為單位，涵蓋全部 841 個 blob。
 - 本報告為初篩加正式規則；**公開前（P10-9）會重跑全部掃描並更新本報告**。
 - 開發期的 API key 曾交給多個 worker session 使用，公開前一律輪替（P10-10），不因掃描乾淨而省略。

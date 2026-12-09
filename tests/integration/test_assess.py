@@ -310,6 +310,53 @@ def test_demo_mode_ignores_include_private(db_url, engine):
     assert private and not (set(judge.offered.get("Kafka", [])) & private)
 
 
+def test_demo_mode_ignores_private_roles_when_measuring_tenure(db_url, engine):
+    """A private role (say, a long earlier job) must not change the years that demo mode shows."""
+    private_role = "zz-private-early-role"
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO experience_item (id, kind, org, period_start, period_end, text, "
+                "metrics, tags, status, visibility, counts_toward_tenure, search_text, active, "
+                "content_hash) VALUES (:id, 'role', 'Early Co', '1990-01-01', '2000-01-01', "
+                "'An early job.', '{}', '{}', 'done', 'private', true, 'early job', true, 'h')"
+            ),
+            {"id": private_role},
+        )
+    try:
+
+        def total_years(*, demo_mode: bool, include_private: bool) -> float:
+            posting_id = add_posting(engine, REQUIREMENTS[:1])
+            assess_service.assess_posting(
+                Settings(database_url=db_url, demo_mode=demo_mode),
+                LLMSettings(),
+                ReadingJudge(),
+                LIBRARY,
+                FakeEmbedder(),
+                posting_id,
+                as_of=AS_OF,
+                include_private=include_private,
+                engine=engine,
+            )
+            with engine.connect() as conn:
+                return float(
+                    conn.execute(
+                        text("SELECT total_years FROM fit_assessment WHERE posting_id = :p"),
+                        {"p": posting_id},
+                    ).scalar_one()
+                )
+
+        public_only = total_years(demo_mode=False, include_private=False)
+        with_private = total_years(demo_mode=False, include_private=True)
+        demo_asking = total_years(demo_mode=True, include_private=True)
+
+        assert with_private > public_only  # the control: the private role does count when allowed
+        assert demo_asking == public_only
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM experience_item WHERE id = :id"), {"id": private_role})
+
+
 def test_requirements_replaced_while_assessing_give_a_typed_error(db_url, engine):
     posting_id = add_posting(engine, REQUIREMENTS)
 
