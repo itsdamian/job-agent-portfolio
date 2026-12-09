@@ -8,6 +8,7 @@ from jobagent.core.validators.style_rules import BUILTIN_RULES, STYLE_CHECKS
 from jobagent.services import database, rules
 from jobagent.storage.db import make_engine
 from tests.integration.conftest import create_database
+from tests.integration.test_migrations import HEAD
 
 pytestmark = pytest.mark.integration
 
@@ -308,7 +309,7 @@ def test_after_renaming_the_rows_the_migration_goes_through(postgres_admin_url):
 
     database.upgrade(url=url)
 
-    assert database.current_revision(url) == "0005"
+    assert database.current_revision(url) == HEAD
 
 
 def test_the_migration_round_trips(postgres_admin_url):
@@ -318,7 +319,7 @@ def test_the_migration_round_trips(postgres_admin_url):
     database.downgrade("0004", url=url)
     database.upgrade(url=url)
 
-    assert database.current_revision(url) == "0005"
+    assert database.current_revision(url) == HEAD
 
 
 def test_a_deleted_builtin_rule_comes_back_at_the_next_start(engine):

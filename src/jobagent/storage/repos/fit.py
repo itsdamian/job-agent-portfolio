@@ -97,9 +97,12 @@ def insert_assessment(
     total_years: Decimal,
     model: str,
     prompt_version: str,
+    used_private: bool,
     matches: tuple[Match, ...],
 ) -> int:
-    """Insert one assessment with its requirement matches; returns the assessment id."""
+    """Insert one assessment with its requirement matches; returns the assessment id.
+
+    ``used_private``: private experience items were in view when it was made."""
     assessment_id = conn.execute(
         insert(fit_assessment)
         .values(
@@ -112,6 +115,7 @@ def insert_assessment(
             total_years=total_years,
             model=model,
             prompt_version=prompt_version,
+            used_private=used_private,
         )
         .returning(fit_assessment.c.id)
     ).scalar_one()

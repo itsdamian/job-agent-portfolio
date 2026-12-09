@@ -249,6 +249,7 @@ def test_the_whole_assessment_is_written_or_none_of_it(db_url, engine):
             total_years=Decimal("0.0"),
             model="m",
             prompt_version="p",
+            used_private=False,
             matches=bad,
         )
 
@@ -271,6 +272,7 @@ def test_the_database_itself_refuses_met_without_evidence(db_url, engine):
             total_years=Decimal("0.0"),
             model="m",
             prompt_version="p",
+            used_private=False,
             matches=(),
         )
 
@@ -308,6 +310,31 @@ def test_demo_mode_ignores_include_private(db_url, engine):
             )
         }
     assert private and not (set(judge.offered.get("Kafka", [])) & private)
+
+
+def test_an_assessment_records_whether_private_items_were_in_view(db_url, engine):
+    def used_private(*, demo_mode: bool, include_private: bool) -> bool:
+        posting_id = add_posting(engine, REQUIREMENTS[:1])
+        assess_service.assess_posting(
+            Settings(database_url=db_url, demo_mode=demo_mode),
+            LLMSettings(),
+            ReadingJudge(),
+            LIBRARY,
+            FakeEmbedder(),
+            posting_id,
+            as_of=AS_OF,
+            include_private=include_private,
+            engine=engine,
+        )
+        with engine.connect() as conn:
+            return conn.execute(
+                text("SELECT used_private FROM fit_assessment WHERE posting_id = :p"),
+                {"p": posting_id},
+            ).scalar_one()
+
+    assert used_private(demo_mode=False, include_private=False) is False
+    assert used_private(demo_mode=False, include_private=True) is True
+    assert used_private(demo_mode=True, include_private=True) is False  # demo ignores the request
 
 
 def test_demo_mode_ignores_private_roles_when_measuring_tenure(db_url, engine):

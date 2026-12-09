@@ -170,6 +170,7 @@ class JobDetail:
     parse_issues: tuple[dict[str, Any], ...]
     assessment: AssessmentView | None = None
     has_jd: bool = False
+    assessment_withheld: bool = False  # demo mode hid an assessment made with private items
 
 
 def get_job_detail(engine: Engine, posting_id: int, *, include_private: bool = False) -> JobDetail:
@@ -192,56 +193,40 @@ def get_job_detail(engine: Engine, posting_id: int, *, include_private: bool = F
             )
             for r in fit_repo.list_requirements(conn, posting_id)
         )
-        assessment = _latest_assessment(conn, posting_id, requirements, include_private)
-    return JobDetail(job, requirements, tuple(issues[0] or ()), assessment, bool(issues[1]))
-
-
-WITHHELD = "Withheld: this text was written about an item that is not public."
+        assessment, withheld = _latest_assessment(conn, posting_id, requirements, include_private)
+    return JobDetail(
+        job, requirements, tuple(issues[0] or ()), assessment, bool(issues[1]), withheld
+    )
 
 
 def _latest_assessment(
     conn, posting_id: int, requirements: tuple[RequirementView, ...], include_private: bool
-):
+) -> tuple[AssessmentView | None, bool]:
+    """The newest assessment, and whether it was left out. One made with private items in view
+    (``used_private``) can carry their influence in its score, years and wording, and prose
+    cannot be filtered line by line, so demo mode hides it whole."""
     row = conn.execute(
         text(
             "SELECT id, overall_score, recommendation, recruiter_summary, career_window, "
-            "recent_years, total_years, created_at FROM fit_assessment "
+            "recent_years, total_years, created_at, used_private FROM fit_assessment "
             "WHERE posting_id = :p ORDER BY id DESC LIMIT 1"
         ),
         {"p": posting_id},
     ).first()
     if row is None:
-        return None
-    stored = fit_repo.list_matches(conn, row.id)
-    summary = row.recruiter_summary
-    if include_private:
-        matches = tuple(
-            MatchView(m.requirement_id, m.verdict, m.evidence_item_ids, m.reason) for m in stored
-        )
-    else:
-        # An assessment made before demo mode was switched on may cite private items. Drop their
-        # ids, and withhold the prose written about them: it cannot be filtered line by line.
-        visible = set(_items(conn, [i for m in stored for i in m.evidence_item_ids], False))
-        hidden_any = False
-        views = []
-        for m in stored:
-            shown = tuple(i for i in m.evidence_item_ids if i in visible)
-            cited_hidden = len(shown) != len(m.evidence_item_ids)
-            hidden_any = hidden_any or cited_hidden
-            views.append(
-                MatchView(
-                    m.requirement_id, m.verdict, shown, WITHHELD if cited_hidden else m.reason
-                )
-            )
-        matches = tuple(views)
-        if hidden_any:
-            summary = WITHHELD
+        return None, False
+    if row.used_private and not include_private:
+        return None, True
+    matches = tuple(
+        MatchView(m.requirement_id, m.verdict, m.evidence_item_ids, m.reason)
+        for m in fit_repo.list_matches(conn, row.id)
+    )
     checks = tuple(r.id for r in requirements if r.category in UNCHECKED_CATEGORIES)
-    return AssessmentView(
+    view = AssessmentView(
         row.id,
         row.overall_score,
         row.recommendation,
-        summary,
+        row.recruiter_summary,
         row.career_window,
         float(row.recent_years),
         float(row.total_years),
@@ -249,6 +234,7 @@ def _latest_assessment(
         matches,
         checks,
     )
+    return view, False
 
 
 def _items(conn, ids: list[str], include_private: bool) -> dict[str, MatchedItem]:

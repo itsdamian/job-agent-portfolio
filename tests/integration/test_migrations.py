@@ -9,7 +9,7 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
-HEAD = "0005"
+HEAD = "0006"
 
 TABLES = {
     "experience_item",
@@ -271,3 +271,39 @@ def test_0004_refuses_the_flag_on_anything_but_a_role(empty_db_url):
             "INSERT INTO experience_item (id, kind, org, text, tags, content_hash, "
             "counts_toward_tenure) VALUES ('a-skill', 'skill', NULL, 'x', ARRAY['go'], 'h', false)"
         )
+
+
+def test_0006_marks_existing_assessments_as_made_with_private_items_and_drops_it_again(
+    empty_db_url,
+):
+    """Rows from before 0006 may have been made either way, so demo mode must hide them."""
+    database.upgrade("0005", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        posting = conn.execute(
+            "INSERT INTO job_posting (source, company, title, dedupe_key) "
+            "VALUES ('manual', 'Acme', 'Engineer', 'acme|engineer') RETURNING id"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+            "recruiter_summary, career_window, recent_years, total_years, model, "
+            "prompt_version) VALUES (%s, 70, 'apply', 's', 'recent_only', 2, 5, 'm', 'p')",
+            (posting,),
+        )
+
+    database.upgrade(url=empty_db_url)
+
+    with psycopg.connect(empty_db_url) as conn:
+        assert conn.execute("SELECT used_private FROM fit_assessment").fetchone() == (True,)
+
+    database.downgrade("0005", url=empty_db_url)
+    with psycopg.connect(empty_db_url) as conn:
+        columns = {
+            r[0]
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'fit_assessment'"
+            )
+        }
+    assert "used_private" not in columns
+    database.upgrade(url=empty_db_url)
+    assert database.current_revision(empty_db_url) == HEAD

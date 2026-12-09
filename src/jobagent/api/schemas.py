@@ -95,6 +95,8 @@ class JobDetailOut(Model):
     requirements: list[RequirementOut]
     parse_issues: list[dict[str, Any]]
     assessment: AssessmentOut | None
+    # True when demo mode left out an assessment that was made with private items in view.
+    assessment_withheld: bool = False
 
 
 class PasteJDIn(Model):
@@ -215,6 +217,7 @@ def detail_out(detail: jobs_service.JobDetail) -> JobDetailOut:
         ],
         parse_issues=list(detail.parse_issues),
         assessment=assessment,
+        assessment_withheld=detail.assessment_withheld,
     )
 
 

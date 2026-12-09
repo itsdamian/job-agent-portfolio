@@ -113,6 +113,7 @@ def assess_posting(
                     total_years=result.total_years,
                     model=result.model,
                     prompt_version=result.prompt_version,
+                    used_private=include_private,
                     matches=result.matches,
                 )
         except IntegrityError:

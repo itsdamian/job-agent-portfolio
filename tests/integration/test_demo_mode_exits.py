@@ -108,8 +108,8 @@ def _posting_with_stale_private_match(engine) -> int:
             text(
                 "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
                 "recruiter_summary, career_window, recent_years, total_years, model, "
-                "prompt_version) VALUES (:p, 70, 'apply', 's', 'recent_only', 2, 5, 'm', 'p') "
-                "RETURNING id"
+                "prompt_version, used_private) VALUES (:p, 70, 'apply', 's', 'recent_only', "
+                "2, 5, 'm', 'p', true) RETURNING id"
             ),
             {"p": posting_id},
         ).scalar_one()

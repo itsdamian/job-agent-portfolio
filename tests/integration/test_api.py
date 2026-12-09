@@ -293,55 +293,57 @@ def test_matched_items_that_no_longer_exist_or_are_private_in_demo_mode_are_left
     assert [i["id"] for i in demo["matched_items"]] == ["skill-python"]
 
 
-def test_the_gap_matrix_hides_private_evidence_and_prose_in_demo_mode(db_url, engine):
-    """An assessment made before demo mode was switched on may cite private items; the detail
-    endpoint must not hand their ids or the text written about them to a demo reader."""
-    private = "sal-private-review"
-    posting_id = add_posting(engine, "Backend", score=50)
+def _insert_assessment(engine, posting_id: int, *, used_private: bool, marker: str) -> None:
     with engine.begin() as conn:
-        req_ids = [
-            conn.execute(
-                text(
-                    "INSERT INTO job_requirement (posting_id, text, source_span, type, category) "
-                    "VALUES (:p, :t, :t, 'hard', 'framework') RETURNING id"
-                ),
-                {"p": posting_id, "t": name},
-            ).scalar_one()
-            for name in ("Python", "Salary history")
-        ]
+        requirement_id = conn.execute(
+            text(
+                "INSERT INTO job_requirement (posting_id, text, source_span, type, category) "
+                "VALUES (:p, 'Python', 'Python', 'hard', 'framework') RETURNING id"
+            ),
+            {"p": posting_id},
+        ).scalar_one()
         assessment_id = conn.execute(
             text(
                 "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
                 "recruiter_summary, career_window, recent_years, total_years, model, "
-                "prompt_version) VALUES (:p, 70, 'apply', 'SUMMARY-MENTIONS-PRIVATE', "
-                "'recent_only', 2, 5, 'm', 'p') RETURNING id"
+                "prompt_version, used_private) VALUES (:p, 70, 'apply', :m, 'recent_only', "
+                "2, 5, 'm', 'p', :u) RETURNING id"
             ),
-            {"p": posting_id},
+            {"p": posting_id, "m": marker, "u": used_private},
         ).scalar_one()
-        for req_id, evidence, reason in (
-            (req_ids[0], ["skill-python"], "Public evidence."),
-            (req_ids[1], ["skill-python", private], "PRIVATE-REASON-TEXT"),
-        ):
-            conn.execute(
-                text(
-                    "INSERT INTO requirement_match (assessment_id, requirement_id, verdict, "
-                    "evidence_item_ids, reason) VALUES (:a, :r, 'met', :e, :why)"
-                ),
-                {"a": assessment_id, "r": req_id, "e": evidence, "why": reason},
-            )
+        conn.execute(
+            text(
+                "INSERT INTO requirement_match (assessment_id, requirement_id, verdict, "
+                "evidence_item_ids, reason) VALUES (:a, :r, 'met', :e, :m)"
+            ),
+            {"a": assessment_id, "r": requirement_id, "e": ["skill-python"], "m": marker},
+        )
 
-    local = make_client(db_url, engine).get(f"/api/jobs/{posting_id}").json()["assessment"]
+
+def test_demo_mode_hides_an_assessment_that_was_made_with_private_items_in_view(db_url, engine):
+    """Its score, years and wording can carry what the private items said, so it is left out
+    whole; the response says so instead of pretending there was none."""
+    posting_id = add_posting(engine, "Backend", score=50)
+    _insert_assessment(engine, posting_id, used_private=True, marker="MADE-WITH-PRIVATE")
+
+    local = make_client(db_url, engine).get(f"/api/jobs/{posting_id}").json()
     demo_response = make_client(db_url, engine, demo_mode=True).get(f"/api/jobs/{posting_id}")
-    demo = demo_response.json()["assessment"]
+    demo = demo_response.json()
 
-    assert private in {i for m in local["matches"] for i in m["evidence_item_ids"]}
-    assert local["recruiter_summary"] == "SUMMARY-MENTIONS-PRIVATE"
-    assert private not in demo_response.text
-    assert "PRIVATE-REASON-TEXT" not in demo_response.text
-    assert "SUMMARY-MENTIONS-PRIVATE" not in demo_response.text
-    by_req = {m["requirement_id"]: m for m in demo["matches"]}
-    assert by_req[req_ids[0]]["reason"] == "Public evidence."  # untouched
-    assert by_req[req_ids[1]]["evidence_item_ids"] == ["skill-python"]
+    assert local["assessment"]["recruiter_summary"] == "MADE-WITH-PRIVATE"
+    assert local["assessment_withheld"] is False
+    assert demo["assessment"] is None and demo["assessment_withheld"] is True
+    assert "MADE-WITH-PRIVATE" not in demo_response.text
+
+
+def test_demo_mode_shows_an_assessment_that_was_made_without_private_items(db_url, engine):
+    posting_id = add_posting(engine, "Backend", score=50)
+    _insert_assessment(engine, posting_id, used_private=False, marker="PUBLIC-ONLY")
+
+    demo = make_client(db_url, engine, demo_mode=True).get(f"/api/jobs/{posting_id}").json()
+
+    assert demo["assessment"]["recruiter_summary"] == "PUBLIC-ONLY"
+    assert demo["assessment_withheld"] is False
 
 
 def test_every_endpoint_that_returns_a_job_hides_private_matches_in_demo_mode(db_url, engine):
