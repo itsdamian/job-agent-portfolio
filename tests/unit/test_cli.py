@@ -199,3 +199,24 @@ def test_online_with_no_key_says_there_is_nothing_to_check(features_env):
     result = runner.invoke(app, ["config", "check", "--online"])
 
     assert "nothing to check online" in result.output
+
+
+def test_plain_config_check_refuses_an_unusable_price_override_so_the_healthcheck_catches_it(
+    features_env, monkeypatch
+):
+    monkeypatch.setenv("JOBAGENT_PRICE_OVERRIDES", '{"m": {"input": Infinity, "output": 1}}')
+
+    result = runner.invoke(app, ["config", "check"])
+
+    assert result.exit_code == 1
+    assert "JOBAGENT_PRICE_OVERRIDES" in result.output + (
+        result.stderr if result.stderr_bytes else ""
+    )
+
+
+def test_features_without_online_warns_that_a_set_key_is_unverified(features_env, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+
+    result = runner.invoke(app, ["config", "check", "--features"])
+
+    assert "does not mean it works" in result.output and "--online" in result.output

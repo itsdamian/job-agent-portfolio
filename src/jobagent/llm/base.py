@@ -165,8 +165,22 @@ def render_blocks(blocks: Sequence[UserBlock]) -> list[str]:
 
 
 @dataclass(frozen=True, slots=True)
+class DeclinedHop:
+    """An attempt a refusal fallback gave up on before the one that answered. It may still be
+    billed (a mid-stream decline is), so it is counted: the budget never comes out short."""
+
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class LLMUsage:
-    """What one call cost and how it ended, for tracing (Task 47)."""
+    """What one call cost and how it ended, for tracing (Task 47).
+
+    ``input_tokens`` and ``output_tokens`` are the attempt that produced the answer (or the
+    error); attempts a fallback gave up on are in ``declined``.
+    """
 
     input_tokens: int
     output_tokens: int
@@ -174,6 +188,7 @@ class LLMUsage:
     model: str
     stop_reason: str
     fallback_used: bool = False
+    declined: tuple[DeclinedHop, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

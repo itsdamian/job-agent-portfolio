@@ -10,7 +10,10 @@ from typing import Literal
 import anthropic
 import openai
 
-KeyStatus = Literal["ok", "rejected", "unreachable", "unknown_model"]
+# rejected: 401, the key is wrong or revoked. forbidden: 403, the key is valid but may not do
+# this (a restricted key, a model it is not allowed). rate_limited: 429, says nothing about the
+# key. Only "rejected" turns features off.
+KeyStatus = Literal["ok", "rejected", "forbidden", "rate_limited", "unreachable", "unknown_model"]
 
 
 def check_anthropic_key(
@@ -24,10 +27,14 @@ def check_anthropic_key(
     )
     try:
         client.models.retrieve(model)
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+    except anthropic.AuthenticationError:
         return "rejected"
+    except anthropic.PermissionDeniedError:
+        return "forbidden"
     except anthropic.NotFoundError:
         return "unknown_model"
+    except anthropic.RateLimitError:
+        return "rate_limited"
     except (anthropic.APIConnectionError, anthropic.APIStatusError):
         return "unreachable"
     return "ok"
@@ -44,10 +51,14 @@ def check_openai_key(
     )
     try:
         client.models.retrieve(model)
-    except (openai.AuthenticationError, openai.PermissionDeniedError):
+    except openai.AuthenticationError:
         return "rejected"
+    except openai.PermissionDeniedError:
+        return "forbidden"
     except openai.NotFoundError:
         return "unknown_model"
+    except openai.RateLimitError:
+        return "rate_limited"
     except (openai.APIConnectionError, openai.APIStatusError):
         return "unreachable"
     return "ok"

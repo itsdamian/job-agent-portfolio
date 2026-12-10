@@ -17,6 +17,7 @@ from jobagent.llm.base import LLMError, LLMProvider
 from jobagent.llm.prompts import PromptLibrary, prompt_library
 from jobagent.llm.router import build_provider
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
+from jobagent.services.capabilities import KeyHealth, KeyWatchingProvider
 from jobagent.services.gmail import build_gmail_client
 from jobagent.services.ingest import IngestResult, run_ingest
 from jobagent.services.runtime import recording_provider
@@ -57,12 +58,16 @@ def build_daily_deps(
     gmail_settings: GmailSettings,
     *,
     engine: Engine | None = None,
+    key_health: KeyHealth | None = None,
 ) -> DailyDeps:
     """The real mailbox, parsers, file store, models and embedder, from the environment.
-    Model calls are recorded in llm_call through ``engine`` (the app's, or a new one)."""
-    provider = recording_provider(
+    Model calls are recorded in llm_call through ``engine`` (the app's, or a new one); with
+    ``key_health`` they also report a rejected key to it."""
+    provider: LLMProvider = recording_provider(
         build_provider(llm_settings), engine or make_engine(settings.database_url), llm_settings
     )
+    if key_health is not None:
+        provider = KeyWatchingProvider(provider, key_health)
     library = prompt_library(llm_settings)
     fallback = LLMFallbackParser(
         provider, library.load(ALERT_FALLBACK_PROMPT), model=llm_settings.small_model

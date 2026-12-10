@@ -237,3 +237,55 @@ def test_day_window_has_23_hours_on_a_spring_forward_day():
 
     # Subtracting two datetimes of the same zone ignores the offset change, so compare in UTC.
     assert end.astimezone(UTC) - start.astimezone(UTC) == timedelta(hours=23)
+
+
+def test_a_reservation_nobody_released_stops_holding_money_after_two_hours(engine):
+    settings = llm("3")
+    try_reserve(engine, settings, "2.0", now=NOW - timedelta(hours=1, minutes=59))
+    assert budget.usage_today(engine, settings, now=NOW, timezone=TZ).reserved_usd == D("2.0")
+
+    later = NOW + timedelta(minutes=2)  # now it is 2h01m old: a crashed run, not a running one
+    assert budget.usage_today(engine, settings, now=later, timezone=TZ).reserved_usd == 0
+    assert try_reserve(engine, settings, "2.0", now=later).outcome == "ok"
+
+
+def test_a_run_that_straddles_local_midnight_keeps_its_hold(engine):
+    settings = llm("3")
+    before_midnight = datetime(2026, 12, 9, 15, 50, tzinfo=UTC)  # 23:50 in Taipei
+    try_reserve(engine, settings, "2.0", now=before_midnight)
+
+    after_midnight = datetime(2026, 12, 9, 16, 10, tzinfo=UTC)  # 00:10 the next day
+    usage = budget.usage_today(engine, settings, now=after_midnight, timezone=TZ)
+
+    assert usage.reserved_usd == D("2.0")
+    assert usage.runs_started == 0  # but it counts as yesterday's run
+
+
+def test_the_database_refuses_a_negative_reservation(engine):
+    from sqlalchemy.exc import IntegrityError
+
+    with pytest.raises(IntegrityError) as caught, engine.begin() as conn:
+        conn.execute(text("INSERT INTO budget_reservation (amount_usd) VALUES (-0.01)"))
+
+    assert "ck_budget_reservation_amount_nonneg" in str(caught.value)
+
+
+def test_deleting_a_posting_keeps_its_reservation_rows(engine):
+    with engine.begin() as conn:
+        posting_id = conn.execute(
+            text(
+                "INSERT INTO job_posting (source, company, title, dedupe_key) "
+                "VALUES ('manual', 'A', 'B', 'a|b') RETURNING id"
+            )
+        ).scalar_one()
+    decision = try_reserve(engine, llm(), "0.1", posting_id=posting_id)
+
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM job_posting WHERE id = :i"), {"i": posting_id})
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT posting_id FROM budget_reservation WHERE id = :i"),
+            {"i": decision.reservation_id},
+        ).one()
+    assert row.posting_id is None

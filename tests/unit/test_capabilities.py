@@ -265,10 +265,68 @@ def test_other_errors_do_not_blame_the_key_and_a_working_call_clears_the_blame()
 
 def test_the_vendor_is_taken_from_the_model_name():
     fake = FakeProvider()
-    fake.register(LLMRequestError("OpenAI", 403, "permission"), schema=KeyAnswer)
+    fake.register(LLMRequestError("OpenAI", 401, "invalid_api_key"), schema=KeyAnswer)
     provider, health = _watching(fake)
 
     with pytest.raises(LLMRequestError):
         _ask(provider, model="gpt-5")
 
     assert health.rejected() == frozenset({"OPENAI_API_KEY"})
+
+
+# --- statuses: what counts as a rejected key ---------------------------------------------------
+
+
+def test_a_403_is_not_a_rejected_key_so_the_features_stay_on():
+    fake = FakeProvider()
+    fake.register(LLMRequestError("Anthropic", 403, "permission_error"), schema=KeyAnswer)
+    provider, health = _watching(fake)
+
+    with pytest.raises(LLMRequestError):
+        _ask(provider)
+
+    assert health.rejected() == frozenset()
+
+
+def _health_with_online_results(monkeypatch, results):
+    from datetime import UTC, datetime
+
+    from jobagent.services.capabilities import KeyHealth
+
+    monkeypatch.setattr(cap, "check_keys_online", lambda llm, **k: results)
+    health = KeyHealth()
+    return health, lambda: health.refresh(with_key(), datetime.now(UTC), force=True)
+
+
+@pytest.mark.parametrize("later", ["unreachable", "rate_limited", "forbidden", "unknown_model"])
+def test_an_online_check_that_learns_nothing_does_not_clear_a_real_rejection(monkeypatch, later):
+    health, refresh = _health_with_online_results(monkeypatch, {"ANTHROPIC_API_KEY": later})
+    health.mark("ANTHROPIC_API_KEY", "rejected")
+
+    refresh()
+
+    assert health.rejected() == frozenset({"ANTHROPIC_API_KEY"})
+
+
+def test_an_online_check_that_finds_the_key_working_clears_the_rejection(monkeypatch):
+    health, refresh = _health_with_online_results(monkeypatch, {"ANTHROPIC_API_KEY": "ok"})
+    health.mark("ANTHROPIC_API_KEY", "rejected")
+
+    refresh()
+
+    assert health.rejected() == frozenset() and health.status == {"ANTHROPIC_API_KEY": "ok"}
+
+
+def test_a_key_that_is_no_longer_set_disappears_from_the_status(monkeypatch):
+    health, refresh = _health_with_online_results(monkeypatch, {})
+    health.mark("OPENAI_API_KEY", "ok")
+
+    refresh()
+
+    assert health.status == {}
+
+
+def test_the_same_reason_is_not_repeated_when_main_model_and_judge_lack_one_key():
+    caps = compute_capabilities(llm(), embedder="ok", gmail="ok")
+
+    assert caps.get("resume_generation").detail.count("ANTHROPIC_API_KEY is not set") == 1

@@ -89,6 +89,10 @@ class OpenAIProvider(LLMProvider):
             )
         except openai.ContentFilterFinishReasonError:
             failure = LLMRefusalError(model, "content_filter")  # the SDK drops the completion
+        # KNOWN GAP: parse() raises these two before handing the completion back, so a billed
+        # call that ends in a content filter or a schema mismatch is recorded with no usage
+        # (0 tokens, cost 0). Rare on the optional judge; avoiding it means calling create()
+        # and parsing here, which is not worth it until OpenAI carries real spend.
         except ValidationError as exc:  # the SDK parsing the content against the schema
             failure = LLMResponseError(
                 f"{model} output does not match {schema.__name__}: {describe_validation_error(exc)}"

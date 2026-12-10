@@ -115,7 +115,14 @@ def test_request_shape_for_opus():
 
 
 @pytest.mark.parametrize(
-    "model", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-5-20261001"]
+    "model",
+    [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5-20261001",
+        "claude-opus-5",
+        "claude-fable-5-2",
+    ],
 )
 def test_refusal_fallback_is_requested_for_opus_and_sonnet(model):
     script = Script([anthropic_message(OK_JSON, model=model)])
@@ -127,7 +134,7 @@ def test_refusal_fallback_is_requested_for_opus_and_sonnet(model):
     assert "server-side-fallback-2026-07-01" in script.requests[0].headers["anthropic-beta"]
 
 
-@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-4-6"])
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-4-6", "claude-opus-4-8"])
 def test_no_fallback_for_other_models(model):
     script = Script([anthropic_message(OK_JSON, model=model)])
 
@@ -551,3 +558,58 @@ def test_nothing_was_billed_when_the_api_cannot_be_reached_or_says_no():
         call(Script([anthropic_error(400, "invalid_request_error", "bad")]))
 
     assert connection.value.usage is None and status.value.usage is None
+
+
+# --- the attempts a refusal fallback gave up on are still billed ------------------------------
+
+
+def test_declined_attempts_are_reported_apart_from_the_answering_one():
+    script = Script(
+        [
+            anthropic_message(
+                OK_JSON,
+                model="claude-opus-5-5",
+                input_tokens=30,
+                output_tokens=8,  # the attempt that answered
+                iterations=[
+                    iteration("message", "claude-opus-5-5", 200, 40),  # declined mid-stream
+                    iteration("fallback_message", "claude-sonnet-5-5", 30, 8),
+                ],
+            )
+        ]
+    )
+
+    result = call(script)
+
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (30, 8)
+    assert [(h.model, h.input_tokens, h.output_tokens) for h in result.usage.declined] == [
+        ("claude-opus-5-5", 200, 40)
+    ]
+
+
+def test_a_plain_call_with_a_single_message_iteration_has_no_declined_attempt():
+    script = Script(
+        [anthropic_message(OK_JSON, iterations=[iteration("message", "claude-opus-5-5")])]
+    )
+
+    assert call(script).usage.declined == ()
+
+
+def test_declined_attempts_ride_on_the_error_when_the_whole_chain_refuses():
+    script = Script(
+        [
+            anthropic_message(
+                [],
+                stop_reason="refusal",
+                iterations=[
+                    iteration("message", "claude-opus-5-5", 90, 5),
+                    iteration("fallback_message", "claude-sonnet-5-5", 20, 2),
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(LLMRefusalError) as caught:
+        call(script)
+
+    assert [h.model for h in caught.value.usage.declined] == ["claude-opus-5-5"]

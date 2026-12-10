@@ -15,7 +15,7 @@ import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from pydantic import BaseModel
@@ -117,6 +117,26 @@ class RecordingProvider(LLMProvider):
             posting_id=_posting_id.get(),
             prompt_label=label,
         )
+        self._write(record)
+        # Attempts a refusal fallback gave up on: one failed row each, priced at its own model.
+        for hop in usage.declined if usage else ():
+            hop_cost = Decimal("0")
+            try:
+                hop_cost = self._prices.cost(hop.model, hop.input_tokens, hop.output_tokens)
+            except Exception:
+                log.error("could not price a declined attempt (%s); recorded as 0", hop.model)
+            self._write(
+                replace(
+                    record,
+                    model=hop.model,
+                    input_tokens=hop.input_tokens,
+                    output_tokens=hop.output_tokens,
+                    cost_usd=hop_cost,
+                    status="failed",
+                )
+            )
+
+    def _write(self, record: CallRecord) -> None:
         try:
             self._sink(record)
         except Exception:

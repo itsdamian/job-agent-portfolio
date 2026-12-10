@@ -93,7 +93,7 @@ def default_deps() -> ApiDeps:
     runtime = build_runtime(settings, llm_settings)
     rules.ensure_rules(runtime.engine)  # a rule without its function stops the start
     daily_deps = daily.build_daily_deps(
-        settings, llm_settings, gmail_settings, engine=runtime.engine
+        settings, llm_settings, gmail_settings, engine=runtime.engine, key_health=runtime.key_health
     )
     runner = _BackgroundImport(
         lambda: daily.run_daily(settings, llm_settings, daily_deps, trigger="manual")

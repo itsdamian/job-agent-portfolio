@@ -226,3 +226,33 @@ def test_a_failed_call_still_raises_its_own_error_when_pricing_is_broken():
 
     with pytest.raises(LLMMaxTokensError):  # not ArithmeticError
         call(provider)
+
+
+def test_a_declined_fallback_attempt_gets_its_own_failed_row_at_its_own_price():
+    from jobagent.llm.base import DeclinedHop
+
+    class Fallback(FakeProvider):
+        def structured(self, *a, **k):
+            result = super().structured(*a, **k)
+            usage = LLMUsage(
+                10, 5, "claude-sonnet-5-5", "end_turn", True,
+                declined=(DeclinedHop("claude-opus-5-5", 1000, 100),),
+            )  # fmt: skip
+            return type(result)(output=result.output, usage=usage)
+
+    fake = Fallback()
+    fake.register(Answer(text="hi"))
+    provider, records = make(fake)
+
+    with for_posting(9):
+        call(provider)
+
+    assert [(r.model, r.status) for r in records] == [
+        ("claude-sonnet-5-5", "ok"),
+        ("claude-opus-5-5", "failed"),
+    ]
+    assert records[1].cost_usd == PriceTable().cost("claude-opus-5-5", 1000, 100)
+    assert (records[1].input_tokens, records[1].output_tokens) == (1000, 100)
+    assert {r.posting_id for r in records} == {9} and records[0].prompt_label == records[
+        1
+    ].prompt_label

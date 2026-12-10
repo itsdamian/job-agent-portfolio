@@ -122,7 +122,7 @@ def compute_capabilities(
     features.append(_feature_needing("retrieval", embedder == "ok", embedder_missing, embedder_why))
 
     fit_missing = main_missing + embedder_missing
-    fit_why = "; ".join(w for w in (main_why, embedder_why) if w)
+    fit_why = _join(main_why, embedder_why)
     features.append(
         _feature_needing("fit_assessment", main_ok and embedder == "ok", fit_missing, fit_why)
     )
@@ -132,7 +132,7 @@ def compute_capabilities(
 
     resume_ok = main_ok and embedder == "ok" and judge_ok
     resume_missing = tuple(dict.fromkeys(main_missing + embedder_missing + judge_missing))
-    resume_why = "; ".join(w for w in (main_why, embedder_why, judge_why) if w)
+    resume_why = _join(main_why, embedder_why, judge_why)
     features.append(_feature_needing("resume_generation", resume_ok, resume_missing, resume_why))
 
     gmail_missing = (GMAIL_TOKEN,) if gmail == "not_configured" else ()
@@ -144,6 +144,11 @@ def compute_capabilities(
     }[gmail]
     features.append(_feature_needing("alert_import", gmail == "ok", gmail_missing, gmail_why))
     return Capabilities(tuple(features))
+
+
+def _join(*reasons: str) -> str:
+    """The reasons, each once: the main model and the judge can lack the same key."""
+    return "; ".join(dict.fromkeys(r for r in reasons if r))
 
 
 def _feature_needing(feature_id: str, usable: bool, missing: tuple[str, ...], why: str) -> Feature:
@@ -246,7 +251,14 @@ class KeyHealth:
                 return
         results = check_keys_online(llm)
         with self._lock:
-            self._status = results
+            for variable, status in results.items():
+                # A key a real call found rejected stays rejected until a check finds it
+                # working: "rate limited" or "unreachable" now says nothing about that.
+                if self._status.get(variable) == "rejected" and status != "ok":
+                    continue
+                self._status[variable] = status
+            for variable in set(self._status) - set(results):
+                del self._status[variable]  # the key is no longer set
             self._checked_at = now
 
     def mark(self, variable: str, status: KeyStatus) -> None:
@@ -290,7 +302,7 @@ class KeyWatchingProvider(LLMProvider):
                 system, user_blocks, schema, model=model, effort=effort, max_tokens=max_tokens
             )
         except LLMStatusError as exc:
-            if exc.status_code in (401, 403):
+            if exc.status_code == 401:  # a 403 can be about one model, not the key
                 self._health.mark(key_variable(model), "rejected")
             raise
         self._health.mark(key_variable(model), "ok")

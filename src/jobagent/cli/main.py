@@ -16,6 +16,7 @@ from jobagent.settings import (
     SettingsError,
     load_experience_settings,
     load_gmail_settings,
+    load_llm_settings,
     load_settings,
 )
 
@@ -70,6 +71,7 @@ def config_check(
     """
     try:
         settings = load_settings()
+        load_llm_settings()  # a malformed model or price setting would crash the app at start
     except SettingsError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
@@ -83,7 +85,6 @@ _MARK = {"available": "ok     ", "degraded": "DEGRADED", "unavailable": "OFF    
 
 def _print_features(settings, *, online: bool) -> None:
     from jobagent.services import capabilities
-    from jobagent.settings import load_llm_settings
 
     try:
         llm = load_llm_settings()
@@ -110,6 +111,11 @@ def _print_features(settings, *, online: bool) -> None:
         if feature.missing:
             line += f"  (needs {', '.join(feature.missing)})"
         typer.echo(line)
+    if not online and (llm.anthropic_api_key or llm.openai_api_key):
+        typer.echo(
+            "\nA key being set does not mean it works: add --online to ask the vendor "
+            "(a free request)."
+        )
     if not caps.llm_enabled:
         typer.echo(
             "\nThe language-model features are off; the daily list still works, with template "

@@ -40,7 +40,7 @@ class Usage:
     day_start: datetime
     day_end: datetime
     spent_usd: Decimal  # llm_call rows of the day
-    reserved_usd: Decimal  # set aside by runs still in progress
+    reserved_usd: Decimal  # set aside by runs still in progress (not older than the TTL)
     runs_started: int
     budget_usd: Decimal
     confirm_after: int
@@ -68,13 +68,19 @@ def day_window(now: datetime, timezone: str) -> tuple[datetime, datetime]:
     return start, end
 
 
+# A run that never says it finished (the process died) stops holding money after this long, so
+# one crash cannot block the budget for the rest of the day. It is not tied to the calendar
+# day, so a run that straddles midnight keeps its hold. A run takes minutes, not hours.
+RESERVATION_TTL = timedelta(hours=2)
+
+
 def _usage(conn, llm: LLMSettings, now: datetime, timezone: str) -> Usage:
     start, end = day_window(now, timezone)
     return Usage(
         day_start=start,
         day_end=end,
         spent_usd=llm_call_repo.total_cost_between(conn, start, end),
-        reserved_usd=budget_repo.open_reserved(conn, start, end),
+        reserved_usd=budget_repo.open_reserved(conn, now - RESERVATION_TTL),
         runs_started=budget_repo.started_between(conn, start, end),
         budget_usd=llm.daily_llm_budget_usd,
         confirm_after=llm.prepare_confirm_after,

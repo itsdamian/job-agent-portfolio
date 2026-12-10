@@ -47,15 +47,16 @@ UNDECLARED: dict[str, set[str]] = {
 }
 
 
-def db_columns(url: str) -> dict[str, dict[str, tuple[str, bool]]]:
+def db_columns(url: str) -> dict[str, dict[str, tuple[str, bool, int | None, int | None]]]:
+    """(type, nullable, numeric precision, numeric scale) per column."""
     with psycopg.connect(url) as conn:
         rows = conn.execute(
-            "SELECT table_name, column_name, data_type, is_nullable "
-            "FROM information_schema.columns WHERE table_schema = 'public'"
+            "SELECT table_name, column_name, data_type, is_nullable, numeric_precision, "
+            "numeric_scale FROM information_schema.columns WHERE table_schema = 'public'"
         ).fetchall()
-    out: dict[str, dict[str, tuple[str, bool]]] = {}
-    for table, column, data_type, nullable in rows:
-        out.setdefault(table, {})[column] = (data_type, nullable == "YES")
+    out: dict[str, dict[str, tuple[str, bool, int | None, int | None]]] = {}
+    for table, column, data_type, nullable, precision, scale in rows:
+        out.setdefault(table, {})[column] = (data_type, nullable == "YES", precision, scale)
     return out
 
 
@@ -79,11 +80,19 @@ def test_every_declared_column_exists_with_the_same_type_and_nullability(migrate
             if column.name not in actual[table.name]:
                 problems.append(f"{table.name}.{column.name}: not in the database")
                 continue
-            data_type, nullable = actual[table.name][column.name]
+            data_type, nullable, precision, scale = actual[table.name][column.name]
             # primary keys are NOT NULL in the database whatever tables.py says
             declared_nullable = column.nullable and not column.primary_key
             if data_type != family(column):
                 problems.append(f"{table.name}.{column.name}: {data_type} vs {family(column)}")
+            if isinstance(column.type, Numeric) and (column.type.precision, column.type.scale) != (
+                precision,
+                scale,
+            ):
+                problems.append(
+                    f"{table.name}.{column.name}: numeric({precision},{scale}) vs "
+                    f"({column.type.precision},{column.type.scale})"
+                )
             if nullable != declared_nullable:
                 problems.append(
                     f"{table.name}.{column.name}: nullable {nullable} vs {declared_nullable}"

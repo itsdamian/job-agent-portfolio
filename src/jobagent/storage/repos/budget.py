@@ -17,12 +17,11 @@ def lock(conn: Connection) -> None:
     conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _LOCK_KEY})
 
 
-def open_reserved(conn: Connection, since: datetime, until: datetime) -> Decimal:
-    """USD set aside by runs that started in [since, until) and are not finished."""
+def open_reserved(conn: Connection, since: datetime) -> Decimal:
+    """USD set aside by runs that started at or after ``since`` and are not finished."""
     total = conn.execute(
         select(func.coalesce(func.sum(budget_reservation.c.amount_usd), 0)).where(
             budget_reservation.c.at >= since,
-            budget_reservation.c.at < until,
             budget_reservation.c.released_at.is_(None),
         )
     ).scalar_one()

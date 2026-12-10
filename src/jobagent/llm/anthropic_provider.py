@@ -17,6 +17,7 @@ from anthropic.types.beta import BetaMessage
 from pydantic import BaseModel, ValidationError
 
 from jobagent.llm.base import (
+    DeclinedHop,
     Effort,
     LLMConnectionError,
     LLMError,
@@ -36,7 +37,12 @@ from jobagent.llm.base import (
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Models whose requests ask the API to retry a refusal on a fallback model (plan D2).
-_FALLBACK_FAMILIES = ("claude-opus-5-5", "claude-sonnet-5-5")
+_FALLBACK_FAMILIES = (
+    "claude-opus-5",  # also matches claude-opus-5-5
+    "claude-sonnet-5-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+)
 
 
 def uses_refusal_fallback(model: str) -> bool:
@@ -119,6 +125,7 @@ class AnthropicProvider(LLMProvider):
             model=served,
             stop_reason=stop_reason,
             fallback_used=fallback_used,
+            declined=_declined_hops(response),
         )
 
         # Check why generation stopped before reading any content.
@@ -149,6 +156,21 @@ class AnthropicProvider(LLMProvider):
             raise failure
 
         return StructuredResult(output=output, usage=usage)
+
+
+def _declined_hops(response: BetaMessage) -> tuple[DeclinedHop, ...]:
+    """Attempts a refusal fallback gave up on. ``usage.iterations`` is the per-attempt record;
+    top-level usage covers only the attempt that produced the returned message. Plain
+    (non-fallback) calls may list one ``message`` entry too, which is the call itself, so
+    hops count only when a ``fallback_message`` entry shows a fallback happened."""
+    iterations = response.usage.iterations or []
+    if not any(i.type == "fallback_message" for i in iterations):
+        return ()
+    return tuple(
+        DeclinedHop(i.model, i.input_tokens, i.output_tokens)
+        for i in iterations
+        if i.type == "message"
+    )
 
 
 def _serving_model(response: BetaMessage) -> tuple[str, bool]:

@@ -1007,6 +1007,7 @@ def test_llm_usage_adds_up_to_what_llm_call_holds_for_today(client, engine, clea
 
     body = client.get("/api/llm/usage").json()
 
+    assert isinstance(body["spent_usd"], str)  # money is a decimal string, never a float
     assert Decimal(body["spent_usd"]) == Decimal("0.4")
     assert Decimal(body["spent_usd"]) == sum(Decimal(p["cost_usd"]) for p in body["by_purpose"])
     by = {p["purpose"]: p for p in body["by_purpose"]}
