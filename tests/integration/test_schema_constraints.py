@@ -47,6 +47,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("application", "result"): ("no_response", "hr_call", "interview", "offer", "rejected"),
     ("ingest_run", "status"): ("running", "succeeded", "failed"),
     ("ingest_run", "trigger"): ("scheduled", "manual"),
+    ("llm_call", "status"): ("ok", "failed"),
 }
 
 _counter = itertools.count()
@@ -121,6 +122,14 @@ def insert(conn: psycopg.Connection, table: str, **values: Any) -> Any:
         "resume_version": {"career_window": "recent_only"},
         "application": {},
         "rule": {"id": f"rule-{n}", "description": "No em dash.", "check_fn": "no_em_dash"},
+        "llm_call": {
+            "purpose": "screen",
+            "model": "fake-model",
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cost_usd": "0.001000",
+            "status": "ok",
+        },
     }
     row = {**defaults[table], **values}
     row = {k: Jsonb(v) if isinstance(v, dict) else v for k, v in row.items()}
@@ -324,6 +333,33 @@ def test_deleting_posting_cascades_to_dependents(conn):
         assert count == 0
 
 
+@pytest.mark.parametrize(
+    ("column", "bad", "constraint"),
+    [
+        ("input_tokens", -1, "ck_llm_call_tokens_nonneg"),
+        ("output_tokens", -1, "ck_llm_call_tokens_nonneg"),
+        ("cost_usd", "-0.000001", "ck_llm_call_cost_nonneg"),
+    ],
+)
+def test_llm_call_numbers_cannot_be_negative(conn, column, bad, constraint):
+    assert_rejected(conn, constraint, "llm_call", **{column: bad})
+
+
+def test_llm_call_may_have_no_posting_or_prompt_label(conn):
+    assert_accepted(conn, "llm_call", posting_id=None, prompt_label=None)
+
+
+def test_deleting_a_posting_keeps_its_spend_history(conn):
+    posting = insert(conn, "job_posting")
+    call = insert(conn, "llm_call", posting_id=posting)
+
+    conn.execute("DELETE FROM job_posting WHERE id = %s", (posting,))
+
+    assert conn.execute("SELECT posting_id FROM llm_call WHERE id = %s", (call,)).fetchone() == (
+        None,
+    )
+
+
 def test_indexes_from_plan_exist(conn):
     rows = conn.execute(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
@@ -339,6 +375,7 @@ def test_indexes_from_plan_exist(conn):
     assert "UNIQUE" in defs["uq_job_posting_source_job"]
     assert "(source, source_job_id)" in defs["uq_job_posting_source_job"]
     assert "graph_thread_id" in defs["ix_resume_version_graph_thread_id"]
+    assert "(at)" in defs["ix_llm_call_at"]
 
 
 def test_full_text_and_vector_queries_run(conn):

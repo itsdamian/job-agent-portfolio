@@ -17,6 +17,7 @@ from sqlalchemy import (
     SmallInteger,
     Table,
     Text,
+    func,
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -43,8 +44,8 @@ experience_item = Table(
     Column("active", Boolean, nullable=False),
     Column("content_hash", Text, nullable=False),
     Column("embedding", Vector(EMBEDDING_DIM)),
-    Column("created_at", DateTime(timezone=True)),
-    Column("updated_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
 ingest_run = Table(
@@ -93,7 +94,7 @@ job_posting = Table(
     Column("jd_parse_status", Text, nullable=False),
     Column("jd_parse_issues", JSONB, nullable=False),
     Column("dedupe_key", Text, nullable=False),
-    Column("first_seen_at", DateTime(timezone=True)),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
     Column("seen_count", Integer, nullable=False),
     Column("triage_status", Text, nullable=False),
     Column("alert_email_id", BigInteger),
@@ -125,7 +126,22 @@ fit_assessment = Table(
     Column("model", Text, nullable=False),
     Column("prompt_version", Text, nullable=False),
     Column("used_private", Boolean, nullable=False, server_default=true()),
-    Column("created_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+llm_call = Table(
+    "llm_call",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("purpose", Text, nullable=False),
+    Column("model", Text, nullable=False),
+    Column("input_tokens", Integer, nullable=False),
+    Column("output_tokens", Integer, nullable=False),
+    Column("cost_usd", Numeric(12, 6), nullable=False),
+    Column("status", Text, nullable=False),
+    Column("posting_id", BigInteger),
+    Column("prompt_label", Text),
 )
 
 requirement_match = Table(
@@ -160,7 +176,7 @@ job_preference = Table(
     Column("exclude_companies", ARRAY(Text), nullable=False),
     Column("preferred_domains", ARRAY(Text), nullable=False),
     Column("hard_filters", ARRAY(Text), nullable=False),
-    Column("updated_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
 
@@ -175,7 +191,7 @@ job_screening = Table(
     Column("matched_item_ids", ARRAY(Text), nullable=False),
     Column("reason", Text),
     Column("screen_version", Text, nullable=False),
-    Column("created_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
 rule = Table(
