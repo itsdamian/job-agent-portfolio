@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from jobagent.api import auth, schemas
 from jobagent.core.preference import JobPreference
-from jobagent.services import capabilities, daily, jd, jobs, rules, status
+from jobagent.services import budget, capabilities, daily, jd, jobs, rules, status
 from jobagent.services import preference as preference_service
 from jobagent.services.capabilities import KeyHealth
 from jobagent.services.runtime import (
@@ -191,6 +191,13 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             rejected_keys=d.key_health.rejected(),
         )
         return schemas.capabilities_out(caps, d.key_health)
+
+    @app.get("/api/llm/usage", response_model=schemas.LLMUsageOut)
+    def llm_usage(d: Deps) -> schemas.LLMUsageOut:
+        usage, by_purpose = budget.usage_with_breakdown(
+            d.engine, d.llm_settings, now=d.now(), timezone=d.settings.timezone
+        )
+        return schemas.llm_usage_out(usage, by_purpose)
 
     # --- the daily list -------------------------------------------------------------------
 

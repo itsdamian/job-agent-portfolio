@@ -1,6 +1,7 @@
 """The llm_call table: one row per language-model call. Functions take a Connection; callers
 own the transaction."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
@@ -45,3 +46,32 @@ def total_cost_between(conn: Connection, since: datetime, until: datetime) -> De
         )
     ).scalar_one()
     return Decimal(total)
+
+
+@dataclass(frozen=True, slots=True)
+class PurposeTotal:
+    purpose: str
+    calls: int
+    failed: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+
+
+def totals_by_purpose(conn: Connection, since: datetime, until: datetime) -> list[PurposeTotal]:
+    """Per call site, for the calls made in [since, until), dearest first."""
+    cost = func.coalesce(func.sum(llm_call.c.cost_usd), 0)
+    rows = conn.execute(
+        select(
+            llm_call.c.purpose,
+            func.count(),
+            func.count().filter(llm_call.c.status == "failed"),
+            func.coalesce(func.sum(llm_call.c.input_tokens), 0),
+            func.coalesce(func.sum(llm_call.c.output_tokens), 0),
+            cost,
+        )
+        .where(llm_call.c.at >= since, llm_call.c.at < until)
+        .group_by(llm_call.c.purpose)
+        .order_by(cost.desc(), llm_call.c.purpose)
+    )
+    return [PurposeTotal(p, n, f, int(i), int(o), Decimal(c)) for p, n, f, i, o, c in rows]

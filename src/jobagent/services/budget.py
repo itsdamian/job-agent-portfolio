@@ -27,6 +27,9 @@ from jobagent.settings import LLMSettings
 from jobagent.storage.repos import budget as budget_repo
 from jobagent.storage.repos import llm_call as llm_call_repo
 
+# Re-exported: the api layer may import services but not storage.
+PurposeTotal = llm_call_repo.PurposeTotal
+
 Outcome = Literal["ok", "needs_confirmation", "over_budget"]
 
 
@@ -81,6 +84,15 @@ def _usage(conn, llm: LLMSettings, now: datetime, timezone: str) -> Usage:
 def usage_today(engine: Engine, llm: LLMSettings, *, now: datetime, timezone: str) -> Usage:
     with engine.connect() as conn:
         return _usage(conn, llm, now, timezone)
+
+
+def usage_with_breakdown(
+    engine: Engine, llm: LLMSettings, *, now: datetime, timezone: str
+) -> tuple[Usage, list[PurposeTotal]]:
+    """Today's usage and where it went, read in one snapshot so the two always agree."""
+    with engine.connect() as conn:
+        usage = _usage(conn, llm, now, timezone)
+        return usage, llm_call_repo.totals_by_purpose(conn, usage.day_start, usage.day_end)
 
 
 def reserve(

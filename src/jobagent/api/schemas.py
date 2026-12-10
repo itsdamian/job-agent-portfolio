@@ -6,12 +6,14 @@ posting that has a full job description (``AssessmentOut``).
 """
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from jobagent.core.preference import JobPreference
 from jobagent.services import jobs as jobs_service
+from jobagent.services.budget import PurposeTotal, Usage
 from jobagent.services.capabilities import Capabilities, KeyHealth
 from jobagent.services.status import IngestStatus
 
@@ -272,4 +274,51 @@ def capabilities_out(caps: Capabilities, health: KeyHealth) -> CapabilitiesOut:
         llm_enabled=caps.llm_enabled,
         keys=dict(health.status),
         keys_checked_at=health.checked_at,
+    )
+
+
+class PurposeUsageOut(Model):
+    purpose: str  # the call site, named after its answer schema
+    calls: int
+    failed: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+
+
+class LLMUsageOut(Model):
+    """Today's model spend against the limits. Money is a decimal string ("0.123456" USD)."""
+
+    day_start: datetime
+    day_end: datetime
+    spent_usd: Decimal
+    reserved_usd: Decimal  # set aside by "prepare application" runs still in progress
+    remaining_usd: Decimal
+    budget_usd: Decimal
+    runs_started: int
+    confirm_after: int  # from the run after this many, the caller must confirm
+    by_purpose: list[PurposeUsageOut]
+
+
+def llm_usage_out(usage: Usage, by_purpose: list[PurposeTotal]) -> LLMUsageOut:
+    return LLMUsageOut(
+        day_start=usage.day_start,
+        day_end=usage.day_end,
+        spent_usd=usage.spent_usd,
+        reserved_usd=usage.reserved_usd,
+        remaining_usd=usage.remaining_usd,
+        budget_usd=usage.budget_usd,
+        runs_started=usage.runs_started,
+        confirm_after=usage.confirm_after,
+        by_purpose=[
+            PurposeUsageOut(
+                purpose=t.purpose,
+                calls=t.calls,
+                failed=t.failed,
+                input_tokens=t.input_tokens,
+                output_tokens=t.output_tokens,
+                cost_usd=t.cost_usd,
+            )
+            for t in by_purpose
+        ],
     )

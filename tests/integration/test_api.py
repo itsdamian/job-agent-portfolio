@@ -3,6 +3,7 @@
 
 import threading
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import psycopg
@@ -975,3 +976,78 @@ def test_capabilities_needs_the_token_when_auth_is_on(db_url, engine, tmp_path):
     assert client.get("/api/capabilities").status_code == 401
     ok = client.get("/api/capabilities", headers={"Authorization": f"Bearer {TOKEN}"})
     assert ok.status_code == 200
+
+
+# --- today's model spend -----------------------------------------------------------------------
+
+
+def add_llm_call(engine, purpose, cost, *, at=NOW, status="ok", tokens=(10, 5)):
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO llm_call (at, purpose, model, input_tokens, output_tokens, "
+                "cost_usd, status) VALUES (:at, :p, 'claude-sonnet-5-5', :i, :o, :c, :s)"
+            ),
+            {"at": at, "p": purpose, "i": tokens[0], "o": tokens[1], "c": cost, "s": status},
+        )
+
+
+@pytest.fixture
+def clean_spend(engine):
+    yield
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE llm_call, budget_reservation"))
+
+
+def test_llm_usage_adds_up_to_what_llm_call_holds_for_today(client, engine, clean_spend):
+    add_llm_call(engine, "Judgements", "0.250000")
+    add_llm_call(engine, "Judgements", "0.100000", status="failed", tokens=(7, 3))
+    add_llm_call(engine, "Summary", "0.050000")
+    add_llm_call(engine, "Summary", "9.000000", at=NOW - timedelta(days=1))  # yesterday: ignored
+
+    body = client.get("/api/llm/usage").json()
+
+    assert Decimal(body["spent_usd"]) == Decimal("0.4")
+    assert Decimal(body["spent_usd"]) == sum(Decimal(p["cost_usd"]) for p in body["by_purpose"])
+    by = {p["purpose"]: p for p in body["by_purpose"]}
+    assert (by["Judgements"]["calls"], by["Judgements"]["failed"]) == (2, 1)
+    assert (by["Judgements"]["input_tokens"], by["Judgements"]["output_tokens"]) == (17, 8)
+    assert [p["purpose"] for p in body["by_purpose"]] == ["Judgements", "Summary"]  # dearest first
+    # NOW is 06:40 UTC = 14:40 in Taipei: the day runs 00:00 to 24:00 local
+    assert body["day_start"].startswith("2026-10-14T00:00:00+08:00")
+    assert body["day_end"].startswith("2026-10-15T00:00:00+08:00")
+
+
+def test_llm_usage_shows_the_limits_and_what_is_set_aside(client, engine, clean_spend):
+    from jobagent.services import budget
+
+    add_llm_call(engine, "Summary", "1.000000")
+    deps = client.app.state.deps
+    budget.reserve(
+        engine, deps.llm_settings, estimate_usd=Decimal("0.75"), posting_id=None,
+        confirm=False, now=NOW, timezone=deps.settings.timezone,
+    )  # fmt: skip
+
+    body = client.get("/api/llm/usage").json()
+
+    assert Decimal(body["budget_usd"]) == Decimal("3")
+    assert body["confirm_after"] == 3 and body["runs_started"] == 1
+    assert Decimal(body["reserved_usd"]) == Decimal("0.75")
+    assert Decimal(body["remaining_usd"]) == Decimal("1.25")
+
+
+def test_llm_usage_with_no_calls_is_zero_not_an_error(client, clean_spend):
+    body = client.get("/api/llm/usage").json()
+
+    assert Decimal(body["spent_usd"]) == 0 and body["by_purpose"] == []
+    assert Decimal(body["remaining_usd"]) == Decimal("3")
+
+
+def test_llm_usage_needs_the_token_when_auth_is_on(db_url, engine):
+    client = make_client(db_url, engine, auth_mode="token", api_token=TOKEN)
+
+    assert client.get("/api/llm/usage").status_code == 401
+    assert (
+        client.get("/api/llm/usage", headers={"Authorization": f"Bearer {TOKEN}"}).status_code
+        == 200
+    )
