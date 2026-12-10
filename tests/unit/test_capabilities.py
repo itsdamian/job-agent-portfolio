@@ -1,0 +1,191 @@
+"""Which features work, per combination of key, embedder and Gmail state."""
+
+import json
+
+import httpx
+import pytest
+
+from jobagent.services import capabilities as cap
+from jobagent.services.capabilities import (
+    ANTHROPIC_KEY,
+    EMBEDDER_URL,
+    GMAIL_TOKEN,
+    compute_capabilities,
+    key_variable,
+)
+from jobagent.settings import GmailSettings, LLMSettings, Settings
+
+KEY = "sk-ant-not-a-real-key-0123456789"
+
+
+def llm(**kwargs) -> LLMSettings:
+    return LLMSettings(**kwargs)
+
+
+def with_key(**kwargs) -> LLMSettings:
+    return llm(anthropic_api_key=KEY, **kwargs)
+
+
+def status(caps, feature_id: str) -> str:
+    return caps.get(feature_id).status
+
+
+def test_everything_works_with_a_key_an_embedder_and_a_token():
+    caps = compute_capabilities(with_key(), embedder="ok", gmail="ok")
+
+    assert caps.all_available and caps.llm_enabled
+
+
+def test_without_any_key_the_llm_features_are_off_and_screening_falls_back_to_a_template():
+    caps = compute_capabilities(llm(), embedder="ok", gmail="ok")
+
+    assert not caps.llm_enabled
+    assert status(caps, "screening_reason") == "degraded"
+    assert caps.get("screening_reason").missing == (ANTHROPIC_KEY,)
+    assert "template" in caps.get("screening_reason").detail
+    for feature in ("jd_parse", "fit_assessment", "resume_generation", "claim_judge"):
+        assert status(caps, feature) == "unavailable"
+        assert ANTHROPIC_KEY in caps.get(feature).missing
+    # what needs no model keeps working
+    assert status(caps, "retrieval") == "available"
+    assert status(caps, "alert_import") == "available"
+
+
+def test_a_rejected_key_turns_the_same_features_off_and_says_why():
+    caps = compute_capabilities(
+        with_key(), embedder="ok", gmail="ok", rejected_keys=frozenset({ANTHROPIC_KEY})
+    )
+
+    assert not caps.llm_enabled
+    assert "rejected" in caps.get("jd_parse").detail
+    assert status(caps, "screening_reason") == "degraded"
+
+
+def test_an_unreachable_embedder_stops_what_needs_search_but_not_parsing():
+    caps = compute_capabilities(with_key(), embedder="unreachable", gmail="ok")
+
+    assert status(caps, "jd_parse") == "available"
+    for feature in ("retrieval", "fit_assessment", "resume_generation"):
+        assert status(caps, feature) == "unavailable"
+        assert "embedder" in caps.get(feature).detail
+    assert status(caps, "screening_reason") == "available"
+
+
+def test_an_unset_embedder_url_is_named_as_the_missing_variable():
+    caps = compute_capabilities(with_key(), embedder="not_configured", gmail="ok")
+
+    assert caps.get("retrieval").missing == (EMBEDDER_URL,)
+    assert caps.get("fit_assessment").missing == (EMBEDDER_URL,)
+
+
+def test_an_embedder_that_answers_but_is_not_ready_is_unavailable():
+    caps = compute_capabilities(with_key(), embedder="invalid", gmail="ok")
+
+    assert status(caps, "retrieval") == "unavailable"
+    assert "not ready" in caps.get("retrieval").detail
+
+
+@pytest.mark.parametrize(
+    ("probe", "words"), [("not_configured", "gmail auth"), ("invalid", "unusable")]
+)
+def test_a_missing_or_bad_gmail_token_only_stops_the_import(probe, words):
+    caps = compute_capabilities(with_key(), embedder="ok", gmail=probe)
+
+    assert status(caps, "alert_import") == "unavailable"
+    assert words in caps.get("alert_import").detail
+    assert all(status(caps, f) == "available" for f in ("jd_parse", "retrieval", "claim_judge"))
+
+
+def test_a_missing_gmail_token_names_its_variable():
+    caps = compute_capabilities(with_key(), embedder="ok", gmail="not_configured")
+
+    assert caps.get("alert_import").missing == (GMAIL_TOKEN,)
+
+
+def test_the_judge_needs_a_key_for_its_own_vendor():
+    # Main and small models are Claude (key set); the judge is an OpenAI model without a key.
+    caps = compute_capabilities(with_key(judge_model="gpt-5"), embedder="ok", gmail="ok")
+
+    assert status(caps, "claim_judge") == "unavailable"
+    assert caps.get("claim_judge").missing == ("OPENAI_API_KEY",)
+    assert status(caps, "resume_generation") == "unavailable"
+    assert status(caps, "fit_assessment") == "available"
+
+
+def test_a_judge_equal_to_the_generating_model_is_a_config_problem_not_a_crash():
+    caps = compute_capabilities(
+        with_key(main_model="claude-sonnet-5-5", judge_model="claude-sonnet-5-5"),
+        embedder="ok",
+        gmail="ok",
+    )
+
+    assert status(caps, "claim_judge") == "unavailable"
+    assert "must differ" in caps.get("claim_judge").detail
+    assert caps.get("claim_judge").missing == ("JOBAGENT_JUDGE_MODEL",)
+
+
+def test_openai_main_model_is_judged_by_the_openai_key():
+    caps = compute_capabilities(
+        with_key(main_model="gpt-5", small_model="claude-haiku-5-5"), embedder="ok", gmail="ok"
+    )
+
+    assert status(caps, "jd_parse") == "unavailable"
+    assert caps.get("jd_parse").missing == ("OPENAI_API_KEY",)
+    assert key_variable("gpt-5") == "OPENAI_API_KEY" and key_variable("claude-x") == ANTHROPIC_KEY
+
+
+def test_no_detail_echoes_a_key_value():
+    caps = compute_capabilities(
+        with_key(), embedder="ok", gmail="ok", rejected_keys=frozenset({ANTHROPIC_KEY})
+    )
+
+    assert KEY not in repr(caps)
+
+
+# --- probes ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [(200, "ok"), (503, "invalid"), (500, "invalid"), (httpx.ConnectError("down"), "unreachable")],
+)
+def test_the_embedder_probe(monkeypatch, answer, expected):
+    seen = []
+
+    def fake_get(url, timeout):
+        seen.append(url)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer)
+
+    monkeypatch.setattr(cap.httpx, "get", fake_get)
+    settings = Settings(database_url="postgresql://x/y", embedder_url="http://embedder:8000/")
+
+    assert cap.probe_embedder(settings) == expected
+    assert seen == ["http://embedder:8000/healthz"]
+
+
+def test_the_embedder_probe_needs_a_url():
+    assert cap.probe_embedder(Settings(database_url="postgresql://x/y")) == "not_configured"
+
+
+def test_the_gmail_probe_reads_the_env_token_or_the_file(tmp_path):
+    good = json.dumps(
+        {
+            "refresh_token": "r",
+            "client_id": "c",
+            "client_secret": "s",
+            "scopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+        }
+    )
+
+    assert cap.probe_gmail(GmailSettings(data_dir=tmp_path)) == "not_configured"
+    assert cap.probe_gmail(GmailSettings(data_dir=tmp_path, gmail_token_json=good)) == "ok"
+    assert (
+        cap.probe_gmail(GmailSettings(data_dir=tmp_path, gmail_token_json="not json")) == "invalid"
+    )
+
+    (tmp_path / "gmail_token.json").write_text(good)
+    assert cap.probe_gmail(GmailSettings(data_dir=tmp_path)) == "ok"
+    (tmp_path / "gmail_token.json").write_text("garbage")
+    assert cap.probe_gmail(GmailSettings(data_dir=tmp_path)) == "invalid"
