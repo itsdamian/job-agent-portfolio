@@ -21,6 +21,7 @@ from jobagent.llm.base import (
     UserBlock,
 )
 from jobagent.llm.fake import FakeProvider, RecordedCall, UnregisteredCallError
+from jobagent.llm.keycheck import KeyStatus, check_anthropic_key, check_openai_key
 from jobagent.llm.openai_provider import OpenAIProvider
 from jobagent.llm.prompts import (
     Prompt,
@@ -38,6 +39,7 @@ __all__ = [
     "Effort",
     "FakeProvider",
     "Instruction",
+    "KeyStatus",
     "LLMConfigError",
     "LLMConnectionError",
     "LLMError",
@@ -62,5 +64,7 @@ __all__ = [
     "UnregisteredCallError",
     "UserBlock",
     "build_provider",
+    "check_anthropic_key",
+    "check_openai_key",
     "prompt_library",
 ]

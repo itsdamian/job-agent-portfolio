@@ -13,6 +13,7 @@ import httpx
 
 from jobagent.agents.claim import JudgeConfigError, choose_judge
 from jobagent.ingest.gmail import GmailAuthError, load_credentials
+from jobagent.llm.keycheck import KeyStatus, check_anthropic_key, check_openai_key
 from jobagent.settings import GmailSettings, LLMSettings, Settings
 from jobagent.storage.files import LocalFileStore
 
@@ -189,3 +190,24 @@ def capabilities(
         gmail=probe_gmail(gmail),
         rejected_keys=rejected_keys,
     )
+
+
+# --- the online key check ----------------------------------------------------------------------
+
+
+def check_keys_online(llm: LLMSettings, *, timeout: float = 15.0) -> dict[str, KeyStatus]:
+    """Ask each vendor whose key is set (and that a configured model uses) whether it accepts
+    it. Keyed by the key's variable name; a key that is not set is not in the result. The
+    request is a free model lookup, so no tokens are spent."""
+    models = [m for m in (llm.main_model, llm.small_model, llm.judge_model) if m]
+    results: dict[str, KeyStatus] = {}
+    for variable, check in ((ANTHROPIC_KEY, check_anthropic_key), (OPENAI_KEY, check_openai_key)):
+        key = llm.anthropic_api_key if variable == ANTHROPIC_KEY else llm.openai_api_key
+        used = [m for m in models if key_variable(m) == variable]
+        if key is not None and used:
+            results[variable] = check(key.get_secret_value(), used[0], timeout=timeout)
+    return results
+
+
+def rejected_keys(results: dict[str, KeyStatus]) -> frozenset[str]:
+    return frozenset(variable for variable, status in results.items() if status == "rejected")

@@ -117,3 +117,85 @@ def test_config_check_rejects_unencoded_password_in_one_line(monkeypatch, url):
     assert lines[0].startswith("Error: Invalid configuration: JOBAGENT_DATABASE_URL")
     assert "p@ss" not in result.output and "w:rd" not in result.output
     assert "p#ss" not in result.output
+
+
+# --- config check --features / --online --------------------------------------------------------
+
+KEY = "sk-ant-not-a-real-key-0123456789"
+
+
+@pytest.fixture
+def features_env(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_DATABASE_URL", "postgresql+psycopg://u:p@db:5432/x")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("JOBAGENT_GMAIL_TOKEN_JSON", raising=False)
+    from jobagent.services import capabilities
+
+    monkeypatch.setattr(capabilities, "probe_embedder", lambda settings, **k: "ok")
+    monkeypatch.setattr(capabilities, "probe_gmail", lambda gmail: "ok")
+    return capabilities
+
+
+def test_plain_config_check_needs_no_key_and_exits_zero_so_the_healthcheck_stays_green(
+    features_env,
+):
+    result = runner.invoke(app, ["config", "check"])
+
+    assert result.exit_code == 0
+    assert "jd_parse" not in result.output  # no feature list, no probes
+
+
+def test_features_without_a_key_lists_what_is_off_and_exits_nonzero(features_env):
+    result = runner.invoke(app, ["config", "check", "--features"])
+
+    assert result.exit_code == 1
+    assert "Configuration OK" in result.output
+    assert "OFF" in result.output and "jd_parse" in result.output
+    assert "needs ANTHROPIC_API_KEY" in result.output
+    assert "DEGRADED screening_reason" in result.output
+    assert "template" in result.output
+    assert "Set ANTHROPIC_API_KEY" in result.output
+
+
+def test_features_with_everything_set_exits_zero(features_env, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+
+    result = runner.invoke(app, ["config", "check", "--features"])
+
+    assert result.exit_code == 0
+    assert "OFF" not in result.output and "DEGRADED" not in result.output
+    assert KEY not in result.output
+
+
+def test_online_reports_each_key_and_a_rejected_one_turns_the_features_off(
+    features_env, monkeypatch
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setattr(
+        features_env, "check_keys_online", lambda llm, **k: {"ANTHROPIC_API_KEY": "rejected"}
+    )
+
+    result = runner.invoke(app, ["config", "check", "--online"])
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY: rejected" in result.output
+    assert "was rejected by the API" in result.output
+    assert KEY not in result.output
+
+
+def test_online_with_a_good_key_exits_zero(features_env, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setattr(
+        features_env, "check_keys_online", lambda llm, **k: {"ANTHROPIC_API_KEY": "ok"}
+    )
+
+    result = runner.invoke(app, ["config", "check", "--online"])
+
+    assert result.exit_code == 0 and "ANTHROPIC_API_KEY: ok" in result.output
+
+
+def test_online_with_no_key_says_there_is_nothing_to_check(features_env):
+    result = runner.invoke(app, ["config", "check", "--online"])
+
+    assert "nothing to check online" in result.output

@@ -189,3 +189,24 @@ def test_the_gmail_probe_reads_the_env_token_or_the_file(tmp_path):
     assert cap.probe_gmail(GmailSettings(data_dir=tmp_path)) == "ok"
     (tmp_path / "gmail_token.json").write_text("garbage")
     assert cap.probe_gmail(GmailSettings(data_dir=tmp_path)) == "invalid"
+
+
+# --- the online key check ----------------------------------------------------------------------
+
+
+def test_check_keys_online_asks_only_about_keys_that_are_set_and_used(monkeypatch):
+    asked = []
+
+    def fake(api_key, model, **kwargs):
+        asked.append((api_key, model))
+        return "rejected"
+
+    monkeypatch.setattr(cap, "check_anthropic_key", fake)
+    monkeypatch.setattr(cap, "check_openai_key", lambda *a, **k: asked.append("openai") or "ok")
+
+    results = cap.check_keys_online(with_key())
+
+    assert results == {"ANTHROPIC_API_KEY": "rejected"}
+    assert asked == [(KEY, "claude-opus-5-5")]  # one cheap lookup, with the first Claude model
+    assert cap.rejected_keys(results) == frozenset({"ANTHROPIC_API_KEY"})
+    assert cap.check_keys_online(llm()) == {}

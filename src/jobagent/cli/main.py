@@ -47,14 +47,76 @@ def version() -> None:
 
 
 @config_app.command("check")
-def config_check() -> None:
-    """Validate settings from JOBAGENT_* environment variables."""
+def config_check(
+    features: Annotated[
+        bool,
+        typer.Option(
+            "--features",
+            help="Also list which features work and what is missing; exit 1 if any cannot run.",
+        ),
+    ] = False,
+    online: Annotated[
+        bool,
+        typer.Option(
+            "--online",
+            help="With --features: ask the vendors whether the API keys are accepted "
+            "(a free request, no tokens spent).",
+        ),
+    ] = False,
+) -> None:
+    """Validate settings from JOBAGENT_* environment variables.
+
+    Plain `config check` (the container healthcheck) only validates and never needs a key.
+    """
     try:
-        load_settings()
+        settings = load_settings()
     except SettingsError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
     typer.echo("Configuration OK")
+    if features or online:
+        _print_features(settings, online=online)
+
+
+_MARK = {"available": "ok     ", "degraded": "DEGRADED", "unavailable": "OFF    "}
+
+
+def _print_features(settings, *, online: bool) -> None:
+    from jobagent.services import capabilities
+    from jobagent.settings import load_llm_settings
+
+    try:
+        llm = load_llm_settings()
+        gmail = load_gmail_settings()
+    except SettingsError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    rejected: frozenset[str] = frozenset()
+    if online:
+        results = capabilities.check_keys_online(llm)
+        rejected = capabilities.rejected_keys(results)
+        for variable, status in results.items():
+            typer.echo(f"{variable}: {status.replace('_', ' ')}")
+        if not results:
+            typer.echo("No API key is set, nothing to check online.")
+
+    caps = capabilities.capabilities(settings, llm, gmail, rejected_keys=rejected)
+    typer.echo("")
+    for feature in caps.features:
+        line = f"{_MARK[feature.status]} {feature.id}"
+        if feature.detail:
+            line += f": {feature.detail}"
+        if feature.missing:
+            line += f"  (needs {', '.join(feature.missing)})"
+        typer.echo(line)
+    if not caps.llm_enabled:
+        typer.echo(
+            "\nThe language-model features are off; the daily list still works, with template "
+            "reasons. Set ANTHROPIC_API_KEY to turn them on."
+        )
+    if any(f.status == "unavailable" for f in caps.features):
+        raise typer.Exit(code=1)
 
 
 def _db_errors() -> tuple[type[Exception], ...]:
