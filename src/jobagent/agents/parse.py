@@ -116,7 +116,9 @@ def parse_jd(
                 effort="low",
                 max_tokens=MAX_TOKENS,
             )
-        except LLMResponseError:
+        except LLMResponseError as exc:
+            if exc.usage:  # a billed attempt whose answer was unusable still counts
+                usages.append(exc.usage)
             reasons.append(f"attempt {attempt}: the model's answer was unusable")
             continue
         answered = True

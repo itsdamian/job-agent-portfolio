@@ -468,3 +468,86 @@ def test_no_error_keeps_the_original_exception_or_its_text(script):
     assert type(error).__module__.startswith("jobagent.llm")
     assert_clean_chain(error)
     assert "SECRET-BODY" not in str(error)
+
+
+# --- a billed call whose answer is unusable still reports what it cost -------------------------
+
+
+def test_a_refusal_carries_the_usage_of_the_billed_call():
+    script = Script(
+        [anthropic_message([], stop_reason="refusal", input_tokens=321, output_tokens=2)]
+    )
+
+    with pytest.raises(LLMRefusalError) as caught:
+        call(script)
+
+    assert caught.value.usage is not None
+    assert (caught.value.usage.input_tokens, caught.value.usage.output_tokens) == (321, 2)
+    assert caught.value.usage.stop_reason == "refusal"
+
+
+def test_max_tokens_carries_the_usage_so_the_truncated_output_is_still_paid_for():
+    script = Script(
+        [
+            anthropic_message(
+                '{"title": "cut', stop_reason="max_tokens", input_tokens=50, output_tokens=64
+            )
+        ]
+    )
+
+    with pytest.raises(LLMMaxTokensError) as caught:
+        call(script, max_tokens=64)
+
+    assert (caught.value.usage.input_tokens, caught.value.usage.output_tokens) == (50, 64)
+
+
+def test_a_schema_mismatch_carries_the_usage():
+    script = Script(
+        [anthropic_message('{"title": "T", "years": -5}', input_tokens=77, output_tokens=9)]
+    )
+
+    with pytest.raises(LLMResponseError) as caught:
+        call(script)
+
+    assert (caught.value.usage.input_tokens, caught.value.usage.output_tokens) == (77, 9)
+    assert_clean_chain(caught.value)
+
+
+def test_empty_content_and_unexpected_stop_carry_the_usage():
+    with pytest.raises(LLMResponseError) as empty:
+        call(Script([anthropic_message([], input_tokens=5, output_tokens=0)]))
+    with pytest.raises(LLMResponseError) as odd:
+        call(
+            Script(
+                [anthropic_message("x", stop_reason="pause_turn", input_tokens=6, output_tokens=1)]
+            )
+        )
+
+    assert empty.value.usage.input_tokens == 5
+    assert odd.value.usage.input_tokens == 6
+
+
+def test_a_refusal_after_a_fallback_reports_the_serving_model_in_the_usage():
+    script = Script(
+        [
+            anthropic_message(
+                [],
+                stop_reason="refusal",
+                iterations=[iteration("fallback_message", "claude-opus-4-8", 8, 1)],
+            )
+        ]
+    )
+
+    with pytest.raises(LLMRefusalError) as caught:
+        call(script)
+
+    assert caught.value.usage.model == "claude-opus-4-8" and caught.value.usage.fallback_used
+
+
+def test_nothing_was_billed_when_the_api_cannot_be_reached_or_says_no():
+    with pytest.raises(LLMConnectionError) as connection:
+        call(Script([httpx2.ConnectError("down")]), max_retries=0)
+    with pytest.raises(LLMRequestError) as status:
+        call(Script([anthropic_error(400, "invalid_request_error", "bad")]))
+
+    assert connection.value.usage is None and status.value.usage is None

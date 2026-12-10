@@ -111,43 +111,44 @@ class AnthropicProvider(LLMProvider):
             raise failure
 
         served, fallback_used = _serving_model(response)
+        stop_reason = response.stop_reason or "unknown"
+        # The call was billed whatever happens next, so every error below carries this.
+        usage = LLMUsage(
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+            model=served,
+            stop_reason=stop_reason,
+            fallback_used=fallback_used,
+        )
 
         # Check why generation stopped before reading any content.
-        stop_reason = response.stop_reason or "unknown"
         if stop_reason == "refusal":
             category = response.stop_details.category if response.stop_details else None
-            raise LLMRefusalError(served, category)
+            raise LLMRefusalError(served, category).with_usage(usage)
         if stop_reason == "max_tokens":
-            raise LLMMaxTokensError(served, max_tokens)
+            raise LLMMaxTokensError(served, max_tokens).with_usage(usage)
         if stop_reason != "end_turn":
-            raise LLMResponseError(f"{served} stopped with unexpected reason {stop_reason}")
+            raise LLMResponseError(
+                f"{served} stopped with unexpected reason {stop_reason}"
+            ).with_usage(usage)
 
         # After a refusal fallback, only what follows the last fallback block is the answer.
         blocks = list(response.content)
         last_fallback = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
         text = "".join(b.text for b in blocks[last_fallback + 1 :] if b.type == "text")
         if not text.strip():
-            raise LLMResponseError(f"{served} returned no text content")
+            raise LLMResponseError(f"{served} returned no text content").with_usage(usage)
         try:
             output = schema.model_validate_json(text)
         except ValidationError as exc:
             failure = LLMResponseError(
                 f"{served} output does not match {schema.__name__}: "
                 f"{describe_validation_error(exc)}"
-            )
+            ).with_usage(usage)
         if failure is not None:
             raise failure
 
-        return StructuredResult(
-            output=output,
-            usage=LLMUsage(
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-                model=served,
-                stop_reason=stop_reason,
-                fallback_used=fallback_used,
-            ),
-        )
+        return StructuredResult(output=output, usage=usage)
 
 
 def _serving_model(response: BetaMessage) -> tuple[str, bool]:

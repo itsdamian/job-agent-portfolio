@@ -197,7 +197,9 @@ def _judge(
                 effort="medium",
                 max_tokens=JUDGE_MAX_TOKENS,
             )
-        except LLMResponseError:
+        except LLMResponseError as exc:
+            if exc.usage:
+                usages.append(exc.usage)
             problems = {r.id: ["the answer could not be read"] for r, _ in remaining}
             continue
         usages.append(result.usage)
@@ -320,7 +322,9 @@ def _summarise(
                 effort="medium",
                 max_tokens=SUMMARY_MAX_TOKENS,
             )
-        except LLMResponseError:
+        except LLMResponseError as exc:
+            if exc.usage:
+                usages.append(exc.usage)
             issues = ["the answer could not be read"]
             continue
         usages.append(result.usage)

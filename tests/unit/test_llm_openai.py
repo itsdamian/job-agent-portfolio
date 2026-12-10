@@ -258,3 +258,44 @@ def test_no_error_keeps_the_original_exception_or_its_text(script):
     assert type(error).__module__.startswith("jobagent.llm")
     assert_clean_chain(error)
     assert "SECRET-BODY" not in str(error)
+
+
+# --- a billed call whose answer is unusable still reports what it cost -------------------------
+
+
+def test_length_finish_carries_the_usage():
+    script = Script(
+        [
+            openai_completion(
+                '{"verdict": "cut', finish_reason="length", prompt_tokens=40, completion_tokens=50
+            )
+        ]
+    )
+
+    with pytest.raises(LLMMaxTokensError) as caught:
+        call(script, max_tokens=50)
+
+    assert (caught.value.usage.input_tokens, caught.value.usage.output_tokens) == (40, 50)
+
+
+def test_refusal_unexpected_finish_and_no_content_carry_the_usage():
+    with pytest.raises(LLMRefusalError) as refusal:
+        call(Script([openai_completion(None, refusal="no", prompt_tokens=11, completion_tokens=1)]))
+    with pytest.raises(LLMResponseError) as odd:
+        call(Script([openai_completion(OK_JSON, finish_reason="tool_calls", prompt_tokens=12)]))
+    with pytest.raises(LLMResponseError) as empty:
+        call(Script([openai_completion(None, prompt_tokens=13)]))
+
+    assert [refusal.value.usage.input_tokens, odd.value.usage.input_tokens] == [11, 12]
+    assert empty.value.usage.input_tokens == 13
+
+
+def test_a_content_filter_or_schema_mismatch_has_no_usage_the_sdk_drops_the_completion():
+    """Known gap: chat.completions.parse raises before handing back the completion, so these
+    billed calls cannot be priced from here."""
+    with pytest.raises(LLMRefusalError) as filtered:
+        call(Script([openai_completion(None, finish_reason="content_filter")]))
+    with pytest.raises(LLMResponseError) as mismatch:
+        call(Script([openai_completion('{"verdict": "YES", "score": "x"}')]))
+
+    assert filtered.value.usage is None and mismatch.value.usage is None

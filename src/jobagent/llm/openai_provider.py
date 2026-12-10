@@ -9,6 +9,7 @@ conditions are known before any output is read.
 from collections.abc import Sequence
 
 import openai
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ValidationError
 
 from jobagent.llm.base import (
@@ -82,10 +83,12 @@ class OpenAIProvider(LLMProvider):
                 ],
                 **extra,  # type: ignore[arg-type]
             )
-        except openai.LengthFinishReasonError:
-            failure = LLMMaxTokensError(model, max_tokens)
+        except openai.LengthFinishReasonError as exc:
+            failure = LLMMaxTokensError(model, max_tokens).with_usage(
+                _usage_of(exc.completion, "length")
+            )
         except openai.ContentFilterFinishReasonError:
-            failure = LLMRefusalError(model, "content_filter")
+            failure = LLMRefusalError(model, "content_filter")  # the SDK drops the completion
         except ValidationError as exc:  # the SDK parsing the content against the schema
             failure = LLMResponseError(
                 f"{model} output does not match {schema.__name__}: {describe_validation_error(exc)}"
@@ -103,22 +106,25 @@ class OpenAIProvider(LLMProvider):
             )
         choice = completion.choices[0]
         message = choice.message
+        usage = _usage_of(completion, choice.finish_reason)
         if message.refusal:
-            raise LLMRefusalError(completion.model)
+            raise LLMRefusalError(completion.model).with_usage(usage)
         if choice.finish_reason != "stop":
             raise LLMResponseError(
                 f"{completion.model} stopped with unexpected reason {choice.finish_reason}"
-            )
+            ).with_usage(usage)
         if message.parsed is None:
-            raise LLMResponseError(f"{completion.model} returned no content")
+            raise LLMResponseError(f"{completion.model} returned no content").with_usage(usage)
 
-        usage = completion.usage
-        return StructuredResult(
-            output=message.parsed,
-            usage=LLMUsage(
-                input_tokens=usage.prompt_tokens if usage else 0,
-                output_tokens=usage.completion_tokens if usage else 0,
-                model=completion.model,
-                stop_reason=choice.finish_reason,
-            ),
-        )
+        return StructuredResult(output=message.parsed, usage=usage)
+
+
+def _usage_of(completion: ChatCompletion, stop_reason: str) -> LLMUsage:
+    """Token counts of a completion; 0 when the API sent no usage block."""
+    usage = completion.usage
+    return LLMUsage(
+        input_tokens=usage.prompt_tokens if usage else 0,
+        output_tokens=usage.completion_tokens if usage else 0,
+        model=completion.model,
+        stop_reason=stop_reason,
+    )

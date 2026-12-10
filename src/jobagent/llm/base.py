@@ -20,7 +20,19 @@ _DATA_TAG = re.compile(r"<(\s*/?\s*untrusted_data)", re.IGNORECASE)
 
 
 class LLMError(Exception):
-    """Base class for every failure of an LLM call."""
+    """Base class for every failure of an LLM call.
+
+    ``usage`` is set when the API answered and was billed but the answer was not usable
+    (refused, cut off at max_tokens, wrong shape, unexpected stop). It stays None when nothing
+    was billed (no connection, an HTTP error) or the provider could not tell. Whoever records
+    cost must read it from the error too, or a failed attempt disappears from the bill.
+    """
+
+    usage: "LLMUsage | None" = None
+
+    def with_usage(self, usage: "LLMUsage | None") -> "LLMError":
+        self.usage = usage
+        return self
 
 
 class LLMConfigError(LLMError):

@@ -20,7 +20,7 @@ from jobagent.llm import (
     LLMResponseError,
     PromptLibrary,
 )
-from jobagent.llm.base import DATA_NOTICE
+from jobagent.llm.base import DATA_NOTICE, LLMUsage
 
 ROOT = Path(__file__).resolve().parents[2]
 JDS = ROOT / "tests" / "fixtures" / "jds"
@@ -248,6 +248,22 @@ def test_an_unusable_answer_counts_as_a_failed_attempt(prompt):
 
     assert result.status == "ok" and result.attempts == 2
     assert len(result.usage) == 1
+
+
+def test_a_billed_unusable_first_attempt_keeps_its_usage_next_to_the_retry(prompt):
+    spent = LLMUsage(input_tokens=900, output_tokens=40, model=MODEL, stop_reason="end_turn")
+    fake = FakeProvider()
+    fake.register(
+        LLMResponseError("does not match JDRequirements").with_usage(spent),
+        schema=JDRequirements,
+        times=1,
+    )
+    fake.register(answer(*GOOD_EN))
+
+    result = run(fake, prompt, jd("backend_en"))
+
+    assert result.status == "ok" and result.attempts == 2
+    assert result.usage[0] == spent and len(result.usage) == 2
 
 
 def test_two_unusable_answers_are_flagged_for_a_person(prompt):
