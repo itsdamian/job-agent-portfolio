@@ -10,6 +10,7 @@ from jobagent.agents.fit import JUDGE_PROMPT, SUMMARY_PROMPT, FitResult, assess_
 from jobagent.core.fit import AssessmentError
 from jobagent.llm.base import LLMProvider
 from jobagent.llm.prompts import PromptLibrary
+from jobagent.llm.recording import for_posting
 from jobagent.retrieval.embedder import Embedder
 from jobagent.retrieval.search import SearchHit
 from jobagent.services.experience import search
@@ -89,16 +90,17 @@ def assess_posting(
                 engine=engine,
             )
 
-        result = assess_fit(
-            provider,
-            library.load(JUDGE_PROMPT),
-            library.load(SUMMARY_PROMPT),
-            requirements,
-            find,
-            roles,
-            model=llm_settings.main_model,
-            as_of=as_of,
-        )
+        with for_posting(posting_id):
+            result = assess_fit(
+                provider,
+                library.load(JUDGE_PROMPT),
+                library.load(SUMMARY_PROMPT),
+                requirements,
+                find,
+                roles,
+                model=llm_settings.main_model,
+                as_of=as_of,
+            )
         assessment_id: int | None = None
         try:
             with engine.begin() as conn:

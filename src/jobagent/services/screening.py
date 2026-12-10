@@ -10,6 +10,7 @@ from jobagent.core.preference import JobPreference
 from jobagent.core.screening import ScreenHit
 from jobagent.llm.base import LLMConfigError, LLMProvider
 from jobagent.llm.prompts import PromptLibrary
+from jobagent.llm.recording import for_posting
 from jobagent.retrieval.embedder import Embedder
 from jobagent.retrieval.search import SearchHit
 from jobagent.services.experience import search
@@ -149,15 +150,16 @@ def _screen(
                 engine=engine,
             )
         ]
-        outcome = screen_posting(
-            guard,
-            prompt,
-            preference,
-            row.facts,
-            hits,
-            model=llm_settings.small_model,
-            relevance_weight=settings.screen_relevance_weight,
-        )
+        with for_posting(row.id):
+            outcome = screen_posting(
+                guard,
+                prompt,
+                preference,
+                row.facts,
+                hits,
+                model=llm_settings.small_model,
+                relevance_weight=settings.screen_relevance_weight,
+            )
         _store(engine, row.id, outcome)
         screened += 1
         filtered += not outcome.hard_filter_passed

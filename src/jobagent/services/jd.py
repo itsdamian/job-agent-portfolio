@@ -18,6 +18,7 @@ from jobagent.core.fit import IdentifiedRequirement
 from jobagent.core.requirements import has_visible_text
 from jobagent.llm.base import LLMProvider
 from jobagent.llm.prompts import PromptLibrary
+from jobagent.llm.recording import for_posting
 from jobagent.retrieval.embedder import Embedder
 from jobagent.services.assess import AssessmentRecord, PostingNotFoundError, assess_posting
 from jobagent.settings import LLMSettings, Settings
@@ -115,13 +116,14 @@ def submit_jd(
                 return replace(reuse, assessment=record, assessment_id=record.assessment_id)
             return reuse
 
-        parsed = parse_jd(
-            provider,
-            library.load(PROMPT_NAME),
-            text,
-            model=llm_settings.main_model,
-            company=posting.company,
-        )
+        with for_posting(posting_id):
+            parsed = parse_jd(
+                provider,
+                library.load(PROMPT_NAME),
+                text,
+                model=llm_settings.main_model,
+                company=posting.company,
+            )
         status = "parsed" if parsed.status == "ok" else "needs_review"
         issues = _issues(parsed)
         with engine.begin() as conn:

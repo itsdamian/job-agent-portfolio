@@ -19,6 +19,7 @@ from jobagent.llm.router import build_provider
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
 from jobagent.services.gmail import build_gmail_client
 from jobagent.services.ingest import IngestResult, run_ingest
+from jobagent.services.runtime import recording_provider
 from jobagent.services.screening import ScreeningSummary, screen_pending
 from jobagent.settings import GmailSettings, LLMSettings, Settings
 from jobagent.storage.db import make_engine
@@ -51,10 +52,17 @@ class DailyResult:
 
 
 def build_daily_deps(
-    settings: Settings, llm_settings: LLMSettings, gmail_settings: GmailSettings
+    settings: Settings,
+    llm_settings: LLMSettings,
+    gmail_settings: GmailSettings,
+    *,
+    engine: Engine | None = None,
 ) -> DailyDeps:
-    """The real mailbox, parsers, file store, models and embedder, from the environment."""
-    provider = build_provider(llm_settings)
+    """The real mailbox, parsers, file store, models and embedder, from the environment.
+    Model calls are recorded in llm_call through ``engine`` (the app's, or a new one)."""
+    provider = recording_provider(
+        build_provider(llm_settings), engine or make_engine(settings.database_url), llm_settings
+    )
     library = prompt_library(llm_settings)
     fallback = LLMFallbackParser(
         provider, library.load(ALERT_FALLBACK_PROMPT), model=llm_settings.small_model

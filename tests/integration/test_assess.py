@@ -286,6 +286,36 @@ def test_the_database_itself_refuses_met_without_evidence(db_url, engine):
         )
 
 
+def test_every_model_call_of_an_assessment_is_recorded_against_its_posting(db_url, engine):
+    from jobagent.services.runtime import recording_provider
+
+    posting_id = add_posting(engine, REQUIREMENTS[:2])
+    provider = recording_provider(ReadingJudge(), engine, LLMSettings())
+
+    assess_service.assess_posting(
+        Settings(database_url=db_url),
+        LLMSettings(),
+        provider,
+        LIBRARY,
+        FakeEmbedder(),
+        posting_id,
+        as_of=AS_OF,
+        engine=engine,
+    )
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT purpose, model, input_tokens, output_tokens, cost_usd, status, "
+                "posting_id, prompt_label FROM llm_call ORDER BY id"
+            )
+        ).all()
+    assert {r.purpose for r in rows} == {"Judgements", "Summary"}
+    assert all(r.posting_id == posting_id and r.status == "ok" for r in rows)
+    assert all(r.model == "claude-opus-5-5" and r.cost_usd > 0 for r in rows)
+    assert all(r.input_tokens == 1 and len(r.prompt_label) == 12 for r in rows)
+
+
 def test_demo_mode_ignores_include_private(db_url, engine):
     posting_id = add_posting(engine, REQUIREMENTS[:1])
     judge = ReadingJudge()
