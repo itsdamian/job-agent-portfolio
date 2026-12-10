@@ -59,6 +59,8 @@ services:
       JOBAGENT_JUDGE_MODEL:
       JOBAGENT_LLM_TIMEOUT:
       JOBAGENT_PRICE_OVERRIDES:
+      JOBAGENT_DAILY_LLM_BUDGET_USD:
+      JOBAGENT_PREPARE_CONFIRM_AFTER:
       # A JOBAGENT_UID with no passwd entry gets HOME=/ (not writable).
       HOME: /tmp
     # Run as the host user so files written to ./data stay owned by them. Docker Desktop on

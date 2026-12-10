@@ -17,6 +17,7 @@ from sqlalchemy import (
     SmallInteger,
     Table,
     Text,
+    false,
     func,
     true,
 )
@@ -142,6 +143,17 @@ llm_call = Table(
     Column("status", Text, nullable=False),
     Column("posting_id", BigInteger),
     Column("prompt_label", Text),
+)
+
+budget_reservation = Table(
+    "budget_reservation",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("posting_id", BigInteger),
+    Column("amount_usd", Numeric(12, 6), nullable=False),
+    Column("confirmed", Boolean, nullable=False, server_default=false()),
+    Column("released_at", DateTime(timezone=True)),
 )
 
 requirement_match = Table(

@@ -9,6 +9,8 @@ VARS = (
     "JOBAGENT_JUDGE_MODEL",
     "JOBAGENT_LLM_TIMEOUT",
     "JOBAGENT_PRICE_OVERRIDES",
+    "JOBAGENT_DAILY_LLM_BUDGET_USD",
+    "JOBAGENT_PREPARE_CONFIRM_AFTER",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
 )
@@ -114,3 +116,33 @@ def test_price_overrides_that_are_not_json_are_refused_without_echoing_the_value
 
     assert "JOBAGENT_PRICE_OVERRIDES" in str(exc_info.value)
     assert "SECRETMARK" not in str(exc_info.value)
+
+
+def test_budget_defaults_and_environment(monkeypatch):
+    from decimal import Decimal
+
+    settings = load_llm_settings()
+    assert settings.daily_llm_budget_usd == Decimal("3") and settings.prepare_confirm_after == 3
+
+    monkeypatch.setenv("JOBAGENT_DAILY_LLM_BUDGET_USD", "1.25")
+    monkeypatch.setenv("JOBAGENT_PREPARE_CONFIRM_AFTER", "0")
+    settings = load_llm_settings()
+    assert settings.daily_llm_budget_usd == Decimal("1.25") and settings.prepare_confirm_after == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "bad"),
+    [
+        ("JOBAGENT_DAILY_LLM_BUDGET_USD", "-1"),
+        ("JOBAGENT_DAILY_LLM_BUDGET_USD", "abc"),
+        ("JOBAGENT_PREPARE_CONFIRM_AFTER", "-1"),
+        ("JOBAGENT_PREPARE_CONFIRM_AFTER", "1.5"),
+    ],
+)
+def test_bad_budget_values_are_refused_by_name(monkeypatch, name, bad):
+    monkeypatch.setenv(name, bad)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_llm_settings()
+
+    assert name in str(exc_info.value)

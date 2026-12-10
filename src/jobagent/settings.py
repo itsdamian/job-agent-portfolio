@@ -6,6 +6,7 @@ is baked in, so the same code runs locally and on a cloud host.
 
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -74,6 +75,11 @@ class LLMSettings(BaseSettings):
     llm_timeout: float = Field(default=300.0, gt=0, le=1800)
     # Version-controlled prompt files (prompts/*.md); the image must carry them (plan D2).
     prompts_dir: Path = Path("prompts")
+    # "Prepare application" refuses to start when today's spend plus its estimated cost would
+    # pass this (USD); once this many runs started today, the next one needs an explicit
+    # confirmation. Provisional defaults until measured on the real flow (task P5b-3).
+    daily_llm_budget_usd: Decimal = Field(default=Decimal("3"), ge=0, le=100000)
+    prepare_confirm_after: int = Field(default=3, ge=0, le=1000)
     # JSON {"model-id": {"input": 3, "output": 15}}, USD per million tokens. Replaces the
     # built-in price of those models, for when the published prices change.
     price_overrides: Annotated[dict[str, dict[str, float]], NoDecode] | None = None

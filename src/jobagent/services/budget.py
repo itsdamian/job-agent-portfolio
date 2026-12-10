@@ -1,0 +1,152 @@
+"""The daily budget guard for "prepare application" runs (spec R10.10, plan F3).
+
+Before a run starts: ``reserve`` checks today's spend, the money already set aside by runs in
+progress and this run's estimate against the daily budget, and counts how many runs started
+today. The check and the reservation happen in ONE transaction under an advisory lock, so two
+requests cannot both pass when only one fits. When the run ends, ``release`` frees what was
+set aside (the real cost is already in llm_call by then).
+
+The budget is a hard cap: ``confirm`` does not raise it. The run count is a speed bump: from
+the N+1th run of the day on, the caller must send ``confirm=True``.
+
+Reserved money and the cost of the run's own finished calls are both counted while it runs,
+so the guard is deliberately a little too careful, never too loose.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import Engine
+
+from jobagent.agents.claim import JudgeConfigError, choose_judge
+from jobagent.core.pricing import PriceTable
+from jobagent.settings import LLMSettings
+from jobagent.storage.repos import budget as budget_repo
+from jobagent.storage.repos import llm_call as llm_call_repo
+
+Outcome = Literal["ok", "needs_confirmation", "over_budget"]
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """Today (in the configured time zone) against the limits."""
+
+    day_start: datetime
+    day_end: datetime
+    spent_usd: Decimal  # llm_call rows of the day
+    reserved_usd: Decimal  # set aside by runs still in progress
+    runs_started: int
+    budget_usd: Decimal
+    confirm_after: int
+
+    @property
+    def remaining_usd(self) -> Decimal:
+        return max(self.budget_usd - self.spent_usd - self.reserved_usd, Decimal("0"))
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    outcome: Outcome
+    estimate_usd: Decimal
+    usage: Usage
+    reservation_id: int | None = None  # set only when outcome is "ok"
+
+
+def day_window(now: datetime, timezone: str) -> tuple[datetime, datetime]:
+    """[start, end) of the local day containing ``now``, as aware datetimes."""
+    zone = ZoneInfo(timezone)
+    local = now.astimezone(zone)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Local midnight to local midnight: not "+24h", which is wrong on a daylight-saving day.
+    end = (start + timedelta(days=1)).replace(tzinfo=None).replace(tzinfo=zone)  # wall clock
+    return start, end
+
+
+def _usage(conn, llm: LLMSettings, now: datetime, timezone: str) -> Usage:
+    start, end = day_window(now, timezone)
+    return Usage(
+        day_start=start,
+        day_end=end,
+        spent_usd=llm_call_repo.total_cost_between(conn, start, end),
+        reserved_usd=budget_repo.open_reserved(conn, start, end),
+        runs_started=budget_repo.started_between(conn, start, end),
+        budget_usd=llm.daily_llm_budget_usd,
+        confirm_after=llm.prepare_confirm_after,
+    )
+
+
+def usage_today(engine: Engine, llm: LLMSettings, *, now: datetime, timezone: str) -> Usage:
+    with engine.connect() as conn:
+        return _usage(conn, llm, now, timezone)
+
+
+def reserve(
+    engine: Engine,
+    llm: LLMSettings,
+    *,
+    estimate_usd: Decimal,
+    posting_id: int | None,
+    confirm: bool,
+    now: datetime,
+    timezone: str,
+) -> Decision:
+    """Decide whether a run may start, and set its estimate aside if it may."""
+    with engine.begin() as conn:
+        budget_repo.lock(conn)  # decide and reserve as one step, one caller at a time
+        usage = _usage(conn, llm, now, timezone)
+        if usage.spent_usd + usage.reserved_usd + estimate_usd > usage.budget_usd:
+            return Decision("over_budget", estimate_usd, usage)
+        if usage.runs_started >= usage.confirm_after and not confirm:
+            return Decision("needs_confirmation", estimate_usd, usage)
+        reservation_id = budget_repo.reserve(
+            conn, amount_usd=estimate_usd, posting_id=posting_id, confirmed=confirm, at=now
+        )
+        return Decision("ok", estimate_usd, usage, reservation_id)
+
+
+def release(engine: Engine, reservation_id: int, *, now: datetime) -> None:
+    """Free the money a run set aside. Safe to call twice."""
+    with engine.begin() as conn:
+        budget_repo.release(conn, reservation_id, at=now)
+
+
+# --- the estimate ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    name: str
+    model_role: Literal["main", "judge"]
+    input_tokens: int
+    output_tokens: int
+    max_calls: int  # the most this step can make in one run (retries, revise rounds)
+
+
+# PROVISIONAL: round numbers from the shape of the flow, not measurements. Task P5b-3 replaces
+# them with token counts measured on the real flow and keeps the same worst-case counting.
+PROVISIONAL_STEPS: tuple[Step, ...] = (
+    Step("parse_jd", "main", 6_000, 1_500, 2),
+    Step("judge_requirements", "main", 12_000, 3_000, 2),
+    Step("assessment_summary", "main", 3_000, 600, 2),
+    Step("resume_draft", "main", 14_000, 3_500, 4),  # first draft + three revise rounds
+    Step("claim_judge", "judge", 7_000, 900, 4),
+)
+
+
+def estimate_prepare(
+    prices: PriceTable, llm: LLMSettings, steps: tuple[Step, ...] = PROVISIONAL_STEPS
+) -> Decimal:
+    """Worst-case USD for one "prepare application" run with the configured models."""
+    try:
+        judge_model = choose_judge(llm.main_model, llm.judge_model, llm.small_model).model
+    except JudgeConfigError:
+        judge_model = llm.small_model  # the run will refuse to start; price it anyway
+    models = {"main": llm.main_model, "judge": judge_model}
+    total = Decimal("0")
+    for step in steps:
+        per_call = prices.cost(models[step.model_role], step.input_tokens, step.output_tokens)
+        total += per_call * step.max_calls
+    return total

@@ -37,9 +37,11 @@ def add(
     ).scalar_one()
 
 
-def total_cost_since(conn: Connection, since: datetime) -> Decimal:
-    """USD spent by calls that started at or after ``since`` (failed calls count too)."""
+def total_cost_between(conn: Connection, since: datetime, until: datetime) -> Decimal:
+    """USD spent by calls made in [since, until) (failed calls count too)."""
     total = conn.execute(
-        select(func.coalesce(func.sum(llm_call.c.cost_usd), 0)).where(llm_call.c.at >= since)
+        select(func.coalesce(func.sum(llm_call.c.cost_usd), 0)).where(
+            llm_call.c.at >= since, llm_call.c.at < until
+        )
     ).scalar_one()
     return Decimal(total)
