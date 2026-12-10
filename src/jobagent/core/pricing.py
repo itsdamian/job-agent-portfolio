@@ -16,6 +16,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 PER_MILLION = Decimal(1_000_000)
 CENT_FRACTION = Decimal("0.000001")  # llm_call.cost_usd is NUMERIC(12, 6)
+# Dearest real price is tens of dollars per million tokens; this only stops typos like 1e30,
+# which would overflow the NUMERIC(12, 6) column.
+MAX_PRICE = Decimal("100000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,8 +33,11 @@ class ModelPrice:
     long_output: Decimal | None = None
 
     def __post_init__(self) -> None:
-        if min(self.input, self.output) < 0:
-            raise ValueError("a price cannot be negative")
+        for price in (self.input, self.output, self.long_input, self.long_output):
+            if price is None:
+                continue
+            if not price.is_finite() or price < 0 or price > MAX_PRICE:
+                raise ValueError(f"a price must be a number from 0 to {MAX_PRICE} per million")
 
     def cost(self, input_tokens: int, output_tokens: int) -> Decimal:
         if self.long_after is not None and input_tokens > self.long_after:
@@ -91,12 +97,16 @@ class PriceTable:
         for model, entry in (overrides or {}).items():
             if not isinstance(entry, Mapping) or set(entry) != {"input", "output"}:
                 raise PriceOverrideError(f"{model}: expected exactly the keys input and output")
+            if any(isinstance(entry[key], bool) for key in ("input", "output")):
+                raise PriceOverrideError(f"{model}: input and output must be numbers")
             try:
                 prices[model] = ModelPrice(
                     Decimal(str(entry["input"])), Decimal(str(entry["output"]))
                 )
             except (ArithmeticError, ValueError) as exc:
-                raise PriceOverrideError(f"{model}: input and output must be numbers >= 0") from exc
+                raise PriceOverrideError(
+                    f"{model}: input and output must be numbers from 0 to {MAX_PRICE}"
+                ) from exc
         return cls(prices)
 
     def is_known(self, model: str) -> bool:

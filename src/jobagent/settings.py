@@ -30,6 +30,11 @@ _ENCODE_HINT = "special characters in the password (@ / : # %) must be percent-e
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+def _refuse_json_constant(name: str) -> None:
+    """json.loads accepts NaN and Infinity by default; a price must be a real number."""
+    raise ValueError(name)
+
+
 class SettingsError(Exception):
     """Raised when the environment does not form a valid configuration."""
 
@@ -90,13 +95,21 @@ class LLMSettings(BaseSettings):
     def _price_overrides_json(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
+        shape = 'a JSON object such as {"model": {"input": 3, "output": 15}}'
         if isinstance(value, str):
             try:
-                return json.loads(value)
-            except json.JSONDecodeError:
-                raise ValueError(
-                    'must be a JSON object such as {"model": {"input": 3, "output": 15}}'
-                ) from None
+                value = json.loads(value, parse_constant=_refuse_json_constant)
+            except ValueError:  # includes JSONDecodeError
+                raise ValueError(f"must be {shape}") from None
+        if not isinstance(value, dict):
+            raise ValueError(f"must be {shape}")
+        for entry in value.values():
+            if not isinstance(entry, dict) or set(entry) != {"input", "output"}:
+                raise ValueError(f"every model needs exactly input and output: {shape}")
+            for price in entry.values():
+                is_number = isinstance(price, int | float) and not isinstance(price, bool)
+                if not is_number or not 0 <= price <= 100000:  # False for NaN too
+                    raise ValueError("prices are numbers from 0 to 100000 USD per million tokens")
         return value
 
     @field_validator("prompts_dir", mode="before")

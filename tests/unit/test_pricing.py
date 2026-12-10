@@ -103,3 +103,25 @@ def test_every_default_price_is_positive_and_haiku_is_the_only_tiered_one():
 def test_a_price_cannot_be_negative():
     with pytest.raises(ValueError):
         ModelPrice(Decimal("-1"), Decimal("1"))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"m": {"input": "Infinity", "output": 1}},
+        {"m": {"input": 1, "output": "NaN"}},
+        {"m": {"input": 1e30, "output": 1}},
+        {"m": {"input": 100001, "output": 1}},
+        {"m": {"input": True, "output": 1}},
+        {"m": {"input": 1, "output": False}},
+    ],
+)
+def test_overrides_that_would_overflow_or_are_not_numbers_are_refused(bad):
+    with pytest.raises(PriceOverrideError):
+        PriceTable.with_overrides(bad)
+
+
+def test_the_highest_allowed_price_still_prices_a_large_call_inside_the_column():
+    table = PriceTable.with_overrides({"m": {"input": 100000, "output": 100000}})
+
+    assert table.cost("m", 1_000_000, 1_000_000) == Decimal("200000.000000")  # fits NUMERIC(12, 6)

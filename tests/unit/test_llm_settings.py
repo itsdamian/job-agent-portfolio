@@ -146,3 +146,25 @@ def test_bad_budget_values_are_refused_by_name(monkeypatch, name, bad):
         load_llm_settings()
 
     assert name in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '{"m": {"input": Infinity, "output": 1}}',
+        '{"m": {"input": NaN, "output": 1}}',
+        '{"m": {"input": 1e30, "output": 1}}',
+        '{"m": {"input": true, "output": 1}}',
+        '{"m": {"input": -1, "output": 1}}',
+        '{"m": {"input": 1}}',
+        '{"m": 5}',
+        "[1, 2]",
+    ],
+)
+def test_price_overrides_that_cannot_be_priced_are_refused_at_startup(monkeypatch, bad):
+    monkeypatch.setenv("JOBAGENT_PRICE_OVERRIDES", bad)
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_llm_settings()
+
+    assert "JOBAGENT_PRICE_OVERRIDES" in str(exc_info.value)

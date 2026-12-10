@@ -54,3 +54,8 @@ regexes = ['''^sk\-zuezc_uei_zlacs_aivczr_37\-gbdims$''']
 description = "測試用假 refresh token"
 targetRules = ["google-oauth-token-json"]
 paths = ['''^tests/unit/test_gmail_settings\.py$''']
+
+[[allowlists]]
+description = "The one made-up Anthropic key the unit and API tests use (only this exact literal, in any file)"
+targetRules = ["anthropic-api-key"]
+regexes = ['''^sk-ant-not-a-real-key-0123456789$''']

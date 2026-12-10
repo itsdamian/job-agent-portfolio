@@ -195,3 +195,34 @@ def test_build_runtime_wraps_the_provider_in_key_watching_around_recording():
         assert runtime.provider._health is runtime.key_health
     finally:
         runtime.engine.dispose()
+
+
+def test_a_price_that_cannot_be_computed_never_takes_the_answer_away(caplog):
+    class Broken(PriceTable):
+        def cost(self, model, input_tokens, output_tokens):
+            raise ArithmeticError("overflow")
+
+    fake = FakeProvider()
+    fake.register(Answer(text="paid for"))
+    provider, records = make(fake, prices=Broken())
+
+    with caplog.at_level("ERROR"):
+        result = call(provider)
+
+    assert result.output == Answer(text="paid for")
+    assert records[0].cost_usd == Decimal("0") and records[0].status == "ok"
+    assert "could not price" in caplog.text
+
+
+def test_a_failed_call_still_raises_its_own_error_when_pricing_is_broken():
+    class Broken(PriceTable):
+        def cost(self, model, input_tokens, output_tokens):
+            raise ArithmeticError("overflow")
+
+    spent = LLMUsage(input_tokens=10, output_tokens=5, model=MODEL, stop_reason="max_tokens")
+    fake = FakeProvider()
+    fake.register(LLMMaxTokensError(MODEL, 5).with_usage(spent), schema=Answer)
+    provider, _ = make(fake, prices=Broken())
+
+    with pytest.raises(LLMMaxTokensError):  # not ArithmeticError
+        call(provider)

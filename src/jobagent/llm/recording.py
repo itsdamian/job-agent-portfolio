@@ -101,7 +101,12 @@ class RecordingProvider(LLMProvider):
         model = usage.model if usage else requested_model
         tokens_in = usage.input_tokens if usage else 0
         tokens_out = usage.output_tokens if usage else 0
-        cost = self._prices.cost(model, tokens_in, tokens_out) if usage else Decimal("0")
+        cost = Decimal("0")
+        if usage:
+            try:
+                cost = self._prices.cost(model, tokens_in, tokens_out)
+            except Exception:  # a bad price table must not take a paid-for answer away
+                log.error("could not price an LLM call (%s); recorded as 0", model)
         record = CallRecord(
             purpose=schema.__name__,
             model=model,
