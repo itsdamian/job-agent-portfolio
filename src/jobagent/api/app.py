@@ -10,7 +10,7 @@ import logging
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -25,8 +25,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from jobagent.api import auth, schemas
 from jobagent.core.preference import JobPreference
-from jobagent.services import daily, jd, jobs, rules, status
+from jobagent.services import capabilities, daily, jd, jobs, rules, status
 from jobagent.services import preference as preference_service
+from jobagent.services.capabilities import KeyHealth
 from jobagent.services.runtime import (
     Embedder,
     EmbedderError,
@@ -37,6 +38,7 @@ from jobagent.services.runtime import (
     build_runtime,
 )
 from jobagent.settings import (
+    GmailSettings,
     LLMSettings,
     Settings,
     load_gmail_settings,
@@ -61,6 +63,11 @@ class ApiDeps:
     start_ingest: Callable[[], None]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     today: Callable[[], date] | None = None
+    # What the capabilities endpoint knows about the keys, and how it probes the embedder and
+    # Gmail; tests replace the probes.
+    key_health: KeyHealth = field(default_factory=KeyHealth)
+    gmail_settings: GmailSettings | None = None
+    probe_embedder: Callable[[], capabilities.Probe] | None = None
 
     def as_of(self) -> date:
         if self.today is not None:
@@ -99,6 +106,8 @@ def default_deps() -> ApiDeps:
         get_embedder=runtime.get_embedder,
         engine=runtime.engine,
         start_ingest=runner.start,
+        key_health=runtime.key_health,
+        gmail_settings=gmail_settings,
     )
 
 
@@ -159,6 +168,29 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
     @app.get("/api/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    # --- what works right now -------------------------------------------------------------
+
+    @app.get("/api/capabilities", response_model=schemas.CapabilitiesOut)
+    def get_capabilities(
+        d: Deps,
+        online: Annotated[
+            bool, Query(description="Also ask the vendors whether the API keys are accepted.")
+        ] = False,
+    ) -> schemas.CapabilitiesOut:
+        if online:
+            d.key_health.refresh(d.llm_settings, d.now())
+        gmail = d.gmail_settings or GmailSettings(data_dir=d.settings.data_dir)
+        embedder = (
+            d.probe_embedder() if d.probe_embedder else capabilities.probe_embedder(d.settings)
+        )
+        caps = capabilities.compute_capabilities(
+            d.llm_settings,
+            embedder=embedder,
+            gmail=capabilities.probe_gmail(gmail),
+            rejected_keys=d.key_health.rejected(),
+        )
+        return schemas.capabilities_out(caps, d.key_health)
 
     # --- the daily list -------------------------------------------------------------------
 

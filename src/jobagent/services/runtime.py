@@ -13,6 +13,7 @@ from jobagent.llm.prompts import PromptError, PromptLibrary, prompt_library
 from jobagent.llm.recording import CallRecord, RecordingProvider, for_posting
 from jobagent.llm.router import build_provider
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
+from jobagent.services.capabilities import KeyHealth, KeyWatchingProvider
 from jobagent.settings import LLMSettings, Settings
 from jobagent.storage.db import make_engine
 from jobagent.storage.repos import llm_call as llm_call_repo
@@ -37,6 +38,7 @@ class Runtime:
     library: PromptLibrary
     get_embedder: Callable[[], Embedder]
     engine: Engine
+    key_health: KeyHealth
 
 
 def recording_provider(
@@ -67,9 +69,13 @@ def build_runtime(settings: Settings, llm_settings: LLMSettings) -> Runtime:
     embedder client and a pooled engine. The embedder is created on first use so endpoints
     that do not need it work without JOBAGENT_EMBEDDER_URL."""
     engine = make_engine(settings.database_url)
+    key_health = KeyHealth()
     return Runtime(
-        provider=recording_provider(build_provider(llm_settings), engine, llm_settings),
+        provider=KeyWatchingProvider(
+            recording_provider(build_provider(llm_settings), engine, llm_settings), key_health
+        ),
         library=prompt_library(llm_settings),
         get_embedder=lambda: embedder_from_settings(settings),
         engine=engine,
+        key_health=key_health,
     )

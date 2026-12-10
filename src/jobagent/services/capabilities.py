@@ -6,13 +6,24 @@ that touch the outside world (is the embedder up, is there a Gmail token, was th
 rejected) are made by the probes below and passed in.
 """
 
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Literal
 
 import httpx
+from pydantic import BaseModel
 
 from jobagent.agents.claim import JudgeConfigError, choose_judge
 from jobagent.ingest.gmail import GmailAuthError, load_credentials
+from jobagent.llm.base import (
+    Effort,
+    LLMProvider,
+    LLMStatusError,
+    StructuredResult,
+    UserBlock,
+)
 from jobagent.llm.keycheck import KeyStatus, check_anthropic_key, check_openai_key
 from jobagent.settings import GmailSettings, LLMSettings, Settings
 from jobagent.storage.files import LocalFileStore
@@ -211,3 +222,79 @@ def check_keys_online(llm: LLMSettings, *, timeout: float = 15.0) -> dict[str, K
 
 def rejected_keys(results: dict[str, KeyStatus]) -> frozenset[str]:
     return frozenset(variable for variable, status in results.items() if status == "rejected")
+
+
+# --- what the API remembers about the keys ------------------------------------------------------
+
+
+class KeyHealth:
+    """Whether each API key was last seen working. Fed by an online check (``refresh``) and by
+    real calls (``KeyWatchingProvider``), so a key that stops working is noticed without
+    anyone running a command. In memory only: a restart starts from "unknown"."""
+
+    def __init__(self, ttl: timedelta = timedelta(minutes=10)) -> None:
+        self._lock = threading.Lock()
+        self._ttl = ttl
+        self._status: dict[str, KeyStatus] = {}
+        self._checked_at: datetime | None = None
+
+    def refresh(self, llm: LLMSettings, now: datetime, *, force: bool = False) -> None:
+        """Run the online check unless one ran within the last ``ttl`` (a free request, but
+        the home page must not make a vendor call on every visit)."""
+        with self._lock:
+            if not force and self._checked_at and now - self._checked_at < self._ttl:
+                return
+        results = check_keys_online(llm)
+        with self._lock:
+            self._status = results
+            self._checked_at = now
+
+    def mark(self, variable: str, status: KeyStatus) -> None:
+        with self._lock:
+            self._status[variable] = status
+
+    @property
+    def status(self) -> dict[str, KeyStatus]:
+        with self._lock:
+            return dict(self._status)
+
+    @property
+    def checked_at(self) -> datetime | None:
+        with self._lock:
+            return self._checked_at
+
+    def rejected(self) -> frozenset[str]:
+        return rejected_keys(self.status)
+
+
+class KeyWatchingProvider(LLMProvider):
+    """Tells ``KeyHealth`` what real calls find out: HTTP 401/403 means the key is rejected,
+    a call that completes means it works. Errors pass through unchanged."""
+
+    def __init__(self, inner: LLMProvider, health: KeyHealth) -> None:
+        self._inner = inner
+        self._health = health
+
+    def structured[T: BaseModel](
+        self,
+        system: str,
+        user_blocks: Sequence[UserBlock],
+        schema: type[T],
+        *,
+        model: str,
+        effort: Effort | None = None,
+        max_tokens: int,
+    ) -> StructuredResult[T]:
+        try:
+            result = self._inner.structured(
+                system, user_blocks, schema, model=model, effort=effort, max_tokens=max_tokens
+            )
+        except LLMStatusError as exc:
+            if exc.status_code in (401, 403):
+                self._health.mark(key_variable(model), "rejected")
+            raise
+        self._health.mark(key_variable(model), "ok")
+        return result
+
+
+ProbeFn = Callable[[], Probe]

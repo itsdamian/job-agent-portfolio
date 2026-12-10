@@ -16,7 +16,7 @@ from jobagent.llm import LLMRefusalError, PromptLibrary
 from jobagent.retrieval.embedder import FakeEmbedder
 from jobagent.services import database
 from jobagent.services import experience as experience_service
-from jobagent.settings import LLMSettings, Settings
+from jobagent.settings import GmailSettings, LLMSettings, Settings
 from jobagent.storage.db import make_engine
 from tests.integration.conftest import create_database
 from tests.integration.test_paste_jd import BAD, GOOD, JD_EN, Pipeline, R, answer
@@ -868,3 +868,110 @@ def test_concurrent_requests_share_one_engine_safely(client, engine):
     [t.join(10) for t in threads]
 
     assert results == [200] * 8
+
+
+# --- what works right now -----------------------------------------------------------------------
+
+API_KEY = "sk-ant-not-a-real-key-0123456789"
+
+
+def capabilities_client(db_url, engine, *, key=None, embedder="ok", **settings_kw):
+    client = make_client(db_url, engine, **settings_kw)
+    deps = client.app.state.deps
+    deps.llm_settings = LLMSettings(anthropic_api_key=API_KEY) if key else LLMSettings()
+    deps.probe_embedder = lambda: embedder
+    deps.gmail_settings = GmailSettings(data_dir=Path(deps.settings.data_dir))
+    return client, deps
+
+
+def features(body) -> dict[str, dict]:
+    return {f["id"]: f for f in body["features"]}
+
+
+def test_capabilities_without_a_key_says_the_llm_is_off_and_what_to_set(db_url, engine, tmp_path):
+    client, _ = capabilities_client(db_url, engine, data_dir=tmp_path)
+
+    response = client.get("/api/capabilities")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["llm_enabled"] is False
+    assert features(body)["jd_parse"]["status"] == "unavailable"
+    assert features(body)["jd_parse"]["missing"] == ["ANTHROPIC_API_KEY"]
+    assert features(body)["screening_reason"]["status"] == "degraded"
+    assert features(body)["retrieval"]["status"] == "available"
+    assert body["keys"] == {} and body["keys_checked_at"] is None
+
+
+def test_capabilities_with_a_key_and_everything_up(db_url, engine, tmp_path):
+    client, _ = capabilities_client(db_url, engine, key=True, data_dir=tmp_path)
+
+    body = client.get("/api/capabilities").json()
+
+    assert body["llm_enabled"] is True
+    assert features(body)["jd_parse"]["status"] == "available"
+    assert features(body)["alert_import"]["status"] == "unavailable"  # no Gmail token in tmp_path
+    assert API_KEY not in client.get("/api/capabilities").text
+
+
+def test_capabilities_reports_an_unreachable_embedder(db_url, engine, tmp_path):
+    client, _ = capabilities_client(
+        db_url, engine, key=True, embedder="unreachable", data_dir=tmp_path
+    )
+
+    body = client.get("/api/capabilities").json()
+
+    assert features(body)["fit_assessment"]["status"] == "unavailable"
+    assert features(body)["jd_parse"]["status"] == "available"
+
+
+def test_online_asks_the_vendor_and_a_rejected_key_is_visible_on_the_home_page(
+    db_url, engine, tmp_path, monkeypatch
+):
+    from jobagent.services import capabilities
+
+    asked = []
+    monkeypatch.setattr(
+        capabilities,
+        "check_keys_online",
+        lambda llm, **k: asked.append(1) or {"ANTHROPIC_API_KEY": "rejected"},
+    )
+    client, _ = capabilities_client(db_url, engine, key=True, data_dir=tmp_path)
+
+    assert client.get("/api/capabilities").json()["keys"] == {}  # plain GET never calls out
+    body = client.get("/api/capabilities?online=true").json()
+
+    assert asked == [1]
+    assert body["keys"] == {"ANTHROPIC_API_KEY": "rejected"}
+    assert body["keys_checked_at"] is not None
+    assert body["llm_enabled"] is False
+    assert "rejected" in features(body)["jd_parse"]["detail"]
+    # the page that only does a plain GET still sees the stored verdict
+    assert client.get("/api/capabilities").json()["llm_enabled"] is False
+
+
+def test_online_checks_are_not_repeated_within_ten_minutes(db_url, engine, tmp_path, monkeypatch):
+    from jobagent.services import capabilities
+
+    asked = []
+    monkeypatch.setattr(
+        capabilities,
+        "check_keys_online",
+        lambda llm, **k: asked.append(1) or {"ANTHROPIC_API_KEY": "ok"},
+    )
+    client, _ = capabilities_client(db_url, engine, key=True, data_dir=tmp_path)
+
+    client.get("/api/capabilities?online=true")
+    client.get("/api/capabilities?online=true")
+
+    assert asked == [1]
+
+
+def test_capabilities_needs_the_token_when_auth_is_on(db_url, engine, tmp_path):
+    client, _ = capabilities_client(
+        db_url, engine, auth_mode="token", api_token=TOKEN, data_dir=tmp_path
+    )
+
+    assert client.get("/api/capabilities").status_code == 401
+    ok = client.get("/api/capabilities", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert ok.status_code == 200

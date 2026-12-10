@@ -4,7 +4,9 @@ import json
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
+from jobagent.llm import FakeProvider, Instruction, LLMRequestError, LLMServerError
 from jobagent.services import capabilities as cap
 from jobagent.services.capabilities import (
     ANTHROPIC_KEY,
@@ -210,3 +212,63 @@ def test_check_keys_online_asks_only_about_keys_that_are_set_and_used(monkeypatc
     assert asked == [(KEY, "claude-opus-5-5")]  # one cheap lookup, with the first Claude model
     assert cap.rejected_keys(results) == frozenset({"ANTHROPIC_API_KEY"})
     assert cap.check_keys_online(llm()) == {}
+
+
+# --- what real calls teach us about the keys ---------------------------------------------------
+
+
+class KeyAnswer(BaseModel):
+    x: str
+
+
+def _watching(inner):
+    from jobagent.services.capabilities import KeyHealth, KeyWatchingProvider
+
+    health = KeyHealth()
+    return KeyWatchingProvider(inner, health), health
+
+
+def _ask(provider, model="claude-opus-5-5"):
+    return provider.structured("s", [Instruction("i")], KeyAnswer, model=model, max_tokens=10)
+
+
+def test_a_401_from_a_real_call_marks_the_key_rejected_and_the_error_passes_through():
+    fake = FakeProvider()
+    fake.register(LLMRequestError("Anthropic", 401, "authentication_error"), schema=KeyAnswer)
+    provider, health = _watching(fake)
+
+    with pytest.raises(LLMRequestError):
+        _ask(provider)
+
+    assert health.rejected() == frozenset({"ANTHROPIC_API_KEY"})
+
+
+def test_other_errors_do_not_blame_the_key_and_a_working_call_clears_the_blame():
+    fake = FakeProvider()
+    fake.register(LLMServerError("Anthropic", 500), schema=KeyAnswer, times=1)
+    fake.register(
+        LLMRequestError("Anthropic", 400, "invalid_request_error"), schema=KeyAnswer, times=1
+    )
+    fake.register(KeyAnswer(x="fine"))
+    provider, health = _watching(fake)
+
+    with pytest.raises(LLMServerError):
+        _ask(provider)
+    with pytest.raises(LLMRequestError):
+        _ask(provider)
+    assert health.rejected() == frozenset()
+
+    health.mark("ANTHROPIC_API_KEY", "rejected")
+    _ask(provider)
+    assert health.rejected() == frozenset() and health.status["ANTHROPIC_API_KEY"] == "ok"
+
+
+def test_the_vendor_is_taken_from_the_model_name():
+    fake = FakeProvider()
+    fake.register(LLMRequestError("OpenAI", 403, "permission"), schema=KeyAnswer)
+    provider, health = _watching(fake)
+
+    with pytest.raises(LLMRequestError):
+        _ask(provider, model="gpt-5")
+
+    assert health.rejected() == frozenset({"OPENAI_API_KEY"})

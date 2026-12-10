@@ -179,13 +179,19 @@ def test_other_errors_are_recorded_and_still_raised():
     assert records[0].status == "failed" and records[0].cost_usd == Decimal("0")
 
 
-def test_build_runtime_records_by_default(monkeypatch):
+def test_build_runtime_wraps_the_provider_in_key_watching_around_recording():
+    """Wiring check: calls are recorded, and what they find out about the keys reaches the
+    KeyHealth the API reads."""
+    from jobagent.services.capabilities import KeyWatchingProvider
     from jobagent.services.runtime import build_runtime
     from jobagent.settings import LLMSettings, Settings
 
     runtime = build_runtime(
         Settings(database_url="postgresql+psycopg://u:p@localhost/none"), LLMSettings()
     )
-
-    assert isinstance(runtime.provider, RecordingProvider)
-    runtime.engine.dispose()
+    try:
+        assert isinstance(runtime.provider, KeyWatchingProvider)
+        assert isinstance(runtime.provider._inner, RecordingProvider)
+        assert runtime.provider._health is runtime.key_health
+    finally:
+        runtime.engine.dispose()

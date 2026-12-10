@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from jobagent.core.preference import JobPreference
 from jobagent.services import jobs as jobs_service
+from jobagent.services.capabilities import Capabilities, KeyHealth
 from jobagent.services.status import IngestStatus
 
 
@@ -242,4 +243,33 @@ def status_out(status: IngestStatus) -> IngestStatusOut:
         last_success_at=status.last_success_at,
         parser_alert=status.parser_alert,
         needs_reauth=status.needs_reauth,
+    )
+
+
+class FeatureOut(Model):
+    id: str
+    status: str  # available | degraded | unavailable
+    missing: list[str]
+    detail: str
+
+
+class CapabilitiesOut(Model):
+    features: list[FeatureOut]
+    # False while the main model cannot be called: the home page says "LLM features are off".
+    llm_enabled: bool
+    # Last known state of each API key variable that is set: ok | rejected | unreachable |
+    # unknown_model. Empty until an online check ran or a real call tested the key.
+    keys: dict[str, str]
+    keys_checked_at: datetime | None
+
+
+def capabilities_out(caps: Capabilities, health: KeyHealth) -> CapabilitiesOut:
+    return CapabilitiesOut(
+        features=[
+            FeatureOut(id=f.id, status=f.status, missing=list(f.missing), detail=f.detail)
+            for f in caps.features
+        ],
+        llm_enabled=caps.llm_enabled,
+        keys=dict(health.status),
+        keys_checked_at=health.checked_at,
     )
