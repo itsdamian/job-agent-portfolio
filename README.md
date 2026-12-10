@@ -35,7 +35,7 @@
 | `postgres` | PostgreSQL 17 + pgvector 0.8.7，全文檢索用 `simple` 設定加 jieba 斷詞 |
 | `embedder` | 獨立的 FastAPI 容器，跑 BGE-M3（CPU），模型放在 volume |
 | Langfuse | `observability` profile 才會啟動，用 OTel 接收 trace |
-| LLM | Anthropic（主要 `claude-opus-5-5`、小任務 `claude-haiku-5-5`），評審模型可設為 OpenAI |
+| LLM | Anthropic（主要 `claude-sonnet-5-5`、小任務 `claude-haiku-5-5`），評審模型可設為 OpenAI |
 
 模組之間的依賴方向由 import-linter 強制檢查（16 條 contract）。
 

@@ -209,7 +209,7 @@ def test_check_keys_online_asks_only_about_keys_that_are_set_and_used(monkeypatc
     results = cap.check_keys_online(with_key())
 
     assert results == {"ANTHROPIC_API_KEY": "rejected"}
-    assert asked == [(KEY, "claude-opus-5-5")]  # one cheap lookup, with the first Claude model
+    assert asked == [(KEY, with_key().main_model)]  # one cheap lookup, with the main model
     assert cap.rejected_keys(results) == frozenset({"ANTHROPIC_API_KEY"})
     assert cap.check_keys_online(llm()) == {}
 

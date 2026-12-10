@@ -63,7 +63,8 @@ class LLMSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore")
 
     # Parsing, fit assessment and resume generation.
-    main_model: NonEmptyStr = "claude-opus-5-5"
+    # Sonnet by default: a fork pays for every run. Opus is a one-variable switch away.
+    main_model: NonEmptyStr = "claude-sonnet-5-5"
     # Many small jobs: screening reasons, alert fallback parsing.
     small_model: NonEmptyStr = "claude-haiku-5-5"
     # claim_supported judge; must differ from the generating model (D2). Unset = the judge

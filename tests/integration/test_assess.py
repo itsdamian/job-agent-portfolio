@@ -165,7 +165,7 @@ def test_assessment_is_stored_with_a_reasoned_match_per_requirement(db_url, engi
     assert assessment["overall_score"] == result.overall_score
     assert assessment["recommendation"] == result.recommendation
     assert assessment["recruiter_summary"] == result.summary
-    assert assessment["model"] == "claude-opus-5-5"
+    assert assessment["model"] == LLMSettings().main_model
     assert assessment["prompt_version"] == result.prompt_version
     # seed roles: python 55 months (4.6 y), kubernetes 33 months (2.8 y), all roles 88 months
     assert (assessment["total_years"], assessment["recent_years"]) == (
@@ -312,7 +312,7 @@ def test_every_model_call_of_an_assessment_is_recorded_against_its_posting(db_ur
         ).all()
     assert {r.purpose for r in rows} == {"Judgements", "Summary"}
     assert all(r.posting_id == posting_id and r.status == "ok" for r in rows)
-    assert all(r.model == "claude-opus-5-5" and r.cost_usd > 0 for r in rows)
+    assert all(r.model == LLMSettings().main_model and r.cost_usd > 0 for r in rows)
     assert all(r.input_tokens == 1 and len(r.prompt_label) == 12 for r in rows)
 
 

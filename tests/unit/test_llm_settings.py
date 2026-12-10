@@ -25,7 +25,7 @@ def clean_env(monkeypatch):
 def test_defaults_follow_plan_d2():
     settings = load_llm_settings()
 
-    assert settings.main_model == "claude-opus-5-5"
+    assert settings.main_model == "claude-sonnet-5-5"
     assert settings.small_model == "claude-haiku-5-5"
     assert settings.judge_model is None
     assert settings.anthropic_api_key is None
