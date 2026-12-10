@@ -4,6 +4,7 @@ No .env file is loaded and no host-specific default (localhost, absolute paths)
 is baked in, so the same code runs locally and on a cloud host.
 """
 
+import json
 import re
 from pathlib import Path
 from typing import Annotated, Literal
@@ -73,6 +74,23 @@ class LLMSettings(BaseSettings):
     llm_timeout: float = Field(default=300.0, gt=0, le=1800)
     # Version-controlled prompt files (prompts/*.md); the image must carry them (plan D2).
     prompts_dir: Path = Path("prompts")
+    # JSON {"model-id": {"input": 3, "output": 15}}, USD per million tokens. Replaces the
+    # built-in price of those models, for when the published prices change.
+    price_overrides: Annotated[dict[str, dict[str, float]], NoDecode] | None = None
+
+    @field_validator("price_overrides", mode="before")
+    @classmethod
+    def _price_overrides_json(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                raise ValueError(
+                    'must be a JSON object such as {"model": {"input": 3, "output": 15}}'
+                ) from None
+        return value
 
     @field_validator("prompts_dir", mode="before")
     @classmethod

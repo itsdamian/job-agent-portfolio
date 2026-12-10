@@ -8,6 +8,7 @@ VARS = (
     "JOBAGENT_SMALL_MODEL",
     "JOBAGENT_JUDGE_MODEL",
     "JOBAGENT_LLM_TIMEOUT",
+    "JOBAGENT_PRICE_OVERRIDES",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
 )
@@ -89,3 +90,27 @@ def test_bad_timeout_is_rejected_with_the_variable_name(monkeypatch, value):
 
     with pytest.raises(SettingsError, match="JOBAGENT_LLM_TIMEOUT"):
         load_llm_settings()
+
+
+def test_price_overrides_are_unset_by_default_and_blank_means_unset(monkeypatch):
+    assert load_llm_settings().price_overrides is None
+    monkeypatch.setenv("JOBAGENT_PRICE_OVERRIDES", "  ")  # compose turns an unset ${VAR} into ""
+    assert load_llm_settings().price_overrides is None
+
+
+def test_price_overrides_come_from_a_json_variable(monkeypatch):
+    monkeypatch.setenv(
+        "JOBAGENT_PRICE_OVERRIDES", '{"claude-sonnet-5-5": {"input": 3, "output": 15}}'
+    )
+
+    assert load_llm_settings().price_overrides == {"claude-sonnet-5-5": {"input": 3, "output": 15}}
+
+
+def test_price_overrides_that_are_not_json_are_refused_without_echoing_the_value(monkeypatch):
+    monkeypatch.setenv("JOBAGENT_PRICE_OVERRIDES", "not-json-SECRETMARK")
+
+    with pytest.raises(SettingsError) as exc_info:
+        load_llm_settings()
+
+    assert "JOBAGENT_PRICE_OVERRIDES" in str(exc_info.value)
+    assert "SECRETMARK" not in str(exc_info.value)
