@@ -28,9 +28,9 @@ def engine(db_url):
     engine = make_engine(db_url)
     yield engine
     with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER USER"))
         conn.execute(text("TRUNCATE job_posting CASCADE"))
-        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER USER"))
     engine.dispose()
 
 
@@ -138,9 +138,10 @@ def test_an_approved_snapshot_must_be_complete(engine, missing):
     statement = (
         "UPDATE resume_version SET " + ", ".join(assignments) + f", {missing} = NULL WHERE id = :i"
     )
-    with pytest.raises(IntegrityError) as caught, engine.begin() as conn:
+    with pytest.raises(DBAPIError) as caught, engine.begin() as conn:
         conn.execute(text(statement), {"i": rid})
-    assert "ck_resume_version_approved_complete" in str(caught.value)
+    # the trigger names it first; the CHECK is the second line of defence
+    assert "without its record" in str(caught.value)
 
 
 def test_only_known_statuses_are_allowed(engine):
@@ -187,3 +188,31 @@ def test_upgrade_keeps_old_approved_rows_and_downgrade_removes_the_guard(postgre
             )
         }
     assert "status" not in cols and "source_record" not in cols
+
+
+def test_truncate_cannot_remove_approved_snapshots(engine, approved):
+    for statement in ("TRUNCATE resume_version CASCADE", "TRUNCATE job_posting CASCADE"):
+        with pytest.raises(DBAPIError) as caught, engine.begin() as conn:
+            conn.execute(text(statement))
+        assert "cannot be truncated" in str(caught.value)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM resume_version")).scalar_one() == 1
+
+
+def test_truncate_is_fine_while_only_drafts_exist(engine):
+    with engine.begin() as conn:
+        draft(conn, posting(conn))
+        conn.execute(text("TRUNCATE resume_version CASCADE"))
+
+
+def test_a_draft_cannot_be_flipped_to_approved_without_a_snapshot_record(engine):
+    with engine.begin() as conn:
+        rid = draft(conn, posting(conn))
+    with pytest.raises(DBAPIError) as caught, engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE resume_version SET status = 'approved', approved_at = now() WHERE id = :i"
+            ),
+            {"i": rid},
+        )
+    assert "without its record" in str(caught.value)

@@ -11,7 +11,7 @@ only content that passed every validator and fits the page can be approved.
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -195,6 +195,8 @@ def _run_from_state(
     status = values.get("status", "working")
     if paused:
         status = "awaiting_approval"
+    elif state.next == ("freeze",):
+        status = "approving"  # approved by the person, the snapshot not made yet (retry approve)
     content = values.get("content")
     return ResumeRun(
         resume_id=resume_id,
@@ -344,6 +346,12 @@ def act_on_resume(
     thread = row.graph_thread_id or f"resume-{resume_id}"
     config = {"configurable": {"thread_id": thread}}
     deps = _deps(settings, llm_settings, provider, library, engine)
+    deps = replace(
+        deps,
+        finalize=_finalizer(
+            settings, llm_settings, engine, row, deps.prompt.trace_label, now,
+        ),
+    )  # fmt: skip
     answer: dict[str, Any] = {"action": action}
     if content is not None:
         answer["content"] = dict(content)
@@ -354,12 +362,21 @@ def act_on_resume(
         with _saver(settings) as saver, for_posting(row.posting_id):
             graph = build_resume_graph(deps, saver)
             before = graph.get_state(config)
-            if before.next != ("approve",):
+            if before.next == ("freeze",):
+                # an earlier approval failed while making the snapshot: try that step again
+                if action != "approve":
+                    raise ResumeError(
+                        "the last approval did not finish; approve again to retry it "
+                        "(edit and rewrite are not possible until it is done)"
+                    )
+                graph.invoke(None, config)
+            elif before.next != ("approve",):
                 raise ResumeError(
                     "this resume is not waiting for a decision "
                     f"({before.values.get('status', 'unknown')}); generate a new one"
                 )
-            graph.invoke(answer_command(answer), config)
+            else:
+                graph.invoke(answer_command(answer), config)
             state = graph.get_state(config)
             run = _run_from_state(
                 resume_id, row.posting_id, state, _cost(engine, row.posting_id, row.created_at)
@@ -370,69 +387,46 @@ def act_on_resume(
     if run.status != "approved":
         _persist(engine, run)
         return run
-    return _freeze(
-        settings,
-        llm_settings,
-        engine,
-        row.posting_id,
-        resume_id,
-        state,
-        run,
-        deps.prompt.trace_label,
-        now,
-    )
+    snap = state.values["snapshot"]
+    return replace(run, can_approve=True, snapshot=Snapshot(**snap) if snap else None)
 
 
-def _freeze(
+def _finalizer(
     settings: Settings,
     llm_settings: LLMSettings,
     engine: Engine,
-    posting_id: int,
-    resume_id: int,
-    state: Any,
-    run: ResumeRun,
+    row: repo.ResumeRow,
     prompt_label: str,
     now: datetime | None,
-) -> ResumeRun:
-    """Render the approved content one last time and make the snapshot from exactly that."""
-    assert run.content is not None
-    values = state.values
-    rendered = render_pdf(run.content, font_dir=settings.font_dir, binary=settings.typst_bin)
-    if not rendered.report.ok:
-        raise ResumeError(
-            "the approved content no longer fits the page: " + "; ".join(rendered.report.problems)
-        )
-    items = {k: ExperienceItem.model_validate(v) for k, v in values["items"].items()}
-    with engine.connect() as conn:
-        posting = jd_repo.get_posting(conn, posting_id)
-    snapshot = approve_snapshot(
-        engine,
-        settings.data_dir,
-        resume_id=resume_id,
-        content=run.content,
-        pdf=rendered.pdf,
-        docx=render_docx(run.content),
-        items=items,
-        jd_text=posting.jd_text if posting else None,
-        model=llm_settings.main_model,
-        prompt_label=prompt_label,
-        findings=list(run.findings),
-        cost_usd=run.cost_usd,
-        now=now or datetime.now(UTC),
-    )
-    return ResumeRun(
-        run.resume_id,
-        run.posting_id,
-        "approved",
-        run.content,
-        run.findings,
-        run.layout,
-        True,
-        None,
-        None,
-        run.cost_usd,
-        snapshot,
-    )
+):
+    """What the graph calls at the freeze step: render the approved content one last time and make
+    the snapshot from exactly that. Anything it cannot do raises, and the step can be retried."""
+
+    def finalize(content: ResumeContent, items_data: dict[str, Any]) -> dict[str, Any]:
+        rendered = render_pdf(content, font_dir=settings.font_dir, binary=settings.typst_bin)
+        if not rendered.report.ok:
+            raise ResumeError(
+                "the approved content no longer fits the page: "
+                + "; ".join(rendered.report.problems)
+            )
+        items = {k: ExperienceItem.model_validate(v) for k, v in items_data.items()}
+        with engine.connect() as conn:
+            posting = jd_repo.get_posting(conn, row.posting_id)
+            cost = llm_call_repo.cost_for_posting_since(conn, row.posting_id, row.created_at)
+            findings = (repo.get(conn, row.id).validation or {}).get("findings", [])
+        snap = approve_snapshot(
+            engine, settings.data_dir, resume_id=row.id, content=content,
+            pdf=rendered.pdf, docx=render_docx(content), items=items,
+            jd_text=posting.jd_text if posting else None, model=llm_settings.main_model,
+            prompt_label=prompt_label, findings=findings, cost_usd=cost,
+            now=now or datetime.now(UTC),
+        )  # fmt: skip
+        return {
+            "resume_id": snap.resume_id, "pdf_path": snap.pdf_path, "docx_key": snap.docx_key,
+            "pdf_sha256": snap.pdf_sha256, "docx_sha256": snap.docx_sha256,
+        }  # fmt: skip
+
+    return finalize
 
 
 def current_run(settings: Settings, engine: Engine, resume_id: int) -> ResumeRun:

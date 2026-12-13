@@ -114,3 +114,9 @@ def test_without_the_fonts_the_report_says_so():
     out = render_pdf(resume(6, 6), font_dir=empty)
     assert not out.report.ok
     assert out.report.missing_fonts or out.report.missing_glyphs
+
+
+def test_the_minimum_body_size_is_ten_points():
+    assert MIN_BODY_PT == 10.0
+    with pytest.raises(ValueError):
+        render_pdf(resume(), font_dir=FONT_DIR, body_pt=9.9)

@@ -68,9 +68,9 @@ def engine(db_url):
     engine = make_engine(db_url)
     yield engine
     with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER USER"))
         conn.execute(text("TRUNCATE job_posting CASCADE"))
-        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER USER"))
     engine.dispose()
 
 
@@ -262,3 +262,13 @@ def test_a_snapshot_changed_on_disk_stops_the_export_before_any_byte_is_sent(
     (snapshot_dir(tmp_path, second) / "resume.pdf").write_bytes(b"%PDF-1.7 tampered")
     with pytest.raises(SnapshotError, match="changed after approval"):
         export_zip(engine, tmp_path)
+
+
+def test_an_existing_snapshot_folder_of_an_approved_row_is_never_replaced(
+    engine, posting, tmp_path
+):
+    rid = new_draft(engine, posting)
+    approve(engine, tmp_path, rid)
+    with pytest.raises(SnapshotError):
+        approve(engine, tmp_path, rid)
+    assert (snapshot_dir(tmp_path, rid) / "resume.pdf").read_bytes() == PDF

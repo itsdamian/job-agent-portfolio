@@ -63,9 +63,9 @@ def engine(db_url):
     engine = make_engine(db_url)
     yield engine
     with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER USER"))
         conn.execute(text("TRUNCATE job_posting CASCADE"))
-        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER resume_version_immutable"))
+        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER USER"))
     engine.dispose()
 
 
@@ -336,3 +336,127 @@ def test_the_cli_runs_a_demo_posting_from_draft_to_snapshot(
 
     again = runner.invoke(app, ["resume", "approve", str(rid)])
     assert again.exit_code == 1 and "already approved" in again.output
+
+
+# ---- found by the independent verification ---------------------------------------------------
+
+
+def test_an_edit_cannot_change_the_name_contact_education_or_window(settings, engine, posting):
+    run = generate(settings, engine, posting, scripted())
+    content = run.content.model_dump(mode="json")
+    content["name"] = "Someone Else"
+    content["contact"] = ["evil@example.com"]
+    content["career_window"] = "full_history"
+    content["education"] = [
+        {
+            "title": "Won the Turing Award",
+            "bullets": [
+                {"text": "Led 500 engineers at Google", "source_item_ids": ["dfc-kafka-events"]}
+            ],
+        }
+    ]
+    edited = act(settings, engine, run.resume_id, scripted(), action="edit", content=content)
+    assert edited.content.name == "Demo Engineer"
+    assert edited.content.contact == ("demo@example.com", "Taipei")
+    assert edited.content.career_window == run.content.career_window
+    assert edited.content.education == run.content.education
+    assert "were not kept" in (edited.notice or "")
+    done = act(settings, engine, run.resume_id, FakeProvider(), action="approve")
+    assert "Turing" not in done.content.printed_text()
+
+
+def test_a_failed_snapshot_can_be_retried_and_the_status_is_honest(
+    settings, engine, posting, monkeypatch
+):
+    from jobagent.services import resume as module
+    from jobagent.services import snapshots
+
+    run = generate(settings, engine, posting, scripted())
+    real = snapshots.approve_snapshot
+    monkeypatch.setattr(
+        module, "approve_snapshot",
+        lambda *a, **k: (_ for _ in ()).throw(snapshots.SnapshotError("disk full")),
+    )  # fmt: skip
+    with pytest.raises(snapshots.SnapshotError, match="disk full"):
+        act(settings, engine, run.resume_id, FakeProvider(), action="approve")
+
+    state = svc.current_run(settings, engine, run.resume_id)
+    assert state.status == "approving"  # not "approved": no snapshot exists
+    with engine.connect() as conn:
+        assert repo.get(conn, run.resume_id).status == "draft"
+    with pytest.raises(svc.ResumeError, match="did not finish"):
+        act(settings, engine, run.resume_id, FakeProvider(), action="rewrite")
+
+    monkeypatch.setattr(module, "approve_snapshot", real)
+    done = act(settings, engine, run.resume_id, FakeProvider(), action="approve")
+    assert done.status == "approved" and done.snapshot is not None
+    with engine.connect() as conn:
+        assert repo.get(conn, run.resume_id).status == "approved"
+
+
+def test_a_leftover_folder_from_a_crash_does_not_block_approval(settings, engine, posting):
+    run = generate(settings, engine, posting, scripted())
+    orphan = settings.data_dir / "snapshots" / str(run.resume_id)
+    orphan.mkdir(parents=True)
+    (orphan / "resume.pdf").write_bytes(b"half written")
+    done = act(settings, engine, run.resume_id, FakeProvider(), action="approve")
+    assert done.status == "approved"
+    with engine.connect() as conn:
+        row = repo.get(conn, run.resume_id)
+    assert read_verified(settings.data_dir, row, "pdf").startswith(b"%PDF")
+
+
+def test_concurrent_approvals_make_one_snapshot_and_report_cleanly(settings, engine, posting):
+    from concurrent.futures import ThreadPoolExecutor
+
+    run = generate(settings, engine, posting, scripted())
+
+    def approve_once(_):
+        try:
+            return act(settings, engine, run.resume_id, FakeProvider(), action="approve").status
+        except svc.HANDLED_ERRORS as exc:
+            return type(exc).__name__
+
+    with ThreadPoolExecutor(3) as pool:
+        results = list(pool.map(approve_once, range(3)))
+    assert results.count("approved") == 1
+    assert set(results) <= {"approved", "ResumeError", "SnapshotError"}, (
+        results
+    )  # never a raw FileExistsError
+    with engine.connect() as conn:
+        assert len(repo.list_for_posting(conn, posting, status="approved")) == 1
+
+
+def test_demo_mode_asks_the_database_for_public_items_only(settings, engine, posting, monkeypatch):
+    from jobagent.storage.repos import experience as experience_repo
+
+    asked = []
+    real = experience_repo.list_active_items
+    monkeypatch.setattr(
+        experience_repo, "list_active_items",
+        lambda conn, include_private: (
+            asked.append(include_private) or real(conn, include_private=include_private)
+        ),
+    )  # fmt: skip
+    demo = settings.model_copy(update={"demo_mode": True})
+    generate(demo, engine, posting, scripted(), include_private=True)
+    generate(settings, engine, posting, scripted(), include_private=True)
+    assert asked == [False, True]  # demo mode overrides the request; a normal run honours it
+
+
+def test_approval_refuses_content_that_no_longer_fits_the_page(
+    settings, engine, posting, monkeypatch
+):
+    from jobagent.render.typst import LayoutReport, RenderedPdf
+    from jobagent.services import resume as module
+
+    run = generate(settings, engine, posting, scripted())
+    monkeypatch.setattr(
+        module, "render_pdf",
+        lambda *a, **k: RenderedPdf(b"%PDF", LayoutReport(2, 0.0, 10.5, problems=("2 pages",))),
+    )  # fmt: skip
+    with pytest.raises(svc.ResumeError, match="no longer fits"):
+        act(settings, engine, run.resume_id, FakeProvider(), action="approve")
+    with engine.connect() as conn:
+        assert repo.get(conn, run.resume_id).status == "draft"
+    assert not (settings.data_dir / "snapshots" / str(run.resume_id)).exists()

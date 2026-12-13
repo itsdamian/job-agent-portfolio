@@ -86,6 +86,10 @@ class ResumeDeps:
     render: Render
     effort: Effort | None = "medium"
     max_tokens: int = MAX_TOKENS
+    # Called once with the approved content and the items it was validated against; it makes the
+    # snapshot and returns what to remember about it. If it raises, the run stays at the freeze
+    # step and the approval can be retried (nothing is half-approved).
+    finalize: Callable[[ResumeContent, dict[str, Any]], dict[str, Any]] | None = None
 
 
 class ResumeState(TypedDict, total=False):
@@ -110,6 +114,7 @@ class ResumeState(TypedDict, total=False):
     approvable: bool
     notice: str | None
     approved_hash: str | None
+    snapshot: dict[str, Any] | None
 
 
 def dump_item(item: ExperienceItem) -> dict[str, Any]:
@@ -152,6 +157,7 @@ def initial_state(
         approvable=False,
         notice=None,
         approved_hash=None,
+        snapshot=None,
     )
 
 
@@ -428,12 +434,8 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                 )
             content = ResumeContent.model_validate(state["content"])
             return Command(
-                update={
-                    "status": "approved",
-                    "approvable": True,
-                    "approved_hash": content.content_hash(),
-                },
-                goto=END,
+                update={"approvable": True, "approved_hash": content.content_hash()},
+                goto="freeze",
             )
         if action == "edit":
             try:
@@ -448,7 +450,8 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
             return Command(
                 update={
                     **base,
-                    "content": edited.model_dump(mode="json"),
+                    "content": _pinned(edited, state).model_dump(mode="json"),
+                    "notice": _pin_notice(edited, state),
                     "mode": "edit",
                     "layout": None,
                 },
@@ -475,6 +478,15 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
             goto="approve",
         )
 
+    def freeze(state: ResumeState) -> dict[str, Any]:
+        """Make the snapshot from exactly the content that was approved. Raises if it cannot; the
+        run then stays here and the approval is retried, it is never half done."""
+        content = ResumeContent.model_validate(state["content"])
+        if content.content_hash() != state.get("approved_hash"):
+            raise RuntimeError("the content changed between approval and the snapshot")
+        info = deps.finalize(content, state["items"]) if deps.finalize is not None else {}
+        return {"status": "approved", "snapshot": info}
+
     graph = StateGraph(ResumeState)
     graph.add_node("select", select)
     graph.add_node("draft", draft)
@@ -484,7 +496,9 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
     graph.add_node("render", render)
     graph.add_node("layout", layout_node)
     graph.add_node("give_up_layout", give_up_layout)
-    graph.add_node("approve", approve, destinations=("approve", "validate", "draft", END))
+    graph.add_node("approve", approve, destinations=("approve", "validate", "draft", "freeze"))
+    graph.add_node("freeze", freeze)
+    graph.add_edge("freeze", END)
 
     graph.add_edge(START, "select")
     graph.add_conditional_edges(
@@ -535,3 +549,27 @@ def read_state(checkpointer: Any, thread_id: str) -> Any:
     )
     graph = build_resume_graph(deps, checkpointer)
     return graph.get_state({"configurable": {"thread_id": thread_id}})
+
+
+def _pinned(edited: ResumeContent, state: ResumeState) -> ResumeContent:
+    """An edit may change what the experience says, not who the resume is about: the name, the
+    contact lines, the education and the career window come from the profile and the data."""
+    profile = state["profile"]
+    return edited.model_copy(
+        update={
+            "name": profile["name"],
+            "contact": tuple(profile.get("contact", ())),
+            "education": tuple(ResumeEntry.model_validate(e) for e in state.get("education", [])),
+            "career_window": state["career_window"],
+        }
+    )
+
+
+def _pin_notice(edited: ResumeContent, state: ResumeState) -> str | None:
+    pinned = _pinned(edited, state)
+    if pinned == edited:
+        return None
+    return (
+        "the name, contact lines, education and career window come from your profile and "
+        "experience data; your changes to them were not kept"
+    )

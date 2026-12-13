@@ -23,6 +23,15 @@ depends_on: str | Sequence[str] | None = None
 _GUARD = """
 CREATE FUNCTION resume_version_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.status = 'approved' AND OLD.status = 'draft' THEN
+        -- a draft becomes a snapshot only with everything a snapshot consists of
+        IF NEW.content IS NULL OR NEW.source_record IS NULL OR NEW.approved_at IS NULL
+           OR NEW.pdf_path IS NULL OR NEW.docx_key IS NULL
+           OR NEW.pdf_sha256 IS NULL OR NEW.docx_sha256 IS NULL THEN
+            RAISE EXCEPTION 'resume_version % cannot be approved without its record', OLD.id
+                USING ERRCODE = 'restrict_violation';
+        END IF;
+    END IF;
     IF OLD.status = 'approved' THEN
         RAISE EXCEPTION
             'resume_version % is an approved snapshot and cannot be % (regenerate for a new one)',
@@ -33,6 +42,19 @@ BEGIN
         RETURN OLD;
     END IF;
     RETURN NEW;
+END
+$$
+"""
+
+
+_TRUNCATE_GUARD = """
+CREATE FUNCTION resume_version_truncate_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM resume_version WHERE status = 'approved') THEN
+        RAISE EXCEPTION 'resume_version holds approved snapshots and cannot be truncated'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NULL;
 END
 $$
 """
@@ -72,9 +94,16 @@ def upgrade() -> None:
         "CREATE TRIGGER resume_version_immutable BEFORE UPDATE OR DELETE ON resume_version "
         "FOR EACH ROW EXECUTE FUNCTION resume_version_guard()"
     )
+    op.execute(_TRUNCATE_GUARD)
+    op.execute(
+        "CREATE TRIGGER resume_version_no_truncate BEFORE TRUNCATE ON resume_version "
+        "FOR EACH STATEMENT EXECUTE FUNCTION resume_version_truncate_guard()"
+    )
 
 
 def downgrade() -> None:
+    op.execute("DROP TRIGGER resume_version_no_truncate ON resume_version")
+    op.execute("DROP FUNCTION resume_version_truncate_guard()")
     op.execute("DROP TRIGGER resume_version_immutable ON resume_version")
     op.execute("DROP FUNCTION resume_version_guard()")
     op.drop_index("ix_resume_version_posting_status", table_name="resume_version")

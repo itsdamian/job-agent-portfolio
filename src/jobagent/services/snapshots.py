@@ -22,7 +22,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from jobagent.agents.resume import dump_item
 from jobagent.core.experience import ExperienceItem
@@ -32,6 +32,7 @@ from jobagent.storage.repos import resume as repo
 from jobagent.storage.repos.resume import ResumeRow
 
 SCHEMA_VERSION = 1
+LOCK_KEY = 0x6A617373  # advisory lock namespace for snapshot approval
 PDF_NAME = "resume.pdf"
 DOCX_NAME = "resume.docx"
 SOURCE_NAME = "source.json"
@@ -144,6 +145,34 @@ def approve_snapshot(
     """Freeze a draft: write its three files, then mark the row approved. Either both happen or
     neither stays: a failure after the files are written removes them again."""
     now = now or datetime.now(UTC)
+    # One approval of a given draft at a time (a second caller waits, then finds it approved).
+    with engine.connect() as lock:
+        lock.execute(text("SELECT pg_advisory_lock(:k, :i)"), {"k": LOCK_KEY, "i": resume_id})
+        try:
+            return _approve_locked(
+                engine,
+                data_dir,
+                now,
+                resume_id,
+                content,
+                pdf,
+                docx,
+                items,
+                jd_text,
+                model,
+                prompt_label,
+                findings,
+                cost_usd,
+            )
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(:k, :i)"), {"k": LOCK_KEY, "i": resume_id})
+
+
+def _approve_locked(
+    engine: Engine, data_dir: Path, now: datetime, resume_id: int, content: ResumeContent,
+    pdf: bytes, docx: bytes, items: Mapping[str, ExperienceItem], jd_text: str | None, model: str,
+    prompt_label: str, findings: Sequence[Finding | Mapping[str, Any]], cost_usd: Decimal,
+) -> Snapshot:  # fmt: skip
     with engine.connect() as conn:
         row = repo.get(conn, resume_id)
     if row is None:
@@ -153,22 +182,14 @@ def approve_snapshot(
 
     pdf_sha, docx_sha = sha256_hex(pdf), sha256_hex(docx)
     record = build_source_record(
-        resume_id=resume_id,
-        posting_id=row.posting_id,
-        content=content,
-        items=items,
-        jd_text=jd_text,
-        model=model,
-        prompt_label=prompt_label,
-        findings=findings,
-        cost_usd=cost_usd,
-        pdf_sha256=pdf_sha,
-        docx_sha256=docx_sha,
-        generated_at=now,
-    )
+        resume_id=resume_id, posting_id=row.posting_id, content=content, items=items,
+        jd_text=jd_text, model=model, prompt_label=prompt_label, findings=findings,
+        cost_usd=cost_usd, pdf_sha256=pdf_sha, docx_sha256=docx_sha, generated_at=now,
+    )  # fmt: skip
     folder = snapshot_dir(data_dir, resume_id)
-    if folder.exists():
-        raise SnapshotError(f"{folder} already exists; refusing to overwrite a snapshot")
+    # The row is still a draft, so a folder here is left over from a run that died after writing
+    # files and before marking the row: it belongs to nobody and is replaced.
+    shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     try:
         _write(folder / PDF_NAME, pdf)
@@ -179,31 +200,22 @@ def approve_snapshot(
         ]
         with engine.begin() as conn:
             done = repo.approve(
-                conn,
-                resume_id,
-                content=content.model_dump(mode="json"),
-                bullets=bullets,
-                validation={"findings": record["validation"]},
-                source_record=record,
+                conn, resume_id,
+                content=content.model_dump(mode="json"), bullets=bullets,
+                validation={"findings": record["validation"]}, source_record=record,
                 pdf_path=f"snapshots/{resume_id}/{PDF_NAME}",
                 docx_key=f"snapshots/{resume_id}/{DOCX_NAME}",
-                pdf_sha256=pdf_sha,
-                docx_sha256=docx_sha,
-                cost_usd=cost_usd,
-                approved_at=now,
-            )
+                pdf_sha256=pdf_sha, docx_sha256=docx_sha, cost_usd=cost_usd, approved_at=now,
+            )  # fmt: skip
             if not done:
                 raise SnapshotError(f"resume version {resume_id} is no longer a draft")
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return Snapshot(
-        resume_id,
-        f"snapshots/{resume_id}/{PDF_NAME}",
-        f"snapshots/{resume_id}/{DOCX_NAME}",
-        pdf_sha,
-        docx_sha,
-    )
+        resume_id, f"snapshots/{resume_id}/{PDF_NAME}", f"snapshots/{resume_id}/{DOCX_NAME}",
+        pdf_sha, docx_sha,
+    )  # fmt: skip
 
 
 def read_verified(data_dir: Path, row: ResumeRow, which: str) -> bytes:

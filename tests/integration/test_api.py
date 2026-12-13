@@ -46,8 +46,10 @@ def engine(db_url):
     engine = make_engine(db_url)
     yield engine
     with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE resume_version DISABLE TRIGGER USER"))
         conn.execute(text("TRUNCATE ingest_run CASCADE"))
         conn.execute(text("TRUNCATE job_posting, alert_email CASCADE"))
+        conn.execute(text("ALTER TABLE resume_version ENABLE TRIGGER USER"))
         conn.execute(text("DELETE FROM job_preference"))
     engine.dispose()
 
