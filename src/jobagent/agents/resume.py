@@ -48,6 +48,11 @@ START_ENTRIES = 4
 ENTRIES_STEP = 1
 MAX_TOKENS = 8000
 
+_OUT_OF_MONEY = (
+    "stopped: this run used up the money reserved for it; "
+    "raise JOBAGENT_DAILY_LLM_BUDGET_USD or try again later"
+)
+
 Status = Literal["working", "awaiting_approval", "approved", "failed"]
 
 Validate = Callable[[ResumeDraft, SourceItems, Context], list[Finding]]
@@ -91,6 +96,9 @@ class ResumeDeps:
     # snapshot and returns what to remember about it. If it raises, the run stays at the freeze
     # step and the approval can be retried (nothing is half-approved).
     finalize: Callable[[ResumeContent, dict[str, Any]], dict[str, Any]] | None = None
+    # Asked before every model call round (a draft, a validation): False stops the run, so what a
+    # run spends cannot pass what was reserved for it. None: no limit (a person at the terminal).
+    within_budget: Callable[[], bool] | None = None
 
 
 class ResumeState(TypedDict, total=False):
@@ -264,6 +272,8 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
 
     def draft(state: ResumeState) -> dict[str, Any]:
         """Ask the model for the content, or fail the run when it cannot answer."""
+        if deps.within_budget is not None and not deps.within_budget():
+            return {"status": "failed", "failure": _OUT_OF_MONEY}
         items = state["items"]
         shown_ids = state["ranked_ids"][: max(state["entries"] * 6, 12)]
         extra: list[str] = []  # what went wrong with an earlier try of this same draft
@@ -327,6 +337,19 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
         return {"status": "failed", "failure": problem}
 
     def validate(state: ResumeState) -> dict[str, Any]:
+        if deps.within_budget is not None and not deps.within_budget():
+            if state["mode"] == "edit":  # the person's draft stays; they can try again later
+                return {
+                    "findings": [
+                        {
+                            "validator": "budget",
+                            "bullet_index": None,
+                            "level": "block",
+                            "message": _OUT_OF_MONEY,
+                        }  # fmt: skip
+                    ]
+                }
+            return {"status": "failed", "failure": _OUT_OF_MONEY}
         content = ResumeContent.model_validate(state["content"])
         findings = deps.validate(content.to_draft(), _items(state), _context(state))
         return {"findings": _finding_dicts(findings)}

@@ -368,3 +368,41 @@ def test_an_unknown_action_changes_nothing():
     h.start()
     h.resume(action="shrug")
     assert h.paused and h.state().values["status"] != "approved"
+
+
+def test_a_run_stops_when_it_has_used_the_money_reserved_for_it():
+    h = Harness()
+    h.model.register(draft())
+    allowed = iter([True, False])  # the first draft may run; the next round may not
+    h.graph = build_resume_graph(
+        ResumeDeps(
+            provider=h.model, prompt=PROMPT, model="claude-sonnet-5-5",
+            validate=lambda d, i, c: [block("bad")], render=lambda c: report(),
+            within_budget=lambda: next(allowed, False),
+        ),
+        InMemorySaver(),
+    )  # fmt: skip
+    h.start()
+    values = h.state().values
+    assert values["status"] == "failed" and "used up the money" in values["failure"]
+    assert len(h.model.calls) == 1
+
+
+def test_an_edit_that_runs_out_of_money_keeps_the_draft_and_cannot_be_approved():
+    h = Harness()
+    h.model.register(draft())
+    h.start()
+    ok = {"value": True}
+    h.graph = build_resume_graph(
+        ResumeDeps(
+            provider=h.model, prompt=PROMPT, model="claude-sonnet-5-5",
+            validate=lambda d, i, c: [], render=lambda c: report(),
+            within_budget=lambda: ok["value"],
+        ),
+        h.graph.checkpointer,
+    )  # fmt: skip
+    ok["value"] = False
+    h.resume(action="edit", content=edited("Cut the import to 12 minutes"))
+    assert h.paused
+    payload = h.state().tasks[0].interrupts[0].value
+    assert payload["can_approve"] is False and payload["findings"][0]["validator"] == "budget"

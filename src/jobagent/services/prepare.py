@@ -8,6 +8,8 @@ posting cannot both start a run. The reserved money is always released when the 
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -148,7 +150,11 @@ def remaining_steps(engine: Engine, posting_id: int) -> list[str]:
 
 
 def estimate(llm: LLMSettings, steps: list[str]) -> Decimal:
-    names = {n for s in steps for n in _BUDGET_STEPS[s]}
+    return estimate_names(llm, {n for s in steps for n in _BUDGET_STEPS[s]})
+
+
+def estimate_names(llm: LLMSettings, names: set[str]) -> Decimal:
+    """Worst-case USD of the named budget steps (see ``budget.PROVISIONAL_STEPS``)."""
     chosen = tuple(s for s in budget.PROVISIONAL_STEPS if s.name in names)
     return budget.estimate_prepare(PriceTable.with_overrides(llm.price_overrides), llm, chosen)
 
@@ -183,6 +189,9 @@ def _begin_locked(
     jd_text: str | None,
     now: datetime,
 ) -> PrepareStatus:
+    if status(engine, posting_id, now=now).state == "running":
+        # checked before anything is written: a pasted JD must not replace the one a run is using
+        raise AlreadyRunningError("a preparation for this posting is already running")
     with engine.begin() as conn:
         posting = jd_repo.get_posting(conn, posting_id)
         if posting is None:
@@ -198,10 +207,6 @@ def _begin_locked(
             posting = jd_repo.get_posting(conn, posting_id)
         if posting is None or not posting.jd_text:
             raise NoJDError("paste the full job description first")
-    current = status(engine, posting_id, now=now)
-    if current.state == "running":
-        raise AlreadyRunningError("a preparation for this posting is already running")
-
     todo = remaining_steps(engine, posting_id)
     estimate_usd = estimate(llm, todo)
     decision = budget.reserve(
@@ -320,11 +325,52 @@ def _do(
         )  # fmt: skip
         return "ok", None, None
     run = resume_service.generate_resume(
-        settings, llm, provider, library, engine, posting_id, include_private=include_private
-    )
+        settings, llm, provider, library, engine, posting_id,
+        include_private=include_private, spend_limit=estimate(llm, ["resume"]),
+    )  # fmt: skip
     if run.status == "failed":
         return "failed", (run.failure or "the resume could not be drafted")[:500], run.resume_id
     return "ok", None, run.resume_id
+
+
+@contextmanager
+def reserved(
+    settings: Settings,
+    llm: LLMSettings,
+    engine: Engine,
+    posting_id: int,
+    names: set[str],
+    *,
+    confirm: bool,
+    now: datetime,
+) -> Iterator[Decimal]:
+    """Set money aside for the named budget steps, or refuse (over budget, or confirm needed). The
+    money is released when the block ends, however it ends. Yields the estimate."""
+    estimate_usd = estimate_names(llm, names)
+    decision = budget.reserve(
+        engine, llm, estimate_usd=estimate_usd, posting_id=posting_id, confirm=confirm,
+        now=now, timezone=settings.timezone,
+    )  # fmt: skip
+    if decision.outcome == "over_budget":
+        raise OverBudgetError(
+            f"this would pass today's budget (${decision.usage.budget_usd}); "
+            f"estimated ${estimate_usd:.2f}, ${decision.usage.remaining_usd:.2f} left",
+            estimate_usd=estimate_usd,
+        )
+    if decision.outcome == "needs_confirmation":
+        raise NeedsConfirmationError(
+            f"confirm to continue (estimated ${estimate_usd:.2f})", estimate_usd=estimate_usd
+        )
+    try:
+        yield estimate_usd
+    finally:
+        if decision.reservation_id is not None:
+            budget.release(engine, decision.reservation_id, now=datetime.now(now.tzinfo))
+
+
+JUDGE_ONLY = {"claim_judge"}
+PARSE_AND_ASSESS = {"parse_jd", "judge_requirements", "assessment_summary"}
+ASSESS_ONLY = {"judge_requirements", "assessment_summary"}
 
 
 def rewrite(
@@ -340,23 +386,37 @@ def rewrite(
     confirm: bool,
     now: datetime,
 ) -> resume_service.ResumeRun:
-    """A rewrite spends tokens like a draft, so it goes through the same budget check. The request
-    waits for the model (it is not run in the background)."""
-    estimate_usd = estimate(llm, ["resume"])
-    decision = budget.reserve(
-        engine, llm, estimate_usd=estimate_usd, posting_id=posting_id, confirm=confirm,
-        now=now, timezone=settings.timezone,
-    )  # fmt: skip
-    if decision.outcome == "over_budget":
-        raise OverBudgetError("this would pass today's budget", estimate_usd=estimate_usd)
-    if decision.outcome == "needs_confirmation":
-        raise NeedsConfirmationError(
-            f"confirm to continue (estimated ${estimate_usd:.2f})", estimate_usd=estimate_usd
-        )
-    try:
+    """A rewrite spends tokens like a draft, so it goes through the same budget check and cannot
+    spend more than was reserved. The request waits for the model."""
+    resume_service.assert_draft_of(engine, resume_id, posting_id)  # refuse before reserving
+    names = _BUDGET_NAMES_RESUME
+    with reserved(settings, llm, engine, posting_id, names, confirm=confirm, now=now) as limit:
         return resume_service.act_on_resume(
-            settings, llm, provider, library, engine, resume_id, action="rewrite", note=note
-        )
-    finally:
-        if decision.reservation_id is not None:
-            budget.release(engine, decision.reservation_id, now=datetime.now(now.tzinfo))
+            settings, llm, provider, library, engine, resume_id, action="rewrite", note=note,
+            spend_limit=limit,
+        )  # fmt: skip
+
+
+def edit(
+    settings: Settings,
+    llm: LLMSettings,
+    provider: LLMProvider,
+    library: PromptLibrary,
+    engine: Engine,
+    resume_id: int,
+    posting_id: int,
+    content: dict,
+    *,
+    confirm: bool,
+    now: datetime,
+) -> resume_service.ResumeRun:
+    """An edit is validated again, which calls the claim judge: it is budgeted like any LLM work."""
+    resume_service.assert_draft_of(engine, resume_id, posting_id)
+    with reserved(settings, llm, engine, posting_id, JUDGE_ONLY, confirm=confirm, now=now) as limit:
+        return resume_service.act_on_resume(
+            settings, llm, provider, library, engine, resume_id, action="edit", content=content,
+            spend_limit=limit,
+        )  # fmt: skip
+
+
+_BUDGET_NAMES_RESUME = {n for n in _BUDGET_STEPS["resume"]}

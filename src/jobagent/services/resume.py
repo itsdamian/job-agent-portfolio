@@ -158,12 +158,27 @@ def _saver(settings: Settings):
     return postgres_checkpointer(_psycopg_url(settings))
 
 
+def _spend_guard(engine: Engine, posting_id: int, limit: Decimal | None):
+    """True while what this action has spent on the posting is under ``limit`` (None: no limit)."""
+    if limit is None:
+        return None
+    since = datetime.now(UTC)
+
+    def within() -> bool:
+        with engine.connect() as conn:
+            return llm_call_repo.cost_for_posting_since(conn, posting_id, since) < limit
+
+    return within
+
+
 def _deps(
     settings: Settings,
     llm_settings: LLMSettings,
     provider: LLMProvider,
     library: PromptLibrary,
     engine: Engine,
+    posting_id: int,
+    spend_limit: Decimal | None,
 ) -> ResumeDeps:
     def render(content: ResumeContent):
         return render_pdf(content, font_dir=settings.font_dir, binary=settings.typst_bin).report
@@ -174,6 +189,7 @@ def _deps(
         model=llm_settings.main_model,
         validate=build_validator(engine, provider, library, llm_settings),
         render=render,
+        within_budget=_spend_guard(engine, posting_id, spend_limit),
     )
 
 
@@ -254,6 +270,7 @@ def generate_resume(
     posting_id: int,
     *,
     include_private: bool = False,
+    spend_limit: Decimal | None = None,
 ) -> ResumeRun:
     """Start a run for ``posting_id`` and stop at the human step (or at a failure). Adds a new
     draft every time; earlier drafts and snapshots are left as they are."""
@@ -303,7 +320,7 @@ def generate_resume(
         career_window=window,
     )
     config = {"configurable": {"thread_id": f"resume-{resume_id}"}}
-    deps = _deps(settings, llm_settings, provider, library, engine)
+    deps = _deps(settings, llm_settings, provider, library, engine, posting_id, spend_limit)
     try:
         with _saver(settings) as saver, for_posting(posting_id):
             graph = build_resume_graph(deps, saver)
@@ -332,6 +349,7 @@ def act_on_resume(
     content: Mapping[str, Any] | None = None,
     note: str | None = None,
     now: datetime | None = None,
+    spend_limit: Decimal | None = None,
 ) -> ResumeRun:
     """Carry a person's answer into the paused run: ``approve``, ``edit`` (with ``content``) or
     ``rewrite`` (with an optional ``note``). Approval makes the snapshot."""
@@ -345,7 +363,7 @@ def act_on_resume(
         raise ResumeError(f"resume version {resume_id} is already approved and cannot change")
     thread = row.graph_thread_id or f"resume-{resume_id}"
     config = {"configurable": {"thread_id": thread}}
-    deps = _deps(settings, llm_settings, provider, library, engine)
+    deps = _deps(settings, llm_settings, provider, library, engine, row.posting_id, spend_limit)
     deps = replace(
         deps,
         finalize=_finalizer(
@@ -519,3 +537,14 @@ def posting_of(engine: Engine, resume_id: int) -> int | None:
     with engine.connect() as conn:
         row = repo.get(conn, resume_id)
     return None if row is None else row.posting_id
+
+
+def assert_draft_of(engine: Engine, resume_id: int, posting_id: int) -> None:
+    """Refuse early (before any money is reserved) when the version is not an open draft of the
+    posting."""
+    with engine.connect() as conn:
+        row = repo.get(conn, resume_id)
+    if row is None or row.posting_id != posting_id:
+        raise ResumeError("no such resume for this posting")
+    if row.status != "draft":
+        raise ResumeError(f"resume version {resume_id} is already approved and cannot change")

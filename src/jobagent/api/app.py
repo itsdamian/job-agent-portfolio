@@ -260,39 +260,39 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
     # --- pasting a full job description -------------------------------------------------------
 
     @app.put("/api/jobs/{posting_id}/jd", response_model=schemas.PasteJDOut)
-    def paste_jd(posting_id: int, body: schemas.PasteJDIn, d: Deps) -> schemas.PasteJDOut:
+    def paste_jd(
+        posting_id: int, body: schemas.PasteJDIn, d: Deps, confirm: bool = False
+    ) -> schemas.PasteJDOut:
         job = jobs.get_job(d.engine, posting_id)
         if job.triage_status != "shortlisted":
             # spec 4.1: the full flow starts after the posting is added to the candidates
             raise ApiError(409, "not_shortlisted", "add the posting to the candidates first")
-        result = jd.submit_jd(
-            d.settings,
-            d.llm_settings,
-            d.provider,
-            d.library,
-            d.get_embedder(),
-            posting_id,
-            body.jd_text,
-            as_of=d.as_of(),
-            include_private=private_ok(),
-            engine=d.engine,
-        )
+        embedder = d.get_embedder()
+        with prepare.reserved(
+            d.settings, d.llm_settings, d.engine, posting_id, prepare.PARSE_AND_ASSESS,
+            confirm=confirm, now=d.now(),
+        ):  # fmt: skip
+            result = jd.submit_jd(
+                d.settings, d.llm_settings, d.provider, d.library, embedder, posting_id,
+                body.jd_text, as_of=d.as_of(), include_private=private_ok(), engine=d.engine,
+            )  # fmt: skip
         detail = jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
         return schemas.PasteJDOut(reused=result.reused, detail=schemas.detail_out(detail))
 
     @app.post("/api/jobs/{posting_id}/accept-requirements", response_model=schemas.JobDetailOut)
-    def accept_requirements(posting_id: int, d: Deps) -> schemas.JobDetailOut:
-        jd.accept_requirements(
-            d.settings,
-            d.llm_settings,
-            d.provider,
-            d.library,
-            d.get_embedder(),
-            posting_id,
-            as_of=d.as_of(),
-            include_private=private_ok(),
-            engine=d.engine,
-        )
+    def accept_requirements(
+        posting_id: int, d: Deps, confirm: bool = False
+    ) -> schemas.JobDetailOut:
+        jobs.get_job(d.engine, posting_id)  # 404 before anything is reserved
+        embedder = d.get_embedder()
+        with prepare.reserved(
+            d.settings, d.llm_settings, d.engine, posting_id, prepare.ASSESS_ONLY,
+            confirm=confirm, now=d.now(),
+        ):  # fmt: skip
+            jd.accept_requirements(
+                d.settings, d.llm_settings, d.provider, d.library, embedder, posting_id,
+                as_of=d.as_of(), include_private=private_ok(), engine=d.engine,
+            )  # fmt: skip
         return schemas.detail_out(
             jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
         )
@@ -310,7 +310,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             applied_on=body.applied_on,
             note=body.note,
             resume_version_id=body.resume_version_id,
-            today=d.today(),
+            today=d.as_of(),
         )
         return schemas.ApplicationOut(**asdict(done))
 
@@ -344,13 +344,14 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         gate = next((f for f in caps.features if f.id == "resume_generation"), None)
         if gate is not None and gate.status != "available":
             raise ApiError(409, "feature_unavailable", gate.detail or "resume generation is off")
+        embedder = d.get_embedder()  # before anything is reserved: a failure here costs nothing
         started = prepare.begin(
             d.settings, d.llm_settings, d.engine, posting_id,
             confirm=confirm, jd_text=body.jd_text if body else None, now=d.now(),
         )  # fmt: skip
         assert started.run_id is not None
         background.add_task(
-            prepare.execute, d.settings, d.llm_settings, d.provider, d.library, d.get_embedder(),
+            prepare.execute, d.settings, d.llm_settings, d.provider, d.library, embedder,
             d.engine, posting_id, started.run_id, started.reservation_id,
             as_of=d.as_of(), include_private=private_ok(), now=d.now(),
         )  # fmt: skip
@@ -405,12 +406,16 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{posting_id}/resume/{resume_id}/edit", response_model=schemas.ResumeRunOut)
     def edit_resume(
-        posting_id: int, resume_id: int, body: schemas.ResumeEditIn, d: Deps
+        posting_id: int,
+        resume_id: int,
+        body: schemas.ResumeEditIn,
+        d: Deps,
+        confirm: bool = False,
     ) -> schemas.ResumeRunOut:
         own_resume(d, posting_id, resume_id)
-        run = resume_service.act_on_resume(
-            d.settings, d.llm_settings, d.provider, d.library, d.engine, resume_id,
-            action="edit", content=body.content,
+        run = prepare.edit(
+            d.settings, d.llm_settings, d.provider, d.library, d.engine, resume_id, posting_id,
+            body.content, confirm=confirm, now=d.now(),
         )  # fmt: skip
         return resume_out(run)
 

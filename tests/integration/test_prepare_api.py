@@ -269,3 +269,135 @@ def test_everything_needs_the_token_when_auth_is_on(db_url, engine, tmp_path):
         assert getattr(client, method)(path).status_code == 401, path
     ok = client.get(f"/api/jobs/{pid}/prepare", headers={"Authorization": f"Bearer {TOKEN}"})
     assert ok.status_code == 200
+
+
+# ---- found by the independent verification ---------------------------------------------------
+
+
+def reservations(engine, *, open_only=True):
+    sql = "SELECT count(*) FROM budget_reservation" + (
+        " WHERE released_at IS NULL" if open_only else ""
+    )
+    with engine.connect() as conn:
+        return conn.execute(text(sql)).scalar_one()
+
+
+def test_marking_applied_works_without_an_injected_clock(db_url, engine, tmp_path):
+    """In the real app ApiDeps.today is None; the route must not call it."""
+    client = make_client(db_url, engine, tmp_path)
+    client.app.state.deps.today = None
+    pid = add_posting(engine)
+    done = client.put(f"/api/jobs/{pid}/application", json={"status": "applied"})
+    assert done.status_code == 200, done.text
+    assert done.json()["applied_on"] == "2026-12-13"
+
+
+def test_edit_goes_through_the_budget_and_is_released(db_url, engine, tmp_path):
+    client = make_client(db_url, engine, tmp_path)
+    pid = add_posting(engine)
+    prepare(client, pid, json={"jd_text": JD_EN})
+    rid = client.get(f"/api/jobs/{pid}/prepare").json()["resume_version_id"]
+    content = client.get(f"/api/jobs/{pid}/resume/{rid}").json()["content"]
+    before = reservations(engine, open_only=False)
+    edited = client.post(f"/api/jobs/{pid}/resume/{rid}/edit", json={"content": content})
+    assert edited.status_code == 200
+    assert reservations(engine, open_only=False) == before + 1  # the edit reserved...
+    assert reservations(engine) == 0  # ...and released
+
+
+def test_edit_over_budget_is_refused_before_any_model_call(db_url, engine, tmp_path):
+    from decimal import Decimal
+
+    flow = Flow()
+    client = make_client(db_url, engine, tmp_path, flow)
+    pid = add_posting(engine)
+    prepare(client, pid, json={"jd_text": JD_EN})
+    rid = client.get(f"/api/jobs/{pid}/prepare").json()["resume_version_id"]
+    content = client.get(f"/api/jobs/{pid}/resume/{rid}").json()["content"]
+    client.app.state.deps.llm_settings = client.app.state.deps.llm_settings.model_copy(
+        update={"daily_llm_budget_usd": Decimal("0.0001")}
+    )
+    calls = flow.calls
+    refused = client.post(f"/api/jobs/{pid}/resume/{rid}/edit", json={"content": content})
+    assert refused.status_code == 402 and refused.json()["error"]["code"] == "over_budget"
+    assert flow.calls == calls
+
+
+def test_edit_and_rewrite_need_confirmation_after_the_threshold(db_url, engine, tmp_path):
+    llm = LLMSettings(
+        main_model="claude-sonnet-5-5", judge_model="gpt-5-judge", prepare_confirm_after=1,
+        anthropic_api_key="sk-ant-test-key-0123456789", openai_api_key="sk-test-0123456789",
+    )  # fmt: skip
+    client = make_client(db_url, engine, tmp_path, llm=llm)
+    pid = add_posting(engine)
+    prepare(client, pid, json={"jd_text": JD_EN})  # run number 1
+    rid = client.get(f"/api/jobs/{pid}/prepare").json()["resume_version_id"]
+    content = client.get(f"/api/jobs/{pid}/resume/{rid}").json()["content"]
+    for path, body in (("edit", {"content": content}), ("rewrite", {"note": "x"})):
+        gated = client.post(f"/api/jobs/{pid}/resume/{rid}/{path}", json=body)
+        assert gated.status_code == 409 and gated.json()["error"]["code"] == "needs_confirmation"
+    assert reservations(engine) == 0
+    again = client.post(
+        f"/api/jobs/{pid}/resume/{rid}/rewrite", json={"note": "x"}, params={"confirm": "true"}
+    )
+    assert again.status_code == 200 and reservations(engine) == 0  # released after the rewrite
+
+
+def test_a_refused_rewrite_of_an_approved_resume_reserves_nothing(client, engine):
+    pid = add_posting(engine)
+    prepare(client, pid, json={"jd_text": JD_EN})
+    rid = client.get(f"/api/jobs/{pid}/prepare").json()["resume_version_id"]
+    client.post(f"/api/jobs/{pid}/resume/{rid}/approve")
+    before = reservations(engine, open_only=False)
+    refused = client.post(f"/api/jobs/{pid}/resume/{rid}/rewrite", json={})
+    assert refused.status_code == 409
+    assert reservations(engine, open_only=False) == before  # refused before reserving
+
+
+def test_pasting_a_jd_and_accepting_requirements_are_budgeted_too(db_url, engine, tmp_path):
+    from decimal import Decimal
+
+    llm = LLMSettings(
+        main_model="claude-sonnet-5-5", judge_model="gpt-5-judge",
+        daily_llm_budget_usd=Decimal("0.0001"),
+        anthropic_api_key="sk-ant-test-key-0123456789", openai_api_key="sk-test-0123456789",
+    )  # fmt: skip
+    flow = Flow()
+    client = make_client(db_url, engine, tmp_path, flow, llm=llm)
+    pid = add_posting(engine)
+    assert client.put(f"/api/jobs/{pid}/jd", json={"jd_text": JD_EN}).status_code == 402
+    assert client.post(f"/api/jobs/{pid}/accept-requirements").status_code == 402
+    assert flow.calls == 0 and reservations(engine) == 0
+
+
+def test_a_second_paste_cannot_replace_the_jd_of_a_running_run(db_url, engine, tmp_path):
+    from jobagent.services import prepare as prepare_service
+
+    client = make_client(db_url, engine, tmp_path)
+    pid = add_posting(engine)
+    deps = client.app.state.deps
+    prepare_service.begin(
+        deps.settings, deps.llm_settings, engine, pid, confirm=False, jd_text=JD_EN, now=NOW
+    )  # a run is now set up and "running"
+    refused = prepare(client, pid, json={"jd_text": "Some completely different job text here."})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "already_running"
+    with engine.connect() as conn:
+        saved = conn.execute(
+            text("SELECT jd_text FROM job_posting WHERE id = :p"), {"p": pid}
+        ).scalar_one()
+    assert saved.strip() == JD_EN.strip()
+
+
+def test_an_embedder_failure_leaves_no_run_and_no_reservation(db_url, engine, tmp_path):
+    from jobagent.retrieval.embedder import EmbedderError
+
+    client = make_client(db_url, engine, tmp_path)
+
+    def broken():
+        raise EmbedderError("down")
+
+    client.app.state.deps.get_embedder = broken
+    pid = add_posting(engine)
+    assert prepare(client, pid, json={"jd_text": JD_EN}).status_code == 503
+    assert reservations(engine, open_only=False) == 0
+    assert client.get(f"/api/jobs/{pid}/prepare").json()["state"] == "none"
