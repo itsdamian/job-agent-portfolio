@@ -123,3 +123,28 @@ def deactivate(conn: Connection, ids: Collection[str]) -> None:
 def delete_items(conn: Connection, ids: Collection[str]) -> None:
     if ids:
         conn.execute(delete(experience_item).where(experience_item.c.id.in_(list(ids))))
+
+
+def list_active_items(conn: Connection, *, include_private: bool) -> dict[str, ExperienceItem]:
+    """The active items a resume may use, by id. Private ones only when asked for."""
+    statement = select(experience_item).where(experience_item.c.active.is_(True))
+    if not include_private:
+        statement = statement.where(experience_item.c.visibility == "public")
+    items: dict[str, ExperienceItem] = {}
+    for row in conn.execute(statement.order_by(experience_item.c.id)).mappings():
+        fields: dict[str, Any] = {
+            "id": row["id"],
+            "kind": row["kind"],
+            "org": row["org"],
+            "period_start": row["period_start"].strftime("%Y-%m") if row["period_start"] else None,
+            "period_end": row["period_end"].strftime("%Y-%m") if row["period_end"] else None,
+            "text": row["text"],
+            "metrics": row["metrics"],
+            "tags": list(row["tags"]),
+            "status": row["status"],
+            "visibility": row["visibility"],
+        }
+        if row["kind"] == "role":
+            fields["counts_toward_tenure"] = row["counts_toward_tenure"]
+        items[row["id"]] = ExperienceItem.model_validate(fields)
+    return items

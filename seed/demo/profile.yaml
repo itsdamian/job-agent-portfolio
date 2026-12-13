@@ -1,0 +1,6 @@
+# Who the demo resume is for (fictional). Real details go in data/profile.yaml (never committed).
+name: Demo Engineer
+contact:
+  - demo.engineer@example.com
+  - Taipei, Taiwan
+  - github.com/demo-engineer

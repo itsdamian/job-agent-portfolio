@@ -75,3 +75,13 @@ def totals_by_purpose(conn: Connection, since: datetime, until: datetime) -> lis
         .order_by(cost.desc(), llm_call.c.purpose)
     )
     return [PurposeTotal(p, n, f, int(i), int(o), Decimal(c)) for p, n, f, i, o, c in rows]
+
+
+def cost_for_posting_since(conn: Connection, posting_id: int, since: datetime) -> Decimal:
+    """USD spent by calls recorded against a posting since ``since`` (failed calls count too)."""
+    total = conn.execute(
+        select(func.coalesce(func.sum(llm_call.c.cost_usd), 0)).where(
+            llm_call.c.posting_id == posting_id, llm_call.c.at >= since
+        )
+    ).scalar_one()
+    return Decimal(total)

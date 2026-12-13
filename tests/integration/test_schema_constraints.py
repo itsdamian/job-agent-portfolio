@@ -43,6 +43,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("fit_assessment", "career_window"): ("recent_only", "full_history"),
     ("requirement_match", "verdict"): ("met", "partial", "gap"),
     ("resume_version", "career_window"): ("recent_only", "full_history"),
+    ("resume_version", "status"): ("draft", "approved"),
     ("application", "status"): ("preparing", "applied", "interviewing", "closed"),
     ("application", "result"): ("no_response", "hr_call", "interview", "offer", "rejected"),
     ("ingest_run", "status"): ("running", "succeeded", "failed"),

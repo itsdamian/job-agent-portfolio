@@ -155,3 +155,14 @@ def latest_assessment_id(conn: Connection, posting_id: int) -> int | None:
         .order_by(fit_assessment.c.id.desc())
         .limit(1)
     ).scalar()
+
+
+def latest_assessment_window(conn: Connection, posting_id: int) -> tuple[int, str] | None:
+    """(assessment id, career window) of the posting's newest assessment, or None."""
+    row = conn.execute(
+        select(fit_assessment.c.id, fit_assessment.c.career_window)
+        .where(fit_assessment.c.posting_id == posting_id)
+        .order_by(fit_assessment.c.id.desc())
+        .limit(1)
+    ).first()
+    return None if row is None else (int(row[0]), str(row[1]))

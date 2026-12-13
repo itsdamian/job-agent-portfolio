@@ -12,11 +12,13 @@ Edits and rewrites asked for at ``approve`` go through validation again; an edit
 pass cannot be approved.
 """
 
+import contextlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
+from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
@@ -502,3 +504,34 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
     graph.add_edge("layout", "draft")
     graph.add_edge("give_up_layout", END)
     return graph.compile(checkpointer=checkpointer)
+
+
+@contextlib.contextmanager
+def postgres_checkpointer(url: str) -> Iterator[PostgresSaver]:
+    """A checkpointer on the application database (``url`` is a plain ``postgresql://`` URL).
+    Creates its tables on first use. The graph's state survives the process that started it."""
+    with PostgresSaver.from_conn_string(url) as saver:
+        saver.setup()
+        yield saver
+
+
+def answer_command(answer: Mapping[str, Any]) -> Command[Any]:
+    """The person's answer at the approve step, as what resumes the paused graph."""
+    return Command(resume=dict(answer))
+
+
+def read_state(checkpointer: Any, thread_id: str) -> Any:
+    """The saved state of a run (no model or renderer needed: nothing is executed)."""
+
+    def unused(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("read_state never runs the graph")
+
+    deps = ResumeDeps(
+        provider=None,  # type: ignore[arg-type]
+        prompt=None,  # type: ignore[arg-type]
+        model="",
+        validate=unused,
+        render=unused,
+    )
+    graph = build_resume_graph(deps, checkpointer)
+    return graph.get_state({"configurable": {"thread_id": thread_id}})

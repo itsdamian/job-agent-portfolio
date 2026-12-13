@@ -34,6 +34,8 @@ preference_app = typer.Typer(help="Job-search preferences (job_preference).", no
 app.add_typer(preference_app, name="preference")
 gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
 app.add_typer(gmail_app, name="gmail")
+resume_app = typer.Typer(help="Tailored one-page resumes.", no_args_is_help=True)
+app.add_typer(resume_app, name="resume")
 
 
 @app.callback()
@@ -366,3 +368,125 @@ def gmail_auth() -> None:
     except (SettingsError, gmail.GmailError) as exc:
         raise _fail(str(exc)) from None
     typer.echo("Gmail authorised (read-only). Token stored in the data directory.")
+
+
+# ---- resume ----------------------------------------------------------------------------------
+
+
+def _resume_context():
+    """Settings, the recording provider and prompts, or a clear error and exit code 1."""
+    from jobagent.services.runtime import build_runtime
+
+    try:
+        settings = load_settings()
+        llm = load_llm_settings()
+    except SettingsError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    return settings, llm, build_runtime(settings, llm)
+
+
+def _show(run, as_json: bool) -> None:
+    from jobagent.services import resume as resume_service
+
+    typer.echo(resume_service.dump(run) if as_json else resume_service.describe(run))
+
+
+def _resume_errors() -> tuple[type[Exception], ...]:
+    from jobagent.services.resume import HANDLED_ERRORS
+
+    return HANDLED_ERRORS
+
+
+@resume_app.command("generate")
+def resume_generate(
+    posting_id: Annotated[int, typer.Argument(help="Posting id; it must have a fit assessment.")],
+    include_private: Annotated[
+        bool, typer.Option("--include-private", help="Use private items (ignored in demo mode).")
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the run as JSON.")] = False,
+) -> None:
+    """Draft a resume for a posting and stop for your review. Costs LLM tokens."""
+    from jobagent.services import resume as resume_service
+
+    settings, llm, runtime = _resume_context()
+    try:
+        run = resume_service.generate_resume(
+            settings,
+            llm,
+            runtime.provider,
+            runtime.library,
+            runtime.engine,
+            posting_id,
+            include_private=include_private,
+        )
+    except _resume_errors() as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    _show(run, as_json)
+    if run.status == "failed":
+        raise typer.Exit(code=2)
+
+
+@resume_app.command("show")
+def resume_show(
+    resume_id: Annotated[int, typer.Argument()],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show where a resume version stands (content, findings, page layout)."""
+    from jobagent.services import resume as resume_service
+
+    settings, _llm, runtime = _resume_context()
+    try:
+        run = resume_service.current_run(settings, runtime.engine, resume_id)
+    except _resume_errors() as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    _show(run, as_json)
+
+
+def _act(resume_id: int, **kwargs) -> None:
+    from jobagent.services import resume as resume_service
+
+    settings, llm, runtime = _resume_context()
+    try:
+        run = resume_service.act_on_resume(
+            settings, llm, runtime.provider, runtime.library, runtime.engine, resume_id, **kwargs
+        )
+    except _resume_errors() as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    _show(run, False)
+    if kwargs["action"] == "approve" and run.status != "approved":
+        raise typer.Exit(code=2)
+
+
+@resume_app.command("approve")
+def resume_approve(resume_id: Annotated[int, typer.Argument()]) -> None:
+    """Approve the draft: renders the PDF and DOCX and freezes them as a snapshot."""
+    _act(resume_id, action="approve")
+
+
+@resume_app.command("edit")
+def resume_edit(
+    resume_id: Annotated[int, typer.Argument()],
+    file: Annotated[Path, typer.Argument(help="JSON file with the edited resume content.")],
+) -> None:
+    """Replace the content with an edited one; it is validated again before it can be approved."""
+    import json
+
+    try:
+        content = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: cannot read {file}: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    _act(resume_id, action="edit", content=content)
+
+
+@resume_app.command("rewrite")
+def resume_rewrite(
+    resume_id: Annotated[int, typer.Argument()],
+    note: Annotated[str, typer.Option("--note", help="What to change.")] = "",
+) -> None:
+    """Ask for a new draft. Costs LLM tokens."""
+    _act(resume_id, action="rewrite", note=note or None)

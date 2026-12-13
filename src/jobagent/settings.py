@@ -133,6 +133,12 @@ class Settings(ExperienceSettings):
     # Hand-written YAML that seeds job_preference when the database has none (plan D4).
     preference_file: Path = Path("data/preference.yaml")
     data_dir: Path = Path("data")
+    # Who the resume is for: name and contact lines (data/profile.yaml). Demo mode falls back to
+    # seed/demo/profile.yaml so a fresh fork can generate a resume without writing anything.
+    profile_file: Path = Path("data/profile.yaml")
+    # Folder with NotoSansTC-Regular.otf and -Bold.otf, and the Typst CLI, for the PDF resume.
+    font_dir: Path = Path("/usr/local/share/fonts/noto-sans-tc")
+    typst_bin: NonEmptyStr = "typst"
     timezone: NonEmptyStr = "Asia/Taipei"
     auth_mode: Literal["none", "token"] = "none"
     # Bearer token for the API when auth_mode is "token" (plan D10, D14).
