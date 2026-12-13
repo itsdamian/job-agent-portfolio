@@ -432,13 +432,17 @@
   overflow: hidden;
   /* sideways drags are the card's; up and down stay the page's (it can still scroll) */
   touch-action: pan-y;
-  user-select: none;
-  -webkit-user-select: none;
   cursor: grab;
   will-change: transform;
   transition:
     transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
     opacity 0.22s;
+}
+.dk-dragging,
+.dk-dragging * {
+  /* the text can be selected and copied, except while the card is being dragged */
+  user-select: none;
+  -webkit-user-select: none;
 }
 .dk-dragging {
   cursor: grabbing;
@@ -680,6 +684,17 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+.dk-plain-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--dk-line-ctl);
+  border-radius: 10px;
+  background: var(--dk-paper);
+  color: var(--dk-ink) !important;
+  text-decoration: none;
 }
 .dk-primary-link {
   display: inline-flex;

@@ -26,6 +26,8 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    // A decision on its way when the page is reloaded or closed must still arrive.
+    keepalive: init?.method === 'PATCH',
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),

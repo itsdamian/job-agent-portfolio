@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { AppShell } from './components/AppShell'
 import { CapabilitiesProvider } from './hooks/CapabilitiesProvider'
 import { FiltersProvider } from './hooks/FiltersProvider'
@@ -16,8 +17,28 @@ function NotFound() {
   )
 }
 
+const TITLE: Record<string, string> = {
+  deck: '今日職缺',
+  list: '每日職缺清單',
+  candidates: '候選清單',
+  job: '職缺',
+  notfound: '找不到這個頁面',
+}
+
 export default function App() {
   const { route } = useHashRoute()
+
+  // Each page has its own title, and moving to another page moves the focus to its content, so a
+  // screen reader says where it is (not on the first load, which the browser announces itself).
+  const first = useRef(true)
+  useEffect(() => {
+    document.title = `${TITLE[route.name] ?? '求職助理'} · 求職助理`
+    if (first.current) {
+      first.current = false
+      return
+    }
+    document.getElementById('main')?.focus({ preventScroll: true })
+  }, [route.name])
 
   return (
     <CapabilitiesProvider>

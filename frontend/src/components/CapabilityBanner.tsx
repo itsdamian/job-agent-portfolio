@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { rejectedKeys, useCapabilities } from '../hooks/capabilitiesContext'
 
 /**
@@ -7,6 +8,7 @@ import { rejectedKeys, useCapabilities } from '../hooks/capabilitiesContext'
  */
 export function CapabilityBanner() {
   const { capabilities, recheck, checking } = useCapabilities()
+  const [rechecked, setRechecked] = useState(false)
   if (!capabilities) return null
 
   const rejected = rejectedKeys(capabilities)
@@ -18,9 +20,17 @@ export function CapabilityBanner() {
           <span>
             更新 <code>.env</code> 裡的 <code>{rejected.join('、')}</code>{' '}
             後重新啟動。在那之前，初篩理由使用模板，「準備投遞」暫停。
+            {rechecked && !checking && ' 剛剛重新檢查過，key 仍然被拒絕。'}
           </span>
         </div>
-        <button type="button" onClick={() => void recheck()} disabled={checking}>
+        <button
+          type="button"
+          onClick={() => {
+            setRechecked(true)
+            void recheck()
+          }}
+          disabled={checking}
+        >
           {checking ? '檢查中…' : '重新檢查'}
         </button>
       </div>

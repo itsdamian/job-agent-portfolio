@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -359,7 +359,7 @@ describe('motion', () => {
     expect(screen.getByRole('article', { name: /Company 2/ })).toHaveClass('dk-enter')
   })
 
-  it('a second action while a card is leaving is ignored, not applied to the next card', async () => {
+  it('a key pressed while a card is leaving waits and is applied to the next card, once', async () => {
     const { patches } = serve()
     allowMotion()
     const user = userEvent.setup()
@@ -369,11 +369,12 @@ describe('motion', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
 
     await user.keyboard('{ArrowRight}')
-    await user.keyboard('{ArrowLeft}') // still flying
-    vi.advanceTimersByTime(400)
+    await user.keyboard('{ArrowLeft}') // still flying: it waits for the next card
+    await user.keyboard('{ArrowLeft}') // only one can wait; this replaces it
+    vi.advanceTimersByTime(900)
 
-    await waitFor(() => expect(patches).toEqual([[1, 'shortlisted']]))
-    expect(company()).toBe('Company 2')
+    await waitFor(() => expect(patches).toEqual([[1, 'shortlisted'], [2, 'dismissed']]))
+    expect(company()).toBe('Company 3')
   })
 
   it('with reduced motion the card changes at once and nothing moves', async () => {
@@ -610,5 +611,213 @@ describe('accessibility (axe)', () => {
     go.focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(patches).toEqual([[1, 'shortlisted']]))
+  })
+})
+
+
+// ---- fixes from the independent verification --------------------------------------------------
+
+/** A list that remembers what was saved, so a reload shows the truth. */
+function serveLive(
+  jobs: Job[],
+  options: { delayMs?: number; failPatch?: () => boolean } = {},
+) {
+  const order: string[] = []
+  server.use(
+    http.get('/api/jobs', () => {
+      order.push('GET')
+      return HttpResponse.json(listOf(...jobs.map((j) => ({ ...j }))))
+    }),
+    http.patch('/api/jobs/:id', async ({ params, request }) => {
+      const body = (await request.json()) as { triage_status: Job['triage_status'] }
+      order.push(`PATCH ${params.id} start`)
+      await new Promise((r) => setTimeout(r, options.delayMs ?? 0))
+      if (options.failPatch?.()) {
+        order.push(`PATCH ${params.id} failed`)
+        return HttpResponse.json({ error: { code: 'boom', message: 'no' } }, { status: 500 })
+      }
+      const found = jobs.find((j) => j.id === Number(params.id))!
+      found.triage_status = body.triage_status
+      order.push(`PATCH ${params.id} done`)
+      return HttpResponse.json({ ...found })
+    }),
+  )
+  return order
+}
+
+describe('a save in flight when the list is replaced', () => {
+  it('the new list is fetched only after the save has landed, so it never shows the decided card', async () => {
+    const order = serveLive([job(1, 90), job(2, 70)], { delayMs: 80 })
+    const user = await openDeck()
+    await screen.findByRole('article')
+
+    await user.keyboard('{ArrowRight}')
+    await user.click(screen.getByRole('button', { name: '7 天' })) // a new list while saving
+
+    await waitFor(() => expect(order.filter((o) => o === 'GET')).toHaveLength(2))
+    expect(order.indexOf('PATCH 1 done')).toBeLessThan(order.lastIndexOf('GET'))
+    await waitFor(() => expect(company()).toBe('Company 2')) // card 1 is not offered again
+  })
+
+  it('a save that fails after its deck is gone is not silent: the card is back and there is a notice', async () => {
+    serveLive([job(1, 90), job(2, 70)], { delayMs: 60, failPatch: () => true })
+    const user = await openDeck()
+    await screen.findByRole('article')
+
+    await user.keyboard('{ArrowRight}')
+    await user.click(screen.getByRole('button', { name: '7 天' }))
+
+    expect(await screen.findByText('有一個動作沒有儲存成功，這張職缺已回到清單。')).toBeInTheDocument()
+    await waitFor(() => expect(company()).toBe('Company 1'))
+  })
+
+  it('sends the decision with keepalive so a reload or a closed tab cannot lose it', async () => {
+    serve()
+    const real = globalThis.fetch
+    const seen: [string, boolean | undefined][] = []
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push([init?.method ?? 'GET', init?.keepalive])
+      return real(input, init)
+    })
+    const user = await openDeck()
+    await screen.findByRole('article')
+
+    await user.keyboard('{ArrowRight}')
+
+    await waitFor(() => expect(seen.some(([m]) => m === 'PATCH')).toBe(true))
+    expect(seen.filter(([m]) => m === 'PATCH').every(([, keep]) => keep === true)).toBe(true)
+    expect(seen.filter(([m]) => m === 'GET').every(([, keep]) => !keep)).toBe(true)
+  })
+
+  it('leaving the page while a card is still flying still saves the decision', async () => {
+    const { patches } = serve()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    window.location.hash = '#/deck'
+    render(<App />)
+    await screen.findByRole('article')
+
+    await user.keyboard('{ArrowRight}') // the card starts to leave...
+    window.location.hash = '#/candidates' // ...and the person moves on at once
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+
+    await waitFor(() => expect(patches).toEqual([[1, 'shortlisted']]))
+  })
+})
+
+describe('the filters when the window changes size', () => {
+  function controllableViewport(initialWide: boolean) {
+    let wide = initialWide
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        return query.includes('min-width') ? wide : false
+      },
+      media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }))
+    return {
+      set(value: boolean) {
+        wide = value
+        listeners.forEach((fn) => fn())
+      },
+    }
+  }
+
+  it('on a phone they fold away, and widening the window opens them for good', async () => {
+    serve()
+    const viewport = controllableViewport(false)
+    await openDeck()
+    await screen.findByRole('article')
+    const box = () => document.querySelector('details.dk-filter-box') as HTMLDetailsElement
+    expect(box().open).toBe(false)
+
+    await act(async () => viewport.set(true))
+
+    expect(box().open).toBe(true)
+    expect(screen.getByRole('checkbox', { name: '顯示被過濾的' })).toBeVisible()
+  })
+
+  it('a person can open them on a phone and they stay open', async () => {
+    serve()
+    controllableViewport(false)
+    const user = await openDeck()
+    await screen.findByRole('article')
+
+    await user.click(screen.getByText(/^篩選/))
+
+    expect((document.querySelector('details.dk-filter-box') as HTMLDetailsElement).open).toBe(true)
+  })
+})
+
+describe('the end of the round', () => {
+  it('moves the focus to the summary title and keeps one announcing region', async () => {
+    serve([job(1, 90)])
+    const user = await openDeck()
+    await screen.findByRole('article')
+    const region = screen.getByRole('status')
+
+    await user.keyboard('{ArrowRight}')
+
+    const title = await screen.findByRole('heading', { level: 1, name: '今天的職缺看完了' })
+    await waitFor(() => expect(document.activeElement).toBe(title))
+    expect(screen.getByRole('status')).toBe(region) // the same node: it was already on the page
+    expect(region).toHaveTextContent('已加入候選：Company 1。還剩 0 張')
+  })
+
+  it('says why the list is empty: filtered out, or nothing new', async () => {
+    serve([])
+    const user = await openDeck()
+    expect(await screen.findByRole('heading', { name: '這段時間沒有新職缺' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '看候選清單' })).toHaveAttribute('href', '#/candidates')
+
+    await user.selectOptions(screen.getByRole('combobox', { name: '最低分數' }), '80')
+
+    expect(await screen.findByRole('heading', { name: '目前的篩選條件下沒有職缺' })).toBeInTheDocument()
+  })
+})
+
+describe('moving between pages', () => {
+  it('each page has its own title, and moving moves the focus to the page', async () => {
+    serve()
+    await openDeck()
+    await screen.findByRole('article')
+    expect(document.title).toBe('今日職缺 · 求職助理')
+
+    await act(async () => {
+      window.location.hash = '#/candidates'
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+
+    await waitFor(() => expect(document.title).toBe('候選清單 · 求職助理'))
+    expect(document.activeElement).toBe(document.getElementById('main'))
+    await act(async () => {
+      window.location.hash = '#/nowhere'
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    await waitFor(() => expect(document.title).toBe('找不到這個頁面 · 求職助理'))
+  })
+})
+
+describe('the rejected-key notice', () => {
+  it('says so when a re-check finds the key is still rejected', async () => {
+    serve()
+    server.use(
+      http.get('/api/capabilities', () =>
+        HttpResponse.json({ ...samples.capabilities, llm_enabled: false, keys: { ANTHROPIC_API_KEY: 'rejected' } }),
+      ),
+    )
+    const user = await openDeck()
+    await screen.findByText('API key 被拒絕')
+
+    await user.click(screen.getByRole('button', { name: '重新檢查' }))
+
+    expect(await screen.findByText(/剛剛重新檢查過，key 仍然被拒絕/)).toBeInTheDocument()
   })
 })
