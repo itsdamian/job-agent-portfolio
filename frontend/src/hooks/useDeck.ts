@@ -42,13 +42,23 @@ export interface DeckState {
   /** Where each job stood in the list it was loaded from, to put it back in the right place. */
   rank: Readonly<Record<number, number>>
   nextSeq: number
+  /**
+   * The action that currently decides each job. A request that fails may only roll back the action
+   * it belongs to, and only while that action is still the live one (an undo, or a newer action on
+   * the same job, has taken its place). It is kept here, not looked up in the undo history, because
+   * the history is short and a dismissed job is in no other list.
+   */
+  live: Readonly<Record<number, Entry>>
 }
 
 export type DeckAction =
   | { type: 'reset'; jobs: readonly Job[] }
   | { type: 'act'; kind: SwipeKind }
-  /** Put a job back (a failed request, or an undo). A no-op when it is already back. */
-  | { type: 'restore'; jobId: number }
+  /**
+   * Put a job back. With `seq` (a failed request) only if that action is still the live one for
+   * the job; without it (an undo) always. A no-op when the job is already back.
+   */
+  | { type: 'restore'; jobId: number; seq?: number }
   /** Take a restored job out again (its undo failed on the server). */
   | { type: 'reapply'; entry: Entry }
   | { type: 'nextRound' }
@@ -70,6 +80,7 @@ export function initDeck(jobs: readonly Job[]): DeckState {
     roundTotal: jobs.length,
     rank,
     nextSeq: 1,
+    live: {},
   }
 }
 
@@ -119,29 +130,19 @@ export function deckReducer(state: DeckState, action: DeckAction): DeckState {
         counts: bump(state.counts, action.kind, 1),
         history,
         nextSeq: state.nextSeq + 1,
+        live: { ...state.live, [job.id]: entry },
       }
     }
 
     case 'restore': {
-      // The latest recorded action for this job, in history or not (it may have aged out).
-      const entry = [...state.history].reverse().find((h) => h.job.id === action.jobId)
       if (state.queue.some((j) => j.id === action.jobId)) return state
-      if (entry) {
-        const left = leave(state, entry)
-        return { ...left, queue: insertByRank(left.queue, entry.job, state.rank) }
-      }
-      const job =
-        state.later.find((j) => j.id === action.jobId) ??
-        state.shortlisted.find((j) => j.id === action.jobId)
-      if (!job) return state
-      // Aged out of the undo history: find which list holds it to undo the counts as well.
-      const kind: SwipeKind = state.shortlisted.some((j) => j.id === job.id)
-        ? 'go'
-        : state.later.some((j) => j.id === job.id)
-          ? 'later'
-          : 'skip'
-      const left = leave(state, { seq: -1, job, kind, previous: job.triage_status })
-      return { ...left, queue: insertByRank(left.queue, job, state.rank) }
+      const current = state.live[action.jobId]
+      // A failed request for an action that an undo or a newer action has replaced: nothing to do.
+      if (action.seq !== undefined && current?.seq !== action.seq) return state
+      if (!current) return state
+      const { [action.jobId]: _gone, ...live } = state.live
+      const left = leave({ ...state, live }, current)
+      return { ...left, queue: insertByRank(left.queue, current.job, state.rank) }
     }
 
     case 'reapply': {
@@ -154,6 +155,7 @@ export function deckReducer(state: DeckState, action: DeckAction): DeckState {
         shortlisted: entry.kind === 'go' ? [...state.shortlisted, entry.job] : state.shortlisted,
         counts: bump(state.counts, entry.kind, 1),
         history: [...state.history, entry].slice(-UNDO_DEPTH),
+        live: { ...state.live, [entry.job.id]: entry },
       }
     }
 
@@ -167,6 +169,7 @@ export function deckReducer(state: DeckState, action: DeckAction): DeckState {
         queue,
         later: [],
         history: [],
+        live: {},
         counts: EMPTY_COUNTS,
         shortlisted: [],
         round: state.round + 1,
@@ -232,7 +235,7 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
           await apiRef.current.setTriage(job.id, STATUS_FOR[kind])
         } catch {
           failedActs.current.add(entry.seq)
-          apply({ type: 'restore', jobId: job.id })
+          apply({ type: 'restore', jobId: job.id, seq: entry.seq })
           setError({
             message: '無法儲存這個動作，職缺已回到原位。',
             retry: () => {

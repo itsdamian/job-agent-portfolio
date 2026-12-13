@@ -108,14 +108,27 @@ describe('deckReducer', () => {
     expect(deckReducer(once, { type: 'restore', jobId: 1 })).toEqual(once)
   })
 
-  it('restore still works for an action that has aged out of the undo history', () => {
-    let state = run(initDeck(jobs(8)), 'go', 'skip', 'skip', 'skip', 'skip', 'skip', 'skip') // 1 is old
+  it('restore still works for an action that has aged out of the undo history, even a skip', () => {
+    let state = run(initDeck(jobs(8)), 'go', 'skip', 'skip', 'skip', 'skip', 'skip', 'skip') // 1, 2 are old
     expect(state.history.some((h) => h.job.id === 1)).toBe(false)
     state = deckReducer(state, { type: 'restore', jobId: 1 })
+    state = deckReducer(state, { type: 'restore', jobId: 2, seq: 2 }) // a failed save of the skip
 
-    expect(ids(state.queue)).toEqual([1, 8])
+    expect(ids(state.queue)).toEqual([1, 2, 8])
     expect(state.shortlisted).toEqual([])
-    expect(state.counts.go).toBe(0)
+    expect(state.counts).toEqual({ go: 0, skip: 5, later: 0 })
+  })
+
+  it('a failed save only rolls back its own action', () => {
+    let state = run(initDeck(jobs(3)), 'go') // seq 1 is the live action for job 1
+    state = deckReducer(state, { type: 'restore', jobId: 1 }) // undo
+    state = run(state, 'skip') // job 1 again: seq 2
+
+    const stale = deckReducer(state, { type: 'restore', jobId: 1, seq: 1 }) // the first save failed
+    const own = deckReducer(state, { type: 'restore', jobId: 1, seq: 2 }) // the second save failed
+
+    expect(stale).toBe(state)
+    expect(ids(own.queue)).toEqual([1, 2, 3])
   })
 
   it('reapply takes an undone card back out and records it again', () => {
@@ -371,29 +384,61 @@ describe('useDeck', () => {
     expect(api.server.get(1)).toBe('seen')
   })
 
+  // The bug the independent verifier found: act, undo, act again on the same card while the first
+  // save is still in flight; when the first save then fails, it must not roll back the second act.
+  it('a failed first save does not roll back a newer action on the same card', async () => {
+    const list = jobs(3)
+    const api = fakeApi(list, {
+      fail: (_id, _status, call) => call === 0, // only the very first save fails
+      delay: (_id, call) => (call === 0 ? 40 : 1),
+    })
+    const { result } = renderHook(() => useDeck(list, api))
+
+    act(() => result.current.act('go')) // save 1: slow, will fail
+    act(() => result.current.undo())
+    act(() => result.current.act('go')) // save 2: the card is decided again
+    await settle(200)
+
+    expect(api.server.get(1)).toBe('shortlisted') // save 2 went through
+    expect(ids(result.current.state.shortlisted)).toEqual([1]) // and the screen says the same
+    expect(result.current.current?.id).toBe(2)
+    expect(result.current.state.counts.go).toBe(1)
+  })
+
+  it('the same race with a failing SECOND save rolls back only that one', async () => {
+    const list = jobs(3)
+    const api = fakeApi(list, { fail: (_id, _status, call) => call === 1, delay: () => 5 })
+    const { result } = renderHook(() => useDeck(list, api))
+
+    act(() => result.current.act('go')) // save 1 ok
+    act(() => result.current.undo()) // save 2: back to new, fails
+    await settle(100)
+
+    // the undo did not reach the server, so the card is decided again, as the server has it
+    expect(api.server.get(1)).toBe('shortlisted')
+    expect(ids(result.current.state.shortlisted)).toEqual([1])
+  })
+
   // Acceptance criterion 18: twenty quick actions with slow, out-of-order and failing requests
   // leave the screen and the server saying the same thing.
-  it('twenty rapid swipes with random delays and failures end in agreement (AC18)', async () => {
+  it('twenty rapid swipes with scheduled delays and failures end in agreement (AC18)', async () => {
     const n = 20
     const list = jobs(n)
-    let seed = 12345
-    const random = () => {
-      seed = (seed * 1664525 + 1013904223) % 4294967296
-      return seed / 4294967296
-    }
+    // The delay and the failures depend only on the number of the call, so the same schedule runs
+    // every time; the claims below must hold however the requests happen to interleave.
     const api = fakeApi(list, {
-      delay: () => Math.floor(random() * 8) + 1,
-      fail: () => random() < 0.25,
+      delay: (_id, call) => ((call * 7) % 9) + 1,
+      fail: (_id, _status, call) => (call * 5 + 3) % 4 === 0,
     })
     const { result } = renderHook(() => useDeck(list, api))
     const kinds = ['go', 'skip', 'later'] as const
 
     for (let i = 0; i < n; i++) {
-      act(() => result.current.act(kinds[Math.floor(random() * 3)]!))
+      act(() => result.current.act(kinds[(i * 7 + (i >> 1)) % 3]!))
       if (i % 5 === 4) act(() => result.current.undo())
       if (i % 3 === 0) await settle(2) // some pauses, some bursts
     }
-    await settle(400)
+    await settle(500)
 
     const { queue, later, shortlisted } = result.current.state
     const where = (id: number): TriageStatus => {
