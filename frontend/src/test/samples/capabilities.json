@@ -1,0 +1,14 @@
+{
+  "features": [
+    { "id": "screening_reason", "status": "available", "missing": [], "detail": "" },
+    { "id": "jd_parse", "status": "available", "missing": [], "detail": "" },
+    { "id": "retrieval", "status": "available", "missing": [], "detail": "" },
+    { "id": "fit_assessment", "status": "available", "missing": [], "detail": "" },
+    { "id": "claim_judge", "status": "available", "missing": [], "detail": "" },
+    { "id": "resume_generation", "status": "available", "missing": [], "detail": "" },
+    { "id": "alert_import", "status": "available", "missing": [], "detail": "" }
+  ],
+  "llm_enabled": true,
+  "keys": { "ANTHROPIC_API_KEY": "ok" },
+  "keys_checked_at": "2026-12-13T06:00:00Z"
+}

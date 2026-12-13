@@ -1,4 +1,13 @@
-import type { ErrorBody, IngestStatus, Job, JobList, JobQuery, TriageStatus } from './types'
+import type {
+  Capabilities,
+  ErrorBody,
+  IngestStatus,
+  Job,
+  JobList,
+  JobQuery,
+  LlmUsage,
+  TriageStatus,
+} from './types'
 
 /** A non-2xx response; carries the api's {"error": {code, message}} when there is one. */
 export class ApiError extends Error {
@@ -38,6 +47,7 @@ export function fetchJobs(query: JobQuery): Promise<JobList> {
   const params = new URLSearchParams({ days: String(query.days) })
   if (query.includeFiltered) params.set('include_filtered', 'true')
   if (query.includeDismissed) params.set('include_dismissed', 'true')
+  if (query.minScore) params.set('min_score', String(query.minScore))
   return request<JobList>(`/api/jobs?${params}`)
 }
 
@@ -54,4 +64,13 @@ export function fetchIngestStatus(): Promise<IngestStatus> {
 
 export function startIngest(): Promise<{ started: boolean }> {
   return request<{ started: boolean }>('/api/ingest/run', { method: 'POST' })
+}
+
+/** What works right now. `online` also asks the vendors whether the API keys are accepted. */
+export function fetchCapabilities(online = false): Promise<Capabilities> {
+  return request<Capabilities>(`/api/capabilities${online ? '?online=true' : ''}`)
+}
+
+export function fetchLlmUsage(): Promise<LlmUsage> {
+  return request<LlmUsage>('/api/llm/usage')
 }

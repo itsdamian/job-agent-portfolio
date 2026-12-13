@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from jobagent.api.schemas import IngestStatusOut, JobListOut
+from jobagent.api.schemas import CapabilitiesOut, IngestStatusOut, JobListOut, LLMUsageOut
 
 SAMPLES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "samples"
 
@@ -16,6 +16,8 @@ SAMPLES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "s
         ("jobs.json", JobListOut),
         ("jobs-with-filtered.json", JobListOut),
         ("ingest-status.json", IngestStatusOut),
+        ("capabilities.json", CapabilitiesOut),
+        ("llm-usage.json", LLMUsageOut),
     ],
 )
 def test_the_sample_is_a_valid_api_response(name, schema):

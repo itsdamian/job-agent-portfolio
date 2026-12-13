@@ -274,6 +274,22 @@ describe('useDeck', () => {
     expect(result.current.current?.id).toBe(2)
   })
 
+  it('the failure notice goes away when the next action is made', async () => {
+    const list = jobs(3)
+    let failing = true
+    const api = fakeApi(list, { fail: () => failing })
+    const { result } = renderHook(() => useDeck(list, api))
+    act(() => result.current.act('go'))
+    await settle()
+    expect(result.current.error).not.toBeNull()
+    failing = false
+
+    act(() => result.current.act('skip'))
+    await settle()
+
+    expect(result.current.error).toBeNull()
+  })
+
   it('retry does nothing if another card is on top by now', async () => {
     const list = jobs(3)
     let failing = true

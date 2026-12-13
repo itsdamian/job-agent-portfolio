@@ -4,8 +4,8 @@ import type { Job, JobList, TriageStatus } from '../api/types'
 import { IngestPanel } from '../components/IngestPanel'
 import { JobCard } from '../components/JobCard'
 import { sortJobs, type SortKey } from '../format'
-
-type Window = 1 | 7
+import { useFilters } from '../hooks/filtersContext'
+import { hrefFor } from '../hooks/useHashRoute'
 
 export function DailyListPage({
   pollMs,
@@ -14,10 +14,12 @@ export function DailyListPage({
   pollMs?: number
   startTimeoutMs?: number
 }) {
-  const [days, setDays] = useState<Window>(1)
+  const { filters, setFilters } = useFilters()
+  const { days, includeFiltered, includeDismissed, minScore } = filters
+  const setDays = (value: 1 | 7) => setFilters({ days: value })
+  const setIncludeFiltered = (value: boolean) => setFilters({ includeFiltered: value })
+  const setIncludeDismissed = (value: boolean) => setFilters({ includeDismissed: value })
   const [sort, setSort] = useState<SortKey>('score')
-  const [includeFiltered, setIncludeFiltered] = useState(false)
-  const [includeDismissed, setIncludeDismissed] = useState(false)
   const [data, setData] = useState<JobList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
@@ -26,7 +28,7 @@ export function DailyListPage({
 
   useEffect(() => {
     let current = true
-    fetchJobs({ days, includeFiltered, includeDismissed })
+    fetchJobs({ days, includeFiltered, includeDismissed, minScore })
       .then((list) => {
         if (!current) return
         setData(list)
@@ -43,7 +45,7 @@ export function DailyListPage({
     return () => {
       current = false
     }
-  }, [days, includeFiltered, includeDismissed, reload])
+  }, [days, includeFiltered, includeDismissed, minScore, reload])
 
   const refresh = useCallback(() => setReload((n) => n + 1), [])
 
@@ -74,8 +76,14 @@ export function DailyListPage({
   const jobs = useMemo(() => (data ? sortJobs(data.jobs, sort) : []), [data, sort])
 
   return (
-    <main className="page">
+    <div className="page">
       <h1>每日職缺清單</h1>
+      <nav className="dk-seg" aria-label="顯示方式">
+        <a href={hrefFor({ name: 'deck' })}>卡片</a>
+        <a href={hrefFor({ name: 'list' })} aria-current="page">
+          清單
+        </a>
+      </nav>
       <IngestPanel onFinished={refresh} pollMs={pollMs} startTimeoutMs={startTimeoutMs} />
 
       <div className="controls">
@@ -92,6 +100,17 @@ export function DailyListPage({
           <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
             <option value="score">分數高到低</option>
             <option value="newest">最新優先</option>
+          </select>
+        </label>
+        <label>
+          最低分數
+          <select
+            value={minScore}
+            onChange={(e) => setFilters({ minScore: Number(e.target.value) })}
+          >
+            <option value={0}>不限</option>
+            <option value={60}>60 以上</option>
+            <option value={80}>80 以上</option>
           </select>
         </label>
         <label>
@@ -134,7 +153,9 @@ export function DailyListPage({
           {jobs.length === 0 ? (
             <p className="empty">這段時間沒有新職缺。</p>
           ) : (
-            <ul className="jobs">
+            <>
+              <h2 className="dk-sr">職缺</h2>
+              <ul className="jobs">
               {jobs.map((job) => (
                 <JobCard
                   key={job.id}
@@ -144,10 +165,11 @@ export function DailyListPage({
                   onTriage={(j, s) => void triage(j, s)}
                 />
               ))}
-            </ul>
+              </ul>
+            </>
           )}
         </>
       )}
-    </main>
+    </div>
   )
 }

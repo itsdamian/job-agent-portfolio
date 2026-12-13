@@ -224,6 +224,7 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
     (kind: SwipeKind) => {
       const job = ref.current.queue[0]
       if (!job) return
+      setError(null) // a new action answers the last failure
       apply({ type: 'act', kind })
       const entry = ref.current.history.at(-1) as Entry
       enqueue(job.id, async () => {
@@ -250,6 +251,7 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
   const undo = useCallback(() => {
     const entry = ref.current.history.at(-1)
     if (!entry) return
+    setError(null)
     apply({ type: 'restore', jobId: entry.job.id })
     enqueue(entry.job.id, async () => {
       // The action itself never reached the server, so there is nothing to take back.

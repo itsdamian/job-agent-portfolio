@@ -76,4 +76,46 @@ export interface JobQuery {
   days: 1 | 7
   includeFiltered: boolean
   includeDismissed: boolean
+  /** Only jobs scoring at least this much; 0 or null means no minimum. */
+  minScore?: number | null
+}
+
+/** One thing the app can do, and whether it can right now (GET /api/capabilities). */
+export interface FeatureStatus {
+  id: string
+  status: 'available' | 'degraded' | 'unavailable'
+  /** Environment variables or steps that would fix it. */
+  missing: string[]
+  detail: string
+}
+
+export interface Capabilities {
+  features: FeatureStatus[]
+  /** False while the main model cannot be called: the LLM features are off. */
+  llm_enabled: boolean
+  /** Last known state per API key variable: ok, rejected, forbidden, ... Empty until checked. */
+  keys: Record<string, string>
+  keys_checked_at: string | null
+}
+
+export interface PurposeUsage {
+  purpose: string
+  calls: number
+  failed: number
+  input_tokens: number
+  output_tokens: number
+  cost_usd: string
+}
+
+/** Today's model spend (GET /api/llm/usage). Money is a decimal string, never a float. */
+export interface LlmUsage {
+  day_start: string
+  day_end: string
+  spent_usd: string
+  reserved_usd: string
+  remaining_usd: string
+  budget_usd: string
+  runs_started: number
+  confirm_after: number
+  by_purpose: PurposeUsage[]
 }
