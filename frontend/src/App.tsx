@@ -6,6 +6,7 @@ import { useHashRoute, hrefFor } from './hooks/useHashRoute'
 import { AppliedPage } from './pages/AppliedPage'
 import { CandidatesPage } from './pages/CandidatesPage'
 import { DailyListPage } from './pages/DailyListPage'
+import { ResumeReviewPage } from './pages/ResumeReviewPage'
 import { DeckPage } from './pages/DeckPage'
 
 function NotFound() {
@@ -23,6 +24,7 @@ const TITLE: Record<string, string> = {
   list: '每日職缺清單',
   candidates: '候選清單',
   applied: '投遞紀錄',
+  review: '核准履歷',
   job: '職缺',
   notfound: '找不到這個頁面',
 }
@@ -50,6 +52,9 @@ export default function App() {
           {route.name === 'list' && <DailyListPage />}
           {route.name === 'candidates' && <CandidatesPage />}
           {route.name === 'applied' && <AppliedPage />}
+          {route.name === 'review' && (
+            <ResumeReviewPage key={route.resumeId} postingId={route.id} resumeId={route.resumeId} />
+          )}
           {route.name === 'job' && <NotFound />}
           {route.name === 'notfound' && <NotFound />}
         </AppShell>

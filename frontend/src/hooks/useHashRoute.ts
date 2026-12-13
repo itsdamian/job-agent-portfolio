@@ -7,6 +7,7 @@ export type Route =
   | { name: 'candidates' }
   | { name: 'applied' }
   | { name: 'job'; id: number }
+  | { name: 'review'; id: number; resumeId: number }
   | { name: 'notfound'; hash: string }
 
 export const DEFAULT_ROUTE: Route = { name: 'deck' }
@@ -18,6 +19,8 @@ export function parseHash(hash: string): Route {
   if (path === 'list') return { name: 'list' }
   if (path === 'candidates') return { name: 'candidates' }
   if (path === 'applied') return { name: 'applied' }
+  const review = /^job\/(\d+)\/resume\/(\d+)$/.exec(path)
+  if (review) return { name: 'review', id: Number(review[1]), resumeId: Number(review[2]) }
   const job = /^job\/(\d+)$/.exec(path)
   if (job) return { name: 'job', id: Number(job[1]) }
   return { name: 'notfound', hash }
@@ -35,6 +38,8 @@ export function hrefFor(route: Route): string {
       return '#/applied'
     case 'job':
       return `#/job/${route.id}`
+    case 'review':
+      return `#/job/${route.id}/resume/${route.resumeId}`
     case 'notfound':
       return route.hash
   }

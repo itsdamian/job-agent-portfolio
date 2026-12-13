@@ -1,0 +1,312 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { acceptRequirements, ApiError, fetchPrepare, startPrepare } from '../api/client'
+import type { Job, PrepareStatus } from '../api/types'
+import { hrefFor } from '../hooks/useHashRoute'
+
+const STEP_LABEL: Record<string, string> = {
+  parse: '解析職缺內容',
+  assess: '對照你的經歷並評估',
+  resume: '產生一頁式履歷',
+}
+const STATUS_LABEL: Record<string, string> = {
+  pending: '等待',
+  running: '進行中…',
+  ok: '完成',
+  skipped: '先前已完成',
+  failed: '失敗',
+  needs_input: '需要你確認',
+}
+
+const usd = (value: string) => `US$${Number(value).toFixed(2)}`
+
+type Gate = {
+  kind: 'confirm' | 'budget'
+  estimate: string | null
+  message: string
+}
+
+/**
+ * "Prepare application": paste the full job description, see what it may cost, and follow the
+ * steps (parse, assess, draft the resume). A run that failed is retried from the failed step.
+ * It also tells a person why nothing happens when the daily limit or the confirm threshold is hit.
+ */
+export function PrepareDrawer({
+  job,
+  onClose,
+  onChanged,
+  pollMs = 2000,
+}: {
+  job: Job
+  onClose: () => void
+  onChanged: () => void
+  pollMs?: number
+}) {
+  const [status, setStatus] = useState<PrepareStatus | null>(null)
+  const [jd, setJd] = useState('')
+  const [gate, setGate] = useState<Gate | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const panel = useRef<HTMLDivElement>(null)
+
+  // Focus goes into the drawer, stays inside it, and returns to where it was when it closes.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    panel.current?.querySelector<HTMLElement>('h2')?.focus()
+    return () => before?.focus?.()
+  }, [])
+
+  useEffect(() => {
+    let current = true
+    fetchPrepare(job.id)
+      .then((s) => current && setStatus(s))
+      .catch(() => current && setError('無法讀取準備進度。'))
+    return () => {
+      current = false
+    }
+  }, [job.id])
+
+  // While a run is going, ask for its progress; tell the list when it ends.
+  const running = status?.state === 'running'
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setTimeout(() => {
+      fetchPrepare(job.id)
+        .then(setStatus)
+        .catch(() => setError('讀取進度失敗，稍後會再試。'))
+    }, pollMs)
+    return () => window.clearTimeout(timer)
+  }, [running, status, job.id, pollMs])
+  const state = status?.state
+  useEffect(() => {
+    if (state && state !== 'running' && state !== 'none') onChanged()
+    // only when a run ends
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state])
+
+  const explain = useCallback(
+    (e: unknown) => {
+      if (e instanceof ApiError) {
+        if (e.code === 'needs_confirmation')
+          return setGate({
+            kind: 'confirm',
+            estimate: e.estimateUsd,
+            message: e.message,
+          })
+        if (e.code === 'over_budget')
+          return setGate({
+            kind: 'budget',
+            estimate: e.estimateUsd,
+            message: e.message,
+          })
+        if (e.code === 'already_running') return fetchPrepare(job.id).then(setStatus)
+        if (e.code === 'no_jd') return setError('請先貼上完整的職缺內容。')
+        if (e.code === 'feature_unavailable') return setError(`目前無法使用：${e.message}`)
+        if (e.code === 'not_shortlisted') return setError('這個職缺還沒有加入候選。')
+      }
+      setError('這一步沒有成功，請稍後再試。')
+    },
+    [job.id],
+  )
+
+  async function start(confirm: boolean) {
+    setBusy(true)
+    setError(null)
+    setGate(null)
+    try {
+      setStatus(await startPrepare(job.id, { jdText: jd.trim() || undefined, confirm }))
+    } catch (e) {
+      await explain(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function acceptAndContinue() {
+    setBusy(true)
+    setError(null)
+    setGate(null)
+    try {
+      await acceptRequirements(job.id, confirmed)
+      setStatus(await startPrepare(job.id, { confirm: confirmed }))
+    } catch (e) {
+      await explain(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const needsJd = status?.state === 'none' && job.jd_status !== 'full'
+  const failedStep = status?.steps.find((s) => s.status === 'failed')
+  const reviewStep = status?.steps.find((s) => s.status === 'needs_input')
+
+  return (
+    <div
+      className="dk-drawer-backdrop"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose()
+        if (e.key !== 'Tab' || !panel.current) return
+        const focusable = panel.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea, input, select, [tabindex="0"]',
+        )
+        if (focusable.length === 0) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }}
+    >
+      <div
+        className="dk-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dk-prep-title"
+        ref={panel}
+      >
+        <div className="dk-drawer-head">
+          <div>
+            <h2 id="dk-prep-title" tabIndex={-1}>
+              準備投遞
+            </h2>
+            <div className="dk-muted">
+              {job.company}　{job.title}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="關閉">
+            ✕
+          </button>
+        </div>
+
+        <ol className="dk-steps" aria-label="準備的步驟">
+          {(status?.steps.length
+            ? status.steps
+            : [{ step: 'parse' }, { step: 'assess' }, { step: 'resume' }].map((s) => ({
+                ...s,
+                status: 'pending',
+                error: null,
+              }))
+          ).map((step) => (
+            <li key={step.step} data-status={step.status}>
+              <span>{STEP_LABEL[step.step] ?? step.step}</span>
+              <span className="dk-muted">{STATUS_LABEL[step.status] ?? step.status}</span>
+            </li>
+          ))}
+        </ol>
+
+        {needsJd && (
+          <label className="dk-field">
+            完整職缺內容
+            <textarea
+              rows={8}
+              value={jd}
+              onChange={(e) => setJd(e.target.value)}
+              placeholder="通知信通常只有摘要；貼上職缺頁面的完整內容後才能解析。"
+            />
+          </label>
+        )}
+
+        {status && status.state !== 'none' && Number(status.estimate_usd) > 0 && (
+          <p className="dk-muted">這次預估最多約 {usd(status.estimate_usd)}（實際通常更少）。</p>
+        )}
+
+        {gate && (
+          <div className="dk-gate" role="alert">
+            <p>
+              {gate.kind === 'budget' ? '超過今天的上限，沒有開始。' : '需要你確認再開始。'}
+              {gate.estimate && `預估最多約 ${usd(gate.estimate)}。`}
+            </p>
+            <p className="dk-muted">{gate.message}</p>
+            {gate.kind === 'confirm' && (
+              <label className="dk-inline">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(e) => setConfirmed(e.target.checked)}
+                />
+                我知道今天已經準備過多筆，這一筆也要繼續
+              </label>
+            )}
+          </div>
+        )}
+        {error && (
+          <p className="dk-error" role="alert">
+            {error}
+          </p>
+        )}
+        {failedStep && (
+          <p className="dk-error" role="alert">
+            {STEP_LABEL[failedStep.step]}失敗：{failedStep.error ?? '未知原因'}
+          </p>
+        )}
+        {reviewStep && (
+          <p role="status">
+            職缺內容裡有幾條需求需要你看過，確認後才會繼續評估。確認後會以已確認的需求評估。
+          </p>
+        )}
+
+        <div className="dk-drawer-actions">
+          <button type="button" onClick={onClose}>
+            {status?.state === 'done' ? '關閉' : '取消'}
+          </button>
+          {(status === null || status.state === 'none') && (
+            <button
+              type="button"
+              className="dk-primary"
+              disabled={busy || (needsJd && !jd.trim())}
+              onClick={() => void start(false)}
+            >
+              開始準備投遞
+            </button>
+          )}
+          {gate?.kind === 'confirm' && (
+            <button
+              type="button"
+              className="dk-primary"
+              disabled={busy || !confirmed}
+              onClick={() => void start(true)}
+            >
+              確認並開始
+            </button>
+          )}
+          {status?.state === 'failed' && !gate && (
+            <button
+              type="button"
+              className="dk-primary"
+              disabled={busy}
+              onClick={() => void start(false)}
+            >
+              從失敗的那一步重試
+            </button>
+          )}
+          {status?.state === 'needs_input' && (
+            <button
+              type="button"
+              className="dk-primary"
+              disabled={busy}
+              onClick={() => void acceptAndContinue()}
+            >
+              確認需求並繼續
+            </button>
+          )}
+          {status?.state === 'done' && status.resume_version_id !== null && (
+            <a
+              className="dk-primary-link"
+              href={hrefFor({
+                name: 'review',
+                id: job.id,
+                resumeId: status.resume_version_id,
+              })}
+            >
+              預覽並核准
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

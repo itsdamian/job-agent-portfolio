@@ -1,6 +1,20 @@
-import { useEffect, useState } from 'react'
-import { fetchApplied, fetchJobs, putApplication, setTriage } from '../api/client'
-import type { AppliedEntry, Job } from '../api/types'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  ApiError,
+  fetchApplied,
+  fetchFile,
+  fetchJobs,
+  fetchPrepare,
+  fetchSnapshots,
+  putApplication,
+  saveBlob,
+  setTriage,
+  ZIP_PATH,
+} from '../api/client'
+import type { AppliedEntry, Job, PrepareStatus, Snapshot } from '../api/types'
+import { PrepareDrawer } from '../components/PrepareDrawer'
+import { featureOf, useCapabilities } from '../hooks/capabilitiesContext'
+import { hrefFor } from '../hooks/useHashRoute'
 import { highlightTags } from '../components/highlightTags'
 import { safeHttpUrl, sortJobs } from '../format'
 
@@ -94,6 +108,22 @@ function MarkApplied({
   )
 }
 
+interface Progress {
+  prepare: PrepareStatus | null
+  snapshots: Snapshot[]
+}
+
+/** Where a candidate stands in "prepare application", in words. */
+function progressChip(p: Progress | undefined): string | null {
+  if (!p) return null
+  if (p.snapshots.length > 0) return '履歷已核准'
+  if (p.prepare?.state === 'done') return '履歷已產生，待核准'
+  if (p.prepare?.state === 'running') return '準備中'
+  if (p.prepare?.state === 'failed') return '準備失敗，可重試'
+  if (p.prepare?.state === 'needs_input') return '需求待你確認'
+  return null
+}
+
 export function CandidatesPage() {
   const [jobs, setJobs] = useState<Job[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -101,6 +131,38 @@ export function CandidatesPage() {
   const [rowErrors, setRowErrors] = useState<Record<number, string>>({})
   const [removed, setRemoved] = useState<Job | null>(null)
   const [applied, setApplied] = useState<Record<number, AppliedEntry>>({})
+  const [progress, setProgress] = useState<Record<number, Progress>>({})
+  const [drawer, setDrawer] = useState<Job | null>(null)
+  const [zipMessage, setZipMessage] = useState<string | null>(null)
+  const { capabilities } = useCapabilities()
+  const resumeFeature = featureOf(capabilities, 'resume_generation')
+  const canPrepare = resumeFeature === null || resumeFeature.status === 'available'
+
+  const loadProgress = useCallback((jobId: number) => {
+    return Promise.allSettled([fetchPrepare(jobId), fetchSnapshots(jobId)]).then(([p, s]) =>
+      setProgress((all) => ({
+        ...all,
+        [jobId]: {
+          prepare: p.status === 'fulfilled' ? p.value : null,
+          snapshots: s.status === 'fulfilled' ? s.value : [],
+        },
+      })),
+    )
+  }, [])
+
+  async function exportAll() {
+    setZipMessage(null)
+    try {
+      const { blob, filename } = await fetchFile(ZIP_PATH)
+      saveBlob(blob, filename ?? 'resumes.zip')
+    } catch (e) {
+      setZipMessage(
+        e instanceof ApiError && e.code === 'no_snapshots'
+          ? '還沒有已核准的履歷可以匯出。'
+          : '匯出失敗，請稍後再試。',
+      )
+    }
+  }
   const loadApplied = () =>
     fetchApplied()
       .then((list) => setApplied(Object.fromEntries(list.map((e) => [e.posting_id, e]))))
@@ -115,13 +177,18 @@ export function CandidatesPage() {
     fetchJobs({ days: 7, includeFiltered: true, includeDismissed: false })
       .then((list) => {
         if (!current) return
-        setJobs(sortJobs(list.jobs.filter((j) => j.triage_status === 'shortlisted'), 'score'))
+        const shortlisted = sortJobs(
+          list.jobs.filter((j) => j.triage_status === 'shortlisted'),
+          'score',
+        )
+        setJobs(shortlisted)
+        shortlisted.forEach((j) => void loadProgress(j.id))
       })
       .catch(() => current && setError('無法讀取候選清單，請稍後再試。'))
     return () => {
       current = false
     }
-  }, [])
+  }, [loadProgress])
 
   async function change(job: Job, status: 'dismissed' | 'shortlisted') {
     setBusy((ids) => new Set(ids).add(job.id))
@@ -136,7 +203,10 @@ export function CandidatesPage() {
         setRemoved(null)
       }
     } catch {
-      setRowErrors((errors) => ({ ...errors, [job.id]: '更新失敗，請再試一次。' }))
+      setRowErrors((errors) => ({
+        ...errors,
+        [job.id]: '更新失敗，請再試一次。',
+      }))
     } finally {
       setBusy((ids) => {
         const next = new Set(ids)
@@ -150,6 +220,12 @@ export function CandidatesPage() {
     <section className="dk-candidates" aria-labelledby="dk-cand-title">
       <h1 id="dk-cand-title">候選清單</h1>
       <p className="dk-muted">最近 7 天加入候選的職缺。</p>
+      <div className="dk-buttons">
+        <button type="button" onClick={() => void exportAll()}>
+          匯出全部（zip）
+        </button>
+        {zipMessage && <span role="status">{zipMessage}</span>}
+      </div>
       {error && (
         <p className="alert" role="alert">
           {error}
@@ -157,9 +233,7 @@ export function CandidatesPage() {
       )}
       {removed && (
         <p className="dk-error" role="status">
-          <span>
-            已移出候選，「{removed.company}」改為略過。
-          </span>
+          <span>已移出候選，「{removed.company}」改為略過。</span>
           <button type="button" onClick={() => void change(removed, 'shortlisted')}>
             復原
           </button>
@@ -177,7 +251,11 @@ export function CandidatesPage() {
           {jobs.map((job) => {
             const link = safeHttpUrl(job.url)
             return (
-              <li key={job.id} className="dk-row dk-row-wide" aria-label={`${job.company} ${job.title}`}>
+              <li
+                key={job.id}
+                className="dk-row dk-row-wide"
+                aria-label={`${job.company} ${job.title}`}
+              >
                 <span className="dk-row-score" aria-label={`分數 ${job.screening?.score ?? '無'}`}>
                   {job.screening?.score ?? '—'}
                 </span>
@@ -192,13 +270,59 @@ export function CandidatesPage() {
                       </li>
                     ))}
                   </ul>
+                  {progressChip(progress[job.id]) && (
+                    <span className="dk-chip">{progressChip(progress[job.id])}</span>
+                  )}
                   <div className="dk-buttons">
+                    {progress[job.id]?.snapshots[0] ? (
+                      <a
+                        className="dk-primary-link"
+                        href={hrefFor({
+                          name: 'review',
+                          id: job.id,
+                          resumeId: progress[job.id].snapshots[0].id,
+                        })}
+                      >
+                        看快照與下載
+                      </a>
+                    ) : progress[job.id]?.prepare?.state === 'done' &&
+                      progress[job.id]?.prepare?.resume_version_id ? (
+                      <a
+                        className="dk-primary-link"
+                        href={hrefFor({
+                          name: 'review',
+                          id: job.id,
+                          resumeId: progress[job.id].prepare!.resume_version_id!,
+                        })}
+                      >
+                        預覽並核准
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dk-primary"
+                        disabled={!canPrepare}
+                        aria-describedby={canPrepare ? undefined : `dk-why-${job.id}`}
+                        onClick={() => setDrawer(job)}
+                      >
+                        {progress[job.id]?.prepare?.state === 'failed' ? '重試準備' : '準備投遞'}
+                      </button>
+                    )}
+                    {!canPrepare && (
+                      <span id={`dk-why-${job.id}`} className="dk-faint">
+                        {resumeFeature?.detail || '需要設定 API key 才能準備投遞'}
+                      </span>
+                    )}
                     {link && (
                       <a href={link} target="_blank" rel="noopener noreferrer">
                         原始連結
                       </a>
                     )}
-                    <MarkApplied job={job} applied={applied[job.id]} onChanged={() => void loadApplied()} />
+                    <MarkApplied
+                      job={job}
+                      applied={applied[job.id]}
+                      onChanged={() => void loadApplied()}
+                    />
                     <button
                       type="button"
                       className="dk-danger"
@@ -218,6 +342,13 @@ export function CandidatesPage() {
             )
           })}
         </ul>
+      )}
+      {drawer && (
+        <PrepareDrawer
+          job={drawer}
+          onClose={() => setDrawer(null)}
+          onChanged={() => void loadProgress(drawer.id)}
+        />
       )}
     </section>
   )

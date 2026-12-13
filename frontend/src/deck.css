@@ -838,3 +838,134 @@
   display: grid;
   gap: 2px;
 }
+
+/* ---- prepare drawer and review ---- */
+.dk-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(10 20 30 / 45%);
+}
+.dk-drawer {
+  width: min(520px, 100%);
+  height: 100%;
+  overflow-y: auto;
+  padding: 20px;
+  background: var(--dk-paper, #fff);
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.dk-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dk-drawer-head h2 {
+  margin: 0;
+}
+.dk-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.dk-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.dk-steps li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--dk-line-ctl, #8a99a5);
+  border-radius: 10px;
+}
+.dk-steps li[data-status='failed'] {
+  border-color: #b3261e;
+}
+.dk-steps li[data-status='ok'],
+.dk-steps li[data-status='skipped'] {
+  background: #e6f3ef;
+}
+.dk-field {
+  display: grid;
+  gap: 4px;
+}
+.dk-field textarea {
+  width: 100%;
+  font: inherit;
+}
+.dk-gate {
+  padding: 10px 12px;
+  border: 1px solid #8a6d1d;
+  border-radius: 10px;
+  background: #fbf3dc;
+}
+.dk-review {
+  display: grid;
+  gap: 16px;
+}
+@media (min-width: 900px) {
+  .dk-review {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+.dk-preview {
+  width: 100%;
+  min-height: 70vh;
+  border: 1px solid var(--dk-line-ctl, #8a99a5);
+  border-radius: 10px;
+  background: #fff;
+}
+.dk-panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--dk-line-ctl, #8a99a5);
+  border-radius: 12px;
+  background: var(--dk-paper, #fff);
+}
+.dk-panel h2,
+.dk-panel h3 {
+  margin: 0;
+}
+.dk-finding {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.dk-finding[data-level='block'] {
+  color: #b3261e;
+}
+.dk-src {
+  display: inline-block;
+  margin: 2px 4px 0 0;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #e6f3ef;
+  font-size: 0.85em;
+}
+.dk-editor textarea,
+.dk-editor input {
+  width: 100%;
+  font: inherit;
+}
+.dk-panel-stack {
+  display: grid;
+  gap: 12px;
+}
+.dk-review-page h1 {
+  margin-bottom: 14px;
+}
+.dk-panel .dk-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

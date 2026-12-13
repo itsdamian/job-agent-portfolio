@@ -69,7 +69,7 @@ export interface IngestStatus {
 }
 
 export interface ErrorBody {
-  error: { code: string; message: string }
+  error: { code: string; message: string; estimate_usd?: string }
 }
 
 export interface JobQuery {
@@ -151,4 +151,71 @@ export interface Application {
   note: string | null
   resume_version_id: number | null
   score: ScoreAtApply | null
+}
+
+export interface PrepareStep {
+  step: 'parse' | 'assess' | 'resume' | string
+  status: 'pending' | 'running' | 'ok' | 'skipped' | 'failed' | 'needs_input' | string
+  error: string | null
+}
+
+/** One "prepare application" run (GET/POST /api/jobs/{id}/prepare). */
+export interface PrepareStatus {
+  run_id: number | null
+  state: 'none' | 'running' | 'needs_input' | 'failed' | 'done' | string
+  steps: PrepareStep[]
+  estimate_usd: string
+  resume_version_id: number | null
+}
+
+export interface Finding {
+  validator: string
+  bullet_index: number | null
+  level: 'block' | 'warn' | string
+  message: string
+}
+
+export interface ResumeBullet {
+  text: string
+  source_item_ids: string[]
+}
+
+export interface ResumeEntry {
+  title: string
+  organisation: string | null
+  period: string | null
+  bullets: ResumeBullet[]
+}
+
+export interface ResumeContent {
+  name: string
+  contact: string[]
+  headline: string | null
+  skills: string[]
+  experience: ResumeEntry[]
+  education: ResumeEntry[]
+  career_window: string
+}
+
+export interface ResumeRun {
+  resume_id: number
+  status: 'awaiting_approval' | 'approving' | 'approved' | 'failed' | 'working' | string
+  can_approve: boolean
+  content: ResumeContent | null
+  findings: Finding[]
+  layout: { pages: number; foot_whitespace: number; problems: string[] } | null
+  failure: string | null
+  notice: string | null
+  cost_usd: string
+  snapshot_id: number | null
+}
+
+export interface Snapshot {
+  id: number
+  posting_id: number
+  approved_at: string
+  cost_usd: string
+  model: string | null
+  pdf_sha256: string | null
+  docx_sha256: string | null
 }
