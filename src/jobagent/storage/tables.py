@@ -171,7 +171,36 @@ resume_version = Table(
     "resume_version",
     metadata,
     Column("id", BigInteger, primary_key=True),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("career_window", Text, nullable=False),
     Column("bullets", JSONB, nullable=False),
+    Column("typst_source", Text),
+    Column("pdf_path", Text),
+    Column("validation", JSONB),
+    Column("approved_at", DateTime(timezone=True)),
+    Column("graph_thread_id", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    # snapshots (migration 0009): an approved row is immutable, enforced by a trigger
+    Column("status", Text, nullable=False),
+    Column("content", JSONB),
+    Column("source_record", JSONB),
+    Column("docx_key", Text),
+    Column("pdf_sha256", Text),
+    Column("docx_sha256", Text),
+    Column("cost_usd", Numeric(12, 6), nullable=False),
+)
+
+application = Table(
+    "application",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("resume_version_id", BigInteger),
+    Column("status", Text, nullable=False),
+    Column("applied_on", Date),
+    Column("notes", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
 job_preference = Table(

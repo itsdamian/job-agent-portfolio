@@ -33,17 +33,7 @@ FAMILY = {
 # Real columns that tables.py deliberately does not declare (the application never touches them).
 UNDECLARED: dict[str, set[str]] = {
     "alert_email": {"created_at"},
-    # P4-4 declares the whole table when it extends it for snapshots; delete this entry then.
-    "resume_version": {
-        "approved_at",
-        "career_window",
-        "created_at",
-        "graph_thread_id",
-        "pdf_path",
-        "posting_id",
-        "typst_source",
-        "validation",
-    },
+    "application": {"next_follow_up", "recruiter_contact", "result"},
 }
 
 
