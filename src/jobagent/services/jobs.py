@@ -1,5 +1,6 @@
 """The daily list and one posting's detail (spec 4.1, plan D10)."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -77,6 +78,7 @@ def list_jobs(
     min_score: int | None = None,
     include_filtered: bool = False,
     include_dismissed: bool = False,
+    triage: Sequence[str] | None = None,
     limit: int = MAX_LIMIT,
     include_private: bool = False,
 ) -> JobList:
@@ -90,7 +92,13 @@ def list_jobs(
         raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
     params: dict[str, Any] = {"since": now - timedelta(days=days), "limit": limit}
     where = ["p.first_seen_at >= :since"]
-    if not include_dismissed:
+    if triage:
+        bad = [t for t in triage if t not in TRIAGE_STATUSES]
+        if bad:
+            raise ValueError(f"triage must be among {', '.join(TRIAGE_STATUSES)}")
+        where.append("p.triage_status = ANY(:triage)")
+        params["triage"] = list(triage)
+    elif not include_dismissed:
         where.append("p.triage_status <> 'dismissed'")
     if min_score is not None:
         where.append("s.score >= :min_score")

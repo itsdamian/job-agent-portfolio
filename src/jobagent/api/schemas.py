@@ -5,9 +5,9 @@ screening only ranks (spec 4.1). The recommendation exists only in the fit asses
 posting that has a full job description (``AssessmentOut``).
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -322,3 +322,18 @@ def llm_usage_out(usage: Usage, by_purpose: list[PurposeTotal]) -> LLMUsageOut:
             for t in by_purpose
         ],
     )
+
+
+class ApplicationIn(Model):
+    status: Literal["applied", "preparing"]
+    applied_on: date | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    resume_version_id: int | None = None
+
+
+class ApplicationOut(Model):
+    posting_id: int
+    status: str
+    applied_on: date | None
+    note: str | None
+    resume_version_id: int | None

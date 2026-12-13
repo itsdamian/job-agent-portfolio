@@ -10,7 +10,7 @@ import logging
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from jobagent.api import auth, schemas
 from jobagent.core.preference import JobPreference
-from jobagent.services import budget, capabilities, daily, jd, jobs, rules, status
+from jobagent.services import applications, budget, capabilities, daily, jd, jobs, rules, status
 from jobagent.services import preference as preference_service
 from jobagent.services.capabilities import KeyHealth
 from jobagent.services.runtime import (
@@ -208,6 +208,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         min_score: Annotated[int | None, Query(ge=0, le=100)] = None,
         include_filtered: bool = False,
         include_dismissed: bool = False,
+        triage: Annotated[list[str] | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=jobs.MAX_LIMIT)] = jobs.MAX_LIMIT,
     ) -> schemas.JobListOut:
         result = jobs.list_jobs(
@@ -217,6 +218,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             min_score=min_score,
             include_filtered=include_filtered,
             include_dismissed=include_dismissed,
+            triage=triage,
             limit=limit,
             include_private=private_ok(),
         )
@@ -282,6 +284,23 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             jobs.get_job_detail(d.engine, posting_id, include_private=private_ok())
         )
 
+    # --- applications -------------------------------------------------------------------------
+
+    @app.put("/api/jobs/{posting_id}/application", response_model=schemas.ApplicationOut)
+    def put_application(
+        posting_id: int, body: schemas.ApplicationIn, d: Deps
+    ) -> schemas.ApplicationOut:
+        done = applications.put(
+            d.engine,
+            posting_id,
+            status=body.status,
+            applied_on=body.applied_on,
+            note=body.note,
+            resume_version_id=body.resume_version_id,
+            today=d.today(),
+        )
+        return schemas.ApplicationOut(**asdict(done))
+
     # --- the import ---------------------------------------------------------------------------
 
     @app.post("/api/ingest/run", status_code=202, response_model=schemas.IngestStartedOut)
@@ -340,6 +359,10 @@ def _register_errors(app: FastAPI) -> None:
     @app.exception_handler(jd.NothingToAcceptError)
     async def _nothing(_: Request, exc: jd.NothingToAcceptError):
         return _error(409, "nothing_to_accept", str(exc))
+
+    @app.exception_handler(applications.PostingMissingError)
+    async def _posting_missing(_: Request, exc: applications.PostingMissingError):
+        return _error(404, "not_found", str(exc))
 
     @app.exception_handler(ValueError)
     async def _value(_: Request, exc: ValueError):

@@ -1052,3 +1052,83 @@ def test_llm_usage_needs_the_token_when_auth_is_on(db_url, engine):
         client.get("/api/llm/usage", headers={"Authorization": f"Bearer {TOKEN}"}).status_code
         == 200
     )
+
+
+# --- triage filter (P5-2) ----------------------------------------------------------------------
+
+
+def test_triage_filter_keeps_only_those_states_and_leaves_the_rest_unchanged(client, engine):
+    add_posting(engine, "N", score=50)
+    add_posting(engine, "S", triage="shortlisted", score=90)
+    add_posting(engine, "D", triage="dismissed", score=80)
+
+    assert titles(client.get("/api/jobs?triage=shortlisted")) == ["S"]
+    assert sorted(titles(client.get("/api/jobs?triage=shortlisted&triage=dismissed"))) == ["D", "S"]
+    # without the filter nothing changed: dismissed stay hidden
+    assert titles(client.get("/api/jobs")) == ["S", "N"]
+    # min_score still works together with it
+    assert titles(client.get("/api/jobs?triage=shortlisted&min_score=95")) == []
+    assert titles(client.get("/api/jobs?min_score=60")) == ["S"]
+
+
+def test_triage_filter_rejects_unknown_states(client):
+    assert client.get("/api/jobs?triage=bogus").status_code in (400, 422)
+
+
+# --- application marking (P5-3) ----------------------------------------------------------------
+
+
+def approved_snapshot(engine, posting_id):
+    with engine.begin() as conn:
+        return conn.execute(
+            text(
+                "INSERT INTO resume_version (posting_id, career_window, status, approved_at) "
+                "VALUES (:p, 'recent_only', 'approved', now()) RETURNING id"
+            ),
+            {"p": posting_id},
+        ).scalar_one()
+
+
+def test_marking_applied_and_back_and_the_note_and_snapshot(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted")
+    snap = approved_snapshot(engine, pid)
+
+    done = client.put(f"/api/jobs/{pid}/application", json={
+        "status": "applied", "note": "  via referral ", "resume_version_id": snap})  # fmt: skip
+    assert done.status_code == 200, done.text
+    assert done.json() == {"posting_id": pid, "status": "applied", "applied_on": "2026-10-14",
+                           "note": "via referral", "resume_version_id": snap}  # fmt: skip
+
+    back = client.put(f"/api/jobs/{pid}/application", json={"status": "preparing"})
+    assert back.json()["status"] == "preparing" and back.json()["applied_on"] is None
+    assert scalar(engine, "SELECT count(*) FROM application WHERE posting_id = :p", p=pid) == 1
+
+    dated = client.put(f"/api/jobs/{pid}/application",
+                       json={"status": "applied", "applied_on": "2026-10-01"})  # fmt: skip
+    assert dated.json()["applied_on"] == "2026-10-01"
+
+
+def test_application_refuses_bad_input(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted")
+    other = add_posting(engine, "B", triage="shortlisted")
+    draft = scalar(
+        engine,
+        "INSERT INTO resume_version (posting_id, career_window) VALUES (:p, 'recent_only') RETURNING id",
+        p=pid,
+    )
+    url = f"/api/jobs/{pid}/application"
+    assert (
+        client.put(url, json={"status": "applied", "resume_version_id": 99999}).status_code == 422
+    )
+    assert (
+        client.put(url, json={"status": "applied", "resume_version_id": draft}).status_code == 422
+    )
+    foreign = approved_snapshot(engine, other)
+    assert (
+        client.put(url, json={"status": "applied", "resume_version_id": foreign}).status_code == 422
+    )
+    assert (
+        client.put(url, json={"status": "applied", "applied_on": "2026-10-15"}).status_code == 422
+    )
+    assert client.put(url, json={"status": "interviewing"}).status_code == 422
+    assert client.put("/api/jobs/999999/application", json={"status": "applied"}).status_code == 404
