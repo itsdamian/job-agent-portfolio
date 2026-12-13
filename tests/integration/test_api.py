@@ -1098,8 +1098,11 @@ def test_marking_applied_and_back_and_the_note_and_snapshot(client, engine):
     done = client.put(f"/api/jobs/{pid}/application", json={
         "status": "applied", "note": "  via referral ", "resume_version_id": snap})  # fmt: skip
     assert done.status_code == 200, done.text
-    assert done.json() == {"posting_id": pid, "status": "applied", "applied_on": "2026-10-14",
-                           "note": "via referral", "resume_version_id": snap}  # fmt: skip
+    body = done.json()
+    assert {k: body[k] for k in ("posting_id", "status", "applied_on", "note", "resume_version_id")} == {
+        "posting_id": pid, "status": "applied", "applied_on": "2026-10-14",
+        "note": "via referral", "resume_version_id": snap,
+    }  # fmt: skip
 
     back = client.put(f"/api/jobs/{pid}/application", json={"status": "preparing"})
     assert back.json()["status"] == "preparing" and back.json()["applied_on"] is None
@@ -1134,3 +1137,81 @@ def test_application_refuses_bad_input(client, engine):
     )
     assert client.put(url, json={"status": "interviewing"}).status_code == 422
     assert client.put("/api/jobs/999999/application", json={"status": "applied"}).status_code == 404
+
+
+# --- application history: the score at the time of applying -----------------------------------
+
+
+def add_assessment(engine, posting_id, score, *, used_private=False, model="claude-sonnet-5-5"):
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+                "recruiter_summary, career_window, recent_years, total_years, model, "
+                "prompt_version, used_private) VALUES (:p, :s, 'apply', 'ok', 'recent_only', "
+                "2, 5, :m, 'v', :u)"
+            ),
+            {"p": posting_id, "s": score, "m": model, "u": used_private},
+        )
+
+
+def test_the_score_is_frozen_when_marked_applied(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted", score=77)
+    add_assessment(engine, pid, 84)
+    url = f"/api/jobs/{pid}/application"
+
+    applied = client.put(url, json={"status": "applied"}).json()
+    assert applied["score"]["screening_score"] == 77
+    assert applied["score"]["assessment"]["overall_score"] == 84
+
+    # the posting is assessed again later and scores differently: the history keeps what it was
+    add_assessment(engine, pid, 40)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE job_screening SET score = 10 WHERE posting_id = :p"), {"p": pid})
+    history = client.get("/api/applications").json()
+    assert [h["score"]["assessment"]["overall_score"] for h in history] == [84]
+    assert history[0]["score"]["screening_score"] == 77
+    assert history[0]["company"] == "Acme" and history[0]["applied_on"] == "2026-10-14"
+
+    # editing the note or the date keeps the frozen score
+    edited = client.put(url, json={"status": "applied", "note": "referral"}).json()
+    assert edited["score"]["assessment"]["overall_score"] == 84
+
+    # unmarking drops it from the history; marking again freezes the scores as they are now
+    client.put(url, json={"status": "preparing"})
+    assert client.get("/api/applications").json() == []
+    again = client.put(url, json={"status": "applied"}).json()
+    assert again["score"]["assessment"]["overall_score"] == 40
+    assert again["score"]["screening_score"] == 10
+
+
+def test_get_application_and_the_empty_history(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted")
+    assert client.get("/api/applications").json() == []
+    assert client.get(f"/api/jobs/{pid}/application").json()["status"] == "none"
+    assert client.get("/api/jobs/999999/application").status_code == 404
+
+
+def test_marking_applied_links_the_newest_approved_snapshot(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted")
+    approved_snapshot(engine, pid)
+    newest = approved_snapshot(engine, pid)
+    done = client.put(f"/api/jobs/{pid}/application", json={"status": "applied"}).json()
+    assert done["resume_version_id"] == newest
+
+
+def test_a_posting_without_scores_still_gets_a_history_line(client, engine):
+    pid = add_posting(engine, "A", triage="shortlisted")
+    client.put(f"/api/jobs/{pid}/application", json={"status": "applied"})
+    score = client.get("/api/applications").json()[0]["score"]
+    assert score["screening_score"] is None and score["assessment"] is None
+
+
+def test_demo_mode_hides_a_score_made_with_private_items(db_url, engine):
+    demo = make_client(db_url, engine, demo_mode=True)
+    pid = add_posting(engine, "A", triage="shortlisted", score=60)
+    add_assessment(engine, pid, 90, used_private=True)
+    demo.put(f"/api/jobs/{pid}/application", json={"status": "applied"})
+    score = demo.get("/api/applications").json()[0]["score"]
+    assert score["assessment"] is None and score["assessment_withheld"] is True
+    assert score["screening_score"] == 60

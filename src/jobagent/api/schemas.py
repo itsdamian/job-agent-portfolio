@@ -331,12 +331,40 @@ class ApplicationIn(Model):
     resume_version_id: int | None = None
 
 
+class AssessmentAtApplyOut(Model):
+    overall_score: int
+    recommendation: str
+    model: str
+    assessed_at: str
+
+
+class ScoreAtApplyOut(Model):
+    """What the AI scored the posting when it was marked applied (a frozen copy)."""
+
+    screening_score: int | None
+    hard_filter_passed: bool | None
+    assessment: AssessmentAtApplyOut | None
+    # True when demo mode left out an assessment that was made with private items in view.
+    assessment_withheld: bool = False
+
+
 class ApplicationOut(Model):
     posting_id: int
     status: str
     applied_on: date | None
     note: str | None
     resume_version_id: int | None
+    score: ScoreAtApplyOut | None = None
+
+
+class AppliedEntryOut(Model):
+    posting_id: int
+    company: str
+    title: str
+    applied_on: date | None
+    note: str | None
+    resume_version_id: int | None
+    score: ScoreAtApplyOut | None
 
 
 class PrepareIn(Model):
@@ -393,3 +421,23 @@ class SnapshotOut(Model):
     model: str | None
     pdf_sha256: str | None
     docx_sha256: str | None
+
+
+def score_at_apply_out(raw: dict | None, *, demo_mode: bool) -> ScoreAtApplyOut | None:
+    if not raw:
+        return None
+    found = raw.get("assessment")
+    withheld = bool(found and demo_mode and found.get("used_private", True))
+    return ScoreAtApplyOut(
+        screening_score=raw.get("screening_score"),
+        hard_filter_passed=raw.get("hard_filter_passed"),
+        assessment=None
+        if not found or withheld
+        else AssessmentAtApplyOut(
+            overall_score=found["overall_score"],
+            recommendation=found["recommendation"],
+            model=found["model"],
+            assessed_at=found["assessed_at"],
+        ),
+        assessment_withheld=withheld,
+    )

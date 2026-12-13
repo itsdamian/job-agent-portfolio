@@ -199,6 +199,7 @@ application = Table(
     Column("status", Text, nullable=False),
     Column("applied_on", Date),
     Column("notes", Text),
+    Column("score_at_apply", JSONB),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

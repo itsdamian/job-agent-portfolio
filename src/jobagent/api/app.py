@@ -10,7 +10,7 @@ import logging
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Annotated
 from urllib.parse import quote
@@ -312,7 +312,39 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             resume_version_id=body.resume_version_id,
             today=d.as_of(),
         )
-        return schemas.ApplicationOut(**asdict(done))
+        return application_out(done, d)
+
+    def application_out(done: applications.Application, d: ApiDeps) -> schemas.ApplicationOut:
+        return schemas.ApplicationOut(
+            posting_id=done.posting_id,
+            status=done.status,
+            applied_on=done.applied_on,
+            note=done.note,
+            resume_version_id=done.resume_version_id,
+            score=schemas.score_at_apply_out(done.score_at_apply, demo_mode=d.settings.demo_mode),
+        )
+
+    @app.get("/api/jobs/{posting_id}/application", response_model=schemas.ApplicationOut)
+    def get_application(posting_id: int, d: Deps) -> schemas.ApplicationOut:
+        jobs.get_job(d.engine, posting_id)
+        found = applications.get(d.engine, posting_id)
+        if found is None:
+            return schemas.ApplicationOut(
+                posting_id=posting_id, status="none", applied_on=None, note=None,
+                resume_version_id=None,
+            )  # fmt: skip
+        return application_out(found, d)
+
+    @app.get("/api/applications", response_model=list[schemas.AppliedEntryOut])
+    def applied_history(d: Deps) -> list[schemas.AppliedEntryOut]:
+        return [
+            schemas.AppliedEntryOut(
+                posting_id=e.posting_id, company=e.company, title=e.title,
+                applied_on=e.applied_on, note=e.note, resume_version_id=e.resume_version_id,
+                score=schemas.score_at_apply_out(e.score_at_apply, demo_mode=d.settings.demo_mode),
+            )
+            for e in applications.list_applied(d.engine)
+        ]  # fmt: skip
 
     # --- prepare an application ---------------------------------------------------------------
 
