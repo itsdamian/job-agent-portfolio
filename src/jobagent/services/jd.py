@@ -37,6 +37,7 @@ __all__ = [
     "PastedJD",
     "PostingNotFoundError",
     "accept_requirements",
+    "clean_jd",
     "submit_jd",
 ]
 
@@ -83,7 +84,7 @@ def submit_jd(
     would give a misleading score. A new JD replaces the posting's requirements and its
     earlier assessments.
     """
-    text = _clean(jd_text)
+    text = clean_jd(jd_text)
     own_engine = engine is None
     engine = engine or make_engine(settings.database_url)
     try:
@@ -174,7 +175,7 @@ def _assess(
     )
 
 
-def _clean(jd_text: str) -> str:
+def clean_jd(jd_text: str) -> str:
     text = jd_text.replace("\r\n", "\n").strip()
     if not has_visible_text(text):
         raise ValueError("the job description is empty")

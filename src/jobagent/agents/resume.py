@@ -310,7 +310,10 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                     "failure": "the model ran out of room writing the resume",
                 }
             except LLMError as exc:
-                return {"status": "failed", "failure": f"the model could not be reached: {exc}"}
+                return {
+                    "status": "failed",
+                    "failure": f"the model could not be reached ({type(exc).__name__})",
+                }
             try:
                 content = to_content(state, result.output)
             except ValidationError as exc:

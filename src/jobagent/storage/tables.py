@@ -243,3 +243,21 @@ rule = Table(
     Column("check_fn", Text, nullable=False),
     Column("enabled", Boolean, nullable=False),
 )
+
+
+prepare_run = Table(
+    "prepare_run",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("run_id", BigInteger, nullable=False),
+    Column("posting_id", BigInteger, nullable=False),
+    Column("step", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error", Text),
+    Column("estimate_usd", Numeric(12, 6), nullable=False),
+    Column("reservation_id", BigInteger),
+    Column("resume_version_id", BigInteger),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+)

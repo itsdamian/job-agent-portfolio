@@ -44,6 +44,8 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("requirement_match", "verdict"): ("met", "partial", "gap"),
     ("resume_version", "career_window"): ("recent_only", "full_history"),
     ("resume_version", "status"): ("draft", "approved"),
+    ("prepare_run", "status"): ("pending", "running", "ok", "skipped", "failed", "needs_input"),
+    ("prepare_run", "step"): ("parse", "assess", "resume"),
     ("application", "status"): ("preparing", "applied", "interviewing", "closed"),
     ("application", "result"): ("no_response", "hr_call", "interview", "offer", "rejected"),
     ("ingest_run", "status"): ("running", "succeeded", "failed"),
@@ -72,7 +74,7 @@ def insert(conn: psycopg.Connection, table: str, **values: Any) -> Any:
     n = next(_counter)
     if table in {"job_screening", "job_requirement", "fit_assessment", "resume_version"}:
         values.setdefault("posting_id", insert(conn, "job_posting"))
-    if table == "application":
+    if table in {"application", "prepare_run"}:
         values.setdefault("posting_id", insert(conn, "job_posting"))
     if table == "requirement_match":
         values.setdefault("assessment_id", insert(conn, "fit_assessment"))
@@ -122,6 +124,7 @@ def insert(conn: psycopg.Connection, table: str, **values: Any) -> Any:
         "requirement_match": {"verdict": "met", "evidence_item_ids": ["demo-item"], "reason": "r"},
         "resume_version": {"career_window": "recent_only"},
         "application": {},
+        "prepare_run": {"run_id": 1, "step": "parse"},
         "rule": {"id": f"rule-{n}", "description": "No em dash.", "check_fn": "no_em_dash"},
         "llm_call": {
             "purpose": "screen",
