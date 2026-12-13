@@ -7,11 +7,11 @@
 <title>視覺稿：卡片滑動、候選清單、一頁式履歷</title>
 <style>
 :root{
-  --fog:#E7ECF0; --paper:#FBFCFD; --ink:#16202B; --ink-2:#4A5766; --ink-3:#7A8796;
-  --line:#CBD4DC; --line-2:#DDE3E9;
+  --fog:#E7ECF0; --paper:#FBFCFD; --ink:#16202B; --ink-2:#4A5766; --ink-3:#5E6B79;
+  --line:#CBD4DC; --line-2:#DDE3E9; --line-ctl:#74818D; --on-go:#fff;
   --go:#0F766E; --go-ink:#0B5A54; --go-bg:#DCEFEC;
   --skip:#B83A32; --skip-bg:#F6E1DF;
-  --later:#9A6A12; --later-bg:#F6EBD2;
+  --later:#7F560A; --later-bg:#F6EBD2;
   --warn-bg:#FBF0D3; --bad-bg:#F6E1DF; --info-bg:#DDE8F3;
   --sans:"Noto Sans TC","PingFang TC","Microsoft JhengHei","Heiti TC",system-ui,sans-serif;
   --serif:"Noto Serif TC","Songti TC","PMingLiU","Source Han Serif TC",serif;
@@ -22,7 +22,7 @@
   :root{
     --fog:#10171E; --paper:#1A232D; --ink:#E7EDF3; --ink-2:#AAB6C3; --ink-3:#7F8C9A;
     --line:#33404C; --line-2:#27323D;
-    --go:#3FB8AC; --go-ink:#7FD6CC; --go-bg:#16322F;
+    --go:#3FB8AC; --go-ink:#7FD6CC; --go-bg:#16322F; --on-go:#06201D; --line-ctl:#6F7C89;
     --skip:#E2776F; --skip-bg:#3A1F1D;
     --later:#E0B25A; --later-bg:#38300F;
     --warn-bg:#3A300F; --bad-bg:#3A1F1D; --info-bg:#1B2B3C;
@@ -32,12 +32,12 @@
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--fog);color:var(--ink);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
-button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);border-radius:var(--r-ctl);padding:9px 14px;min-height:44px}
+button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line-ctl);background:var(--paper);border-radius:var(--r-ctl);padding:9px 14px;min-height:44px}
 button:hover{border-color:var(--ink-3)}
 button:disabled{opacity:.5;cursor:default}
 :focus-visible{outline:3px solid var(--go);outline-offset:2px}
-.btn-go{background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
-.btn-go:hover{background:var(--go-ink);border-color:var(--go-ink)}
+.btn-go{background:var(--go);border-color:var(--go);color:var(--on-go);font-weight:600}
+.btn-go:hover{filter:brightness(.92)}
 .btn-ghost{background:transparent}
 .btn-danger{color:var(--skip);border-color:var(--skip)}
 a{color:var(--go-ink)}
@@ -93,16 +93,16 @@ main:focus{outline:none}
   .stage-side.left .keys{justify-items:end}
   kbd{font:inherit;font-size:.82rem;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:1px 7px;background:var(--paper);color:var(--ink-2)}
 }
-.cardzone{position:relative;width:100%;max-width:560px;touch-action:pan-y}
+.cardzone{position:relative;width:100%;max-width:560px}
 .under{position:absolute;inset:0;transform:translateY(10px) scale(.97);border-radius:var(--r-card);background:var(--paper);opacity:.7;box-shadow:var(--shadow-card)}
 .under.u2{transform:translateY(20px) scale(.94);opacity:.4}
 
 /* the boarding-pass card */
-.pass{position:relative;display:grid;grid-template-columns:1fr;background:var(--paper);border-radius:var(--r-card);box-shadow:var(--shadow-card);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;will-change:transform}
+.pass{position:relative;display:grid;grid-template-columns:1fr;background:var(--paper);border-radius:var(--r-card);box-shadow:var(--shadow-card);overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab;will-change:transform}
 .pass.dragging{cursor:grabbing;transition:none}
 .pass.settle{transition:transform .22s cubic-bezier(.2,.8,.2,1),opacity .22s}
-.stub{position:relative;display:flex;align-items:center;gap:16px;padding:18px 20px 16px;background:var(--go-bg);color:var(--go-ink)}
-.stub.mid{background:var(--info-bg);color:var(--ink)} .stub.low{background:var(--later-bg);color:var(--later)} .stub.filtered{background:var(--bad-bg);color:var(--skip)}
+.stub{touch-action:none;position:relative;display:flex;align-items:center;gap:16px;padding:18px 20px 16px;background:var(--go-bg);color:var(--go-ink)}
+.stub.filtered{background:var(--bad-bg);color:var(--skip)}
 .score{white-space:nowrap;font:800 3.6rem/0.9 var(--sans);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
 .score small{font-size:1rem;font-weight:600;letter-spacing:0;margin-left:2px}
 .stub-reason{font-size:1rem;line-height:1.45;color:var(--ink);text-wrap:pretty;line-break:strict;overflow-wrap:anywhere}
@@ -128,18 +128,27 @@ main:focus{outline:none}
 .stamp.skip{right:20px;color:var(--skip);transform:rotate(11deg)}
 .stamp.later{left:50%;top:46%;color:var(--later);transform:translateX(-50%) rotate(-4deg)}
 
+.filters{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:.9rem}
+.filter-box>summary{cursor:pointer;min-height:44px;display:inline-flex;align-items:center;padding:0 12px;border:1px solid var(--line-ctl);border-radius:var(--r-ctl);background:var(--paper);list-style:none}
+.filter-box>summary::-webkit-details-marker{display:none}
+.filter-box[open]>summary{border-color:var(--ink)}
+.filter-box{position:relative}
+.filter-body{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:6px 0}
+.filters label.inline{display:inline-flex;gap:8px;align-items:center;min-height:44px}
+.filters select{font:inherit;min-height:38px;border-radius:var(--r-ctl);border:1px solid var(--line-ctl);background:var(--paper);color:inherit;padding:2px 8px}
+.filters input{width:20px;height:20px;accent-color:var(--go)}
 .actions{display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;margin-top:6px}
 .act{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:84px;padding:10px 14px;border-radius:16px;font-weight:600}
 .act small{font-weight:400;color:var(--ink-3);font-size:.76rem}
 .act.skip{color:var(--skip);border-color:var(--skip)}
 .act.later{color:var(--later);border-color:var(--later)}
-.act.go{background:var(--go);color:#fff;border-color:var(--go)} .act.go small{color:#D4EFEB}
+.act.go{background:var(--go);color:var(--on-go);border-color:var(--go)} .act.go small{color:var(--on-go);opacity:.92}
 .subactions{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:2px}
 .subactions button{min-height:38px;font-size:.88rem;padding:6px 12px}
-.toast{position:fixed;left:50%;bottom:76px;transform:translateX(-50%);z-index:90;max-width:min(92vw,460px);display:flex;gap:12px;align-items:center;padding:10px 14px;border-radius:12px;background:var(--ink);color:var(--paper);box-shadow:0 10px 30px rgba(0,0,0,.35);font-size:.92rem}
-.toast.err{background:var(--skip);color:#fff}
+.toast{position:fixed;left:50%;top:62px;transform:translateX(-50%);z-index:90;max-width:min(92vw,460px);display:flex;gap:12px;align-items:center;padding:10px 14px;border-radius:12px;background:var(--ink);color:var(--paper);box-shadow:0 10px 30px rgba(0,0,0,.35);font-size:.92rem}
+.toast.err{background:var(--skip);color:var(--paper)}
 .toast button{min-height:32px;padding:3px 12px;background:transparent;color:inherit;border-color:currentColor}
-@media(min-width:900px){.toast{bottom:28px}}
+
 
 /* ---------- screens that replace the deck ---------- */
 .empty{max-width:560px;margin:8vh auto 0;padding:28px 24px;text-align:center;display:grid;gap:12px;justify-items:center}
@@ -158,6 +167,7 @@ main:focus{outline:none}
 .list-head{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-ctl);overflow:hidden;background:var(--paper)}
 .seg button{border:0;border-radius:0;min-height:38px;padding:6px 14px;background:transparent}
+.seg button:focus-visible,.src-list button:focus-visible{outline-offset:-3px}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .rows{display:grid;gap:0;border:1px solid var(--line-2);border-radius:14px;background:var(--paper);overflow:hidden}
 .row{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;padding:14px;border-bottom:1px solid var(--line-2);align-items:start}
@@ -195,12 +205,12 @@ main:focus{outline:none}
 .steps{list-style:none;margin:0;padding:0;display:grid;gap:10px;counter-reset:s}
 .steps li{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:start;padding:10px 12px;border:1px solid var(--line-2);border-radius:12px}
 .steps li::before{counter-increment:s;content:counter(s);display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--fog);font-weight:700;font-size:.9rem}
-.steps li.done::before{content:"\2713";background:var(--go);color:#fff}
+.steps li.done::before{content:"\2713";background:var(--go);color:var(--on-go)}
 .steps li.run::before{background:var(--later-bg);color:var(--later)}
 .steps li.fail{border-color:var(--skip);background:var(--bad-bg)}
-.steps li.fail::before{content:"!";background:var(--skip);color:#fff}
+.steps li.fail::before{content:"!";background:var(--skip);color:var(--paper)}
 .steps li small{display:block;color:var(--ink-2)}
-textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radius:var(--r-ctl);border:1px solid var(--line);background:var(--fog);color:var(--ink);resize:vertical}
+textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radius:var(--r-ctl);border:1px solid var(--line-ctl);background:var(--fog);color:var(--ink);resize:vertical}
 .cost{display:grid;gap:8px;padding:12px;border-radius:12px;background:var(--fog)}
 .cost-row{display:flex;justify-content:space-between;gap:10px;font-size:.92rem}
 .cost-row b{font-variant-numeric:tabular-nums}
@@ -210,11 +220,12 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 .check input{width:20px;height:20px;margin-top:2px;accent-color:var(--go)}
 
 /* ---------- resume review ---------- */
-.review{display:grid;gap:16px;max-width:1240px;margin:0 auto}
+.review{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;max-width:1240px;margin:0 auto}
+.review>section{min-width:0}
 @media(min-width:1000px){.review{grid-template-columns:minmax(0,560px) minmax(0,1fr);align-items:start}.review-foot{grid-column:2;bottom:0}}
-@media(max-width:999px){.review[data-tab=preview] .panel-col{display:none}.review[data-tab=proof] .page-frame,.review[data-tab=proof] .page-note{display:none}}
+@media(max-width:999px){.page-frame{overflow:auto;justify-items:start}.a4{min-width:520px;font-size:10.4px}.review[data-tab=preview] .panel-col{display:none}.review[data-tab=proof] .page-frame,.review[data-tab=proof] .page-note{display:none}}
 .tabs{display:flex;gap:6px;margin-bottom:6px} @media(min-width:1000px){.tabs{display:none}}
-.tabs button[aria-selected=true]{background:var(--ink);color:var(--paper)}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .page-frame{background:#c9d1d9;border-radius:14px;padding:14px;display:grid;justify-items:center}
 @media(prefers-color-scheme:dark){.page-frame{background:#0D131A}}
 .a4{width:100%;max-width:520px;aspect-ratio:210/297;background:#fff;color:#1d2530;box-shadow:0 14px 34px -14px rgba(0,0,0,.5);padding:7.5% 8%;font-family:var(--serif);font-size:clamp(7px,1.45vw,11px);line-height:1.5;overflow:hidden;display:flex;flex-direction:column;gap:.9em}
@@ -231,14 +242,14 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 .panel-col{display:grid;gap:12px}
 .panel{background:var(--paper);border:1px solid var(--line-2);border-radius:14px;padding:14px;display:grid;gap:12px}
 .panel h3{font-size:1rem}
-.src-list{display:grid;gap:6px;list-style:none;margin:0;padding:0;max-height:300px;overflow:auto}
+.src-list{display:grid;gap:6px;list-style:none;margin:0;padding:4px;max-height:300px;overflow:auto}
 .src-list button{width:100%;text-align:left;display:grid;gap:2px;padding:8px 10px;min-height:0;border-radius:10px}
 .src-list button[aria-pressed=true]{border-color:var(--go);background:var(--go-bg)}
 .src-id{font-size:.78rem;color:var(--go-ink)}
 .checks{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:.92rem}
 .checks li{display:grid;grid-template-columns:22px 1fr;gap:6px}
 .ok{color:var(--go-ink);font-weight:700} .no{color:var(--skip);font-weight:700}
-.review-foot{grid-column:1/-1;bottom:56px;display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;position:sticky;bottom:0;padding:12px 0 4px;background:linear-gradient(to top,var(--fog) 78%,transparent);z-index:5}
+.review-foot{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;position:sticky;bottom:64px;padding:12px 0 4px;background:linear-gradient(to top,var(--fog) 78%,transparent);z-index:5}
 .edit-box{display:grid;gap:8px}
 .cost-after{font-size:.88rem;color:var(--ink-2)}
 
@@ -250,7 +261,7 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 .dl small{color:var(--ink-3);overflow-wrap:anywhere}
 .fields{display:grid;gap:10px}
 .fields label{display:grid;gap:4px;font-size:.9rem;color:var(--ink-2)}
-.fields input,.fields select{font:inherit;min-height:44px;padding:6px 10px;border-radius:var(--r-ctl);border:1px solid var(--line);background:var(--fog);color:var(--ink)}
+.fields input,.fields select{font:inherit;min-height:44px;padding:6px 10px;border-radius:var(--r-ctl);border:1px solid var(--line-ctl);background:var(--fog);color:var(--ink)}
 .versions{display:grid;gap:6px;font-size:.92rem}
 .versions div{display:flex;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;background:var(--fog)}
 
@@ -259,7 +270,8 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 .dock>button{min-height:34px;padding:4px 12px;border-radius:var(--r-chip);background:var(--ink);color:var(--paper);border-color:var(--ink);white-space:nowrap}
 .dock-panel{display:none;position:absolute;right:0;top:calc(100% + 8px);z-index:95;width:min(310px,88vw);max-height:78vh;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 14px 40px rgba(0,0,0,.3);gap:8px}
 .dock-panel.open{display:grid}
-.dock-panel label{display:flex;gap:8px;align-items:flex-start}
+.dock-panel label{display:flex;gap:10px;align-items:center;min-height:36px}
+.dock-panel input{width:20px;height:20px}
 .dock-panel input{margin-top:3px;accent-color:var(--go)}
 .dock-panel hr{border:0;border-top:1px solid var(--line-2);width:100%;margin:2px 0}
 .dock-panel p{margin:0;color:var(--ink-3);font-size:.8rem}
@@ -269,6 +281,8 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
   .progress i{transition:none}
 }
 .reduce .pass.settle{transition:opacity .15s!important}
+@media(min-width:1000px){.review-foot{grid-column:2;bottom:0}}
+@media(max-width:899px){.row .ops button,.subactions button,.seg button,.sheet-foot button,.banner button,.filters select,.tabs button{min-height:44px}}
 </style>
 </head>
 <body>
@@ -308,110 +322,116 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 
 <div class="scrim" id="scrim"></div>
 <aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></aside>
-<div id="toast-host" aria-live="polite"></div>
-<div class="sr-only" id="live" aria-live="assertive"></div>
+<div id="toast-host"></div>
+<div class="sr-only" id="live" aria-live="polite" aria-atomic="true"></div>
 
 <script>
 /* ===== sample data (invented companies; fields mirror the API) ===== */
 const JOBS0 = [
- {id:1,score:91,company:"Brightline Health",title:"Senior Backend Engineer",location:"台北市・混合",salary:"年薪 NT$1.8M–2.4M",source:"LinkedIn",seen:2,reason:"你做過 Kubernetes 遷移與 Celery 佇列，與這份工作的核心需求直接對應。",hits:["Python","Kubernetes","佇列","CI/CD"],filtered:null,items:["plh-k8s-migration","dfc-celery-queue"]},
- {id:2,score:84,company:"Tidewater Logistics",title:"Platform Engineer",location:"新竹市・遠端",salary:"月薪 NT$110K–140K",source:"Indeed",seen:1,reason:"平台與可觀測性經驗吻合，但職缺要求較多 Go。",hits:["Kubernetes","可觀測性","Terraform"],filtered:null,items:["plh-role-platform"]},
- {id:3,score:77,company:"Halcyon Payments",title:"Backend Developer（金流）",location:"台北市・現場",salary:"未提供",source:"LinkedIn",seen:3,reason:"後端與 API 設計相符；金流領域你的紀錄較少。",hits:["Python","PostgreSQL","API"],filtered:null,items:["skill-python"]},
- {id:4,score:68,company:"Northgate Analytics",title:"Data Platform Engineer",location:"台中市・混合",salary:"年薪 NT$1.5M–2.0M",source:"Indeed",seen:1,reason:"資料管線經驗部分符合，需要 Spark 的部分沒有紀錄。",hits:["Python","ETL"],filtered:null,items:["dfc-etl"]},
- {id:5,score:59,company:"Marlow & Finch",title:"Full-stack Engineer",location:"台北市・遠端",salary:"未提供",source:"LinkedIn",seen:1,reason:"前端比重高，與你的主要經歷距離較遠。",hits:["React","測試"],filtered:null,items:["fe-testing"]},
- {id:6,score:52,company:"Ostrava Systems",title:"Embedded Software Engineer",location:"高雄市・現場",salary:"月薪 NT$80K–100K",source:"Indeed",seen:1,reason:"領域差距大。",hits:["C"],filtered:"地點不在你設定的範圍內（高雄市）",items:[]},
- {id:7,score:47,company:"Quillon Media",title:"Junior DevOps",location:"台北市・現場",salary:"月薪 NT$60K–70K",source:"LinkedIn",seen:2,reason:"職級低於你的經歷。",hits:["Docker"],filtered:"薪資低於你設定的下限",items:["plh-k8s-migration"]},
+ {id:1,score:91,company:"Brightline Health",title:"Senior Backend Engineer",location:"台北市・混合",salary:"年薪 NT$1.8M–2.4M",source:"LinkedIn",seen:2,reason:"你做過 Kubernetes 遷移與 Celery 佇列，與這份工作的核心需求直接對應。",hits:["Python","Kubernetes","佇列","CI/CD"],filtered:null},
+ {id:2,score:84,company:"Tidewater Logistics",title:"Platform Engineer",location:"新竹市・遠端",salary:"月薪 NT$110K–140K",source:"Indeed",seen:1,reason:"平台與可觀測性經驗吻合，但職缺要求較多 Go。",hits:["Kubernetes","可觀測性","Terraform"],filtered:null},
+ {id:3,score:77,company:"Halcyon Payments",title:"Backend Developer（金流）",location:"台北市・現場",salary:"未提供",source:"LinkedIn",seen:3,reason:"後端與 API 設計相符；金流領域你的紀錄較少。",hits:["Python","PostgreSQL","API"],filtered:null},
+ {id:4,score:68,company:"Northgate Analytics",title:"Data Platform Engineer",location:"台中市・混合",salary:"年薪 NT$1.5M–2.0M",source:"Indeed",seen:1,reason:"資料管線經驗部分符合，需要 Spark 的部分沒有紀錄。",hits:["Python","ETL"],filtered:null},
+ {id:5,score:59,company:"Marlow & Finch",title:"Full-stack Engineer",location:"台北市・遠端",salary:"未提供",source:"LinkedIn",seen:1,reason:"前端比重高，與你的主要經歷距離較遠。",hits:["React","測試"],filtered:null},
+ {id:6,score:52,company:"Ostrava Systems",title:"Embedded Software Engineer",location:"高雄市・現場",salary:"月薪 NT$80K–100K",source:"Indeed",seen:1,reason:"領域差距大。",hits:["C"],filtered:"地點不在你設定的範圍內（高雄市）"},
+ {id:7,score:47,company:"Quillon Media",title:"Junior DevOps",location:"台北市・現場",salary:"月薪 NT$60K–70K",source:"LinkedIn",seen:2,reason:"職級低於你的經歷。",hits:["Docker"],filtered:"薪資低於你設定的下限"},
 ];
 const SHORT0 = [
- {id:101,score:88,company:"Copperfield Robotics",title:"Backend Engineer",stage:"approved",gap:[7,2,1],reason:"後端與資料服務經驗吻合。",hits:["Python","gRPC"],snap:"v2",applied:null},
- {id:102,score:80,company:"Larkspur Energy",title:"Cloud Engineer",stage:"evaluated",gap:[5,3,2],reason:"雲端與 IaC 吻合，缺少合規相關經驗。",hits:["Terraform","Kubernetes"],snap:null,applied:null},
- {id:103,score:73,company:"Wexford Insurance",title:"API Developer",stage:"needjd",gap:null,reason:"API 設計與整合相符。",hits:["API","PostgreSQL"],snap:null,applied:null},
+ {id:101,today:false,score:88,company:"Copperfield Robotics",title:"Backend Engineer",stage:"approved",gap:[7,2,1],reason:"後端與資料服務經驗吻合。",hits:["Python","gRPC"],versions:[{v:"v2",note:"Sonnet 5.5　US$0.27",current:true},{v:"v1",note:"重新產生前的版本，保留"}],applied:null,jd:"（已貼上）"},
+ {id:102,today:true,score:80,company:"Larkspur Energy",title:"Cloud Engineer",stage:"drafted",gap:[5,3,2],reason:"雲端與 IaC 吻合，缺少合規相關經驗。",hits:["Terraform","Kubernetes"],versions:[],applied:null,jd:"（已貼上）"},
+ {id:103,today:true,score:73,company:"Wexford Insurance",title:"API Developer",stage:"needjd",gap:null,reason:"API 設計與整合相符。",hits:["API","PostgreSQL"],versions:[],applied:null,jd:""},
 ];
 const SOURCES = [
- {id:"plh-role-platform",kind:"role",text:"平台工程師：負責預約服務的 CI/CD、Kubernetes 與可觀測性。",org:"Placeholder Health"},
- {id:"plh-k8s-migration",kind:"achievement",text:"將 12 個服務從虛擬機遷移到 Kubernetes，採用 Helm 與滾動部署。",org:"Placeholder Health"},
- {id:"dfc-celery-queue",kind:"achievement",text:"以 Celery 重寫匯入佇列，尖峰處理時間縮短。",org:"Dataflow Co."},
- {id:"skill-python",kind:"skill",text:"Python：後端服務與自動化。",org:""},
+ {id:"plh-role-platform",text:"平台工程師：負責預約服務的 CI/CD、Kubernetes 與可觀測性。",org:"Placeholder Health"},
+ {id:"plh-k8s-migration",text:"將 12 個服務從虛擬機遷移到 Kubernetes，採用 Helm 與滾動部署。",org:"Placeholder Health"},
+ {id:"dfc-celery-queue",text:"以 Celery 重寫匯入佇列，尖峰處理時間縮短。",org:"Dataflow Co."},
+ {id:"skill-python",text:"Python：後端服務與自動化。",org:"技能清單"},
+ {id:"proj-jobtool",text:"職缺通知整理工具：自動讀取通知信、去重並依適配度排序，每天產出清單。",org:"個人專案"},
+ {id:"proj-grounding",text:"以檢索加驗證流程，讓履歷內容只引用實際經歷。",org:"個人專案"},
 ];
-const RESUME = [
- {h:"工作經歷",jobs:[
-  {org:"Placeholder Health",role:"平台工程師",when:"2024.02 – 至今",bullets:[
-    {t:"將 12 個服務從虛擬機遷移到 Kubernetes，採用 Helm 與滾動部署。",src:"plh-k8s-migration"},
-    {t:"負責預約服務的 CI/CD 與可觀測性。",src:"plh-role-platform"}]},
-  {org:"Dataflow Co.",role:"後端工程師",when:"2021.06 – 2024.01",bullets:[
-    {t:"以 Celery 重寫匯入佇列，縮短尖峰處理時間。",src:"dfc-celery-queue"},
-    {t:"維護 Python 後端服務與自動化腳本。",src:"skill-python"}]}]}
-];
+/* every line of the resume names its sources; name, contact and education come from the profile */
+const RESUME = {
+  summary:{t:"近期主導 Kubernetes 遷移與佇列重構。",src:["plh-k8s-migration","dfc-celery-queue"]},
+  jobs:[
+   {org:"Placeholder Health",role:"平台工程師",when:"2024.02 – 至今（進行中）",bullets:[
+     {t:"將 12 個服務從虛擬機遷移到 Kubernetes，採用 Helm 與滾動部署。",src:["plh-k8s-migration"]},
+     {t:"負責預約服務的 CI/CD 與可觀測性。",src:["plh-role-platform"]}]},
+   {org:"Dataflow Co.",role:"後端工程師",when:"2021.06 – 2024.01",bullets:[
+     {t:"以 Celery 重寫匯入佇列，縮短尖峰處理時間。",src:["dfc-celery-queue"]},
+     {t:"維護 Python 後端服務與自動化腳本。",src:["skill-python"]}]}],
+  projects:[
+   {t:"自動讀取通知信、去重並依適配度排序，每天產出清單。",src:["proj-jobtool"]},
+   {t:"以檢索加驗證流程，確保履歷內容只引用實際經歷。",src:["proj-grounding"]}],
+  skills:{t:"Python、Kubernetes、Helm、Celery、CI/CD",src:["skill-python","plh-k8s-migration","dfc-celery-queue","plh-role-platform"]},
+};
+const BAD_LINE={src:"plh-role-platform",t:"負責預約服務的 CI/CD 與可觀測性，團隊 8 人。"};
 
 /* ===== state ===== */
-const S = {
-  jobs:[], later:[], history:[], skipped:0, shortlistedToday:0, round:1,
-  short:[], flags:{}, route:"", sel:101, selBullet:null, edited:false, rewriting:false,
-  sheet:null, prep:{jd:"",step:0,confirm:false,job:null}, tab:"preview", view:"today", snapEdit:false,
-};
+const S = {flags:{},route:"",sheet:null,opener:null,focusSel:null,busy:false,toastTimer:0};
 function reset(){
-  S.jobs=JOBS0.map(j=>({...j})); S.later=[]; S.history=[]; S.skipped=0; S.shortlistedToday=0; S.round=1;
-  S.short=SHORT0.map(j=>({...j})); S.sel=101; S.selBullet=null; S.edited=false; S.view="today"; S.snapEdit=false;
+  Object.assign(S,{jobs:JOBS0.map(j=>({...j})),later:[],history:[],counts:{go:0,skip:0,later:0},round:1,roundTotal:JOBS0.length,
+    short:SHORT0.map(j=>({...j,versions:j.versions.map(v=>({...v}))})),sel:102,reviewId:null,selSrc:[],edited:false,view:"",
+    mode:"card",minScore:0,showFiltered:false,scope:"today",tab:"preview",spent:0.84,prep:{}});
 }
 reset();
-const $=(s,r=document)=>r.querySelector(s);
-const $$=(s,r=document)=>[...r.querySelectorAll(s)];
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const $=(q,r=document)=>r.querySelector(q);
+const $$=(q,r=document)=>[...r.querySelectorAll(q)];
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const F=k=>!!S.flags[k];
 const reduced=()=>F("reduce")||matchMedia("(prefers-reduced-motion: reduce)").matches;
+const tone=(score,filtered)=>filtered?"filtered":"";   /* only a hard filter changes the stub: colour never ranks a job */
+const spent=()=>F("budget")?3.0:S.spent;
+const money=n=>"US$"+n.toFixed(2);
+const vis=()=>S.jobs.filter(j=>j.score>=S.minScore&&(S.showFiltered||!j.filtered));
+const shortFiltered=()=>S.short.filter(j=>S.scope==="all"||j.today);
 
-/* ===== helpers ===== */
-function toast(msg,{err=false,action=null,onAction=null}={}){
-  const host=$("#toast-host"); host.innerHTML="";
-  const el=document.createElement("div"); el.className="toast"+(err?" err":""); el.setAttribute("role",err?"alert":"status");
+/* ===== announcements and toasts (one voice: #live) ===== */
+function say(msg){const l=$("#live");l.textContent="";setTimeout(()=>l.textContent=msg,30)}
+function toast(msg,{err=false,action=null,onAction=null,silent=false}={}){
+  const host=$("#toast-host"); host.innerHTML=""; clearTimeout(S.toastTimer);
+  const el=document.createElement("div"); el.className="toast"+(err?" err":"");
   el.innerHTML=`<span>${esc(msg)}</span>`;
-  if(action){const b=document.createElement("button");b.textContent=action;b.onclick=()=>{host.innerHTML="";onAction&&onAction()};el.appendChild(b)}
-  host.appendChild(el); clearTimeout(toast.t); toast.t=setTimeout(()=>host.innerHTML="",err?6000:3200);
-  $("#live").textContent=msg;
-}
-function tone(score,filtered){return filtered?"filtered":score>=80?"":score>=65?"mid":"low"}
-function remaining(){return S.jobs.length}
-function updateChrome(){
-  $("#nav-deck-n").textContent=S.jobs.length+S.later.length;
-  $("#nav-cand-n").textContent=S.short.length;
-  $("#nav-snap-n").textContent=S.short.filter(j=>j.snap).length;
-  $$(".nav a").forEach(a=>a.removeAttribute("aria-current"));
-  const cur={"deck":"#nav-deck","candidates":"#nav-cand","review":"#nav-cand","snapshots":"#nav-snap","snapshot":"#nav-snap"}[S.route];
-  if(cur)$(cur).setAttribute("aria-current","page");
-  const budget=F("budget"); $("#usage-pill").textContent=budget?"今日 US$3.00 / 3.00（已達上限）":"今日 US$0.84 / 3.00";
-  $("#usage-pill").className="pill"+(budget?" warn":"");
-  document.body.classList.toggle("reduce",F("reduce"));
+  const close=()=>{host.innerHTML=""};
+  if(action){const b=document.createElement("button");b.textContent=action;b.onclick=()=>{close();onAction&&onAction()};el.appendChild(b)}
+  if(err){const x=document.createElement("button");x.textContent="關閉";x.setAttribute("aria-label","關閉提示");x.onclick=close;el.appendChild(x)}
+  host.appendChild(el);
+  if(!err)S.toastTimer=setTimeout(close,3600);   /* errors stay until dismissed */
+  if(!silent)say(msg);
 }
 function banners(){
   const out=[];
-  if(F("importfail"))out.push(`<div class="banner bad" role="alert"><span aria-hidden="true">●</span><div><b>今天早上的匯入失敗了</b>昨天的職缺仍可使用。常見原因是 Gmail 暫時連不上，系統會在下次排程自動重試。</div><button data-act="import-now">現在重試</button></div>`);
-  if(F("gmail"))out.push(`<div class="banner bad" role="alert"><span aria-hidden="true">●</span><div><b>Gmail 授權已失效</b>測試中的 Google 專案每 7 天要重新授權一次。在終端機執行 <code>docker compose run --rm app jobagent gmail auth</code>，完成後回到這裡按「重新檢查」。</div><button data-act="recheck">重新檢查</button></div>`);
-  if(F("keybad"))out.push(`<div class="banner bad" role="alert"><span aria-hidden="true">●</span><div><b>API key 被 Anthropic 拒絕</b>更新 <code>.env</code> 裡的 <code>ANTHROPIC_API_KEY</code> 後重新啟動。在那之前，初篩理由使用模板，「準備投遞」暫停。</div><button data-act="recheck">重新檢查</button></div>`);
+  if(F("importfail"))out.push(`<div class="banner bad"><span aria-hidden="true">●</span><div><b>今天早上的匯入失敗了</b>昨天的職缺仍可使用。常見原因是 Gmail 暫時連不上，系統會在下次排程自動重試。</div><button data-act="import-now">現在重試</button></div>`);
+  if(F("gmail"))out.push(`<div class="banner bad"><span aria-hidden="true">●</span><div><b>Gmail 授權已失效</b>測試中的 Google 專案每 7 天要重新授權一次。在終端機執行 <code>docker compose run --rm app jobagent gmail auth</code>，完成後回到這裡按「重新檢查」。</div><button data-act="recheck">重新檢查</button></div>`);
+  if(F("keybad"))out.push(`<div class="banner bad"><span aria-hidden="true">●</span><div><b>API key 被 Anthropic 拒絕</b>更新 <code>.env</code> 裡的 <code>ANTHROPIC_API_KEY</code> 後重新啟動。在那之前，初篩理由使用模板，「準備投遞」暫停。</div><button data-act="recheck">重新檢查</button></div>`);
   if(F("nokey")&&!F("keybad"))out.push(`<div class="banner info"><span aria-hidden="true">●</span><div><b>LLM 功能未啟用</b>目前理由由模板產生，分數與篩選照常運作。設定 <code>ANTHROPIC_API_KEY</code> 後可使用 AI 理由與「準備投遞」。</div></div>`);
   return out.length?`<div class="banners">${out.join("")}</div>`:"";
+}
+function updateChrome(){
+  $("#nav-deck-n").textContent=S.jobs.length+S.later.length;
+  $("#nav-cand-n").textContent=S.short.length;
+  $("#nav-snap-n").textContent=S.short.filter(j=>j.versions.length).length;
+  $$(".nav a").forEach(a=>a.removeAttribute("aria-current"));
+  const cur={deck:"#nav-deck",candidates:"#nav-cand",review:"#nav-cand",snapshots:"#nav-snap",snapshot:"#nav-snap"}[S.route];
+  if(cur)$(cur).setAttribute("aria-current","page");
+  const u=$("#usage-pill"); u.textContent=F("budget")?"今日 US$3.00 / 3.00（已達上限）":`今日 ${money(S.spent)} / 3.00`; u.className="pill"+(F("budget")?" warn":"");
+  document.body.classList.toggle("reduce",F("reduce"));
 }
 
 /* ===== router ===== */
 function route(){
   const h=location.hash.replace(/^#\/?/,"")||"deck"; S.route=h.split("/")[0];
-  const main=$("#main"); let html="";
-  if(S.route==="deck")html=viewDeck();
-  else if(S.route==="candidates")html=viewCandidates();
-  else if(S.route==="review")html=viewReview();
-  else if(S.route==="snapshots")html=viewSnapshots();
-  else if(S.route==="snapshot")html=viewSnapshot();
-  else html=viewDeck();
-  main.innerHTML=banners()+html; updateChrome(); afterRender();
+  const views={deck:viewDeck,candidates:viewCandidates,review:viewReview,snapshots:viewSnapshots,snapshot:viewSnapshot};
+  $("#main").innerHTML=banners()+(views[S.route]||viewDeck)(); updateChrome(); afterRender();
+  if(S.focusSel){const f=$(S.focusSel)||(S.route==="deck"&&$(".pass")); S.focusSel=null; f&&f.focus({preventScroll:true})}
 }
-window.addEventListener("hashchange",()=>{route();$("#main").focus({preventScroll:true})});
+window.addEventListener("hashchange",()=>{ if(S.sheet)closeSheet(false); route(); $("#main").focus({preventScroll:true}) });
 
 /* ===== deck ===== */
 function passHTML(j,top){
-  const t=tone(j.score,j.filtered);
-  return `<article class="pass" data-id="${j.id}" aria-label="${esc(j.company)} ${esc(j.title)}，分數 ${j.score}">
-    <div class="stub ${t}">
+  return `<article class="pass" ${top?'tabindex="0" role="group"':""} data-id="${j.id}" aria-label="${esc(j.company)} ${esc(j.title)}，分數 ${j.score}">
+    <div class="stub ${tone(j.score,j.filtered)}">
       <div class="score" aria-hidden="true">${j.score}<small>分</small></div>
-      <div><span class="stub-label">為什麼適合</span><div class="stub-reason">${esc(j.reason)}</div></div>
+      <div><span class="stub-label">初篩理由</span><div class="stub-reason">${esc(j.reason)}</div></div>
     </div>
     <div class="perf" aria-hidden="true"></div>
     <div class="body">
@@ -424,42 +444,48 @@ function passHTML(j,top){
     ${top?`<div class="stamp go" aria-hidden="true">候選</div><div class="stamp skip" aria-hidden="true">略過</div><div class="stamp later" aria-hidden="true">稍後看</div>`:""}
   </article>`;
 }
+function filterBar(){
+  const hidden=S.jobs.length-vis().length;
+  const open=S.filtersOpen??matchMedia("(min-width:900px)").matches;
+  return `<div class="filters"><div class="seg" role="group" aria-label="顯示方式"><button data-act="mode" data-v="card" aria-pressed="${S.mode==="card"}">卡片</button><button data-act="mode" data-v="list" aria-pressed="${S.mode==="list"}">清單</button></div>
+    <details class="filter-box" ${open?"open":""}><summary>篩選${hidden>0?`（已隱藏 ${hidden} 張）`:""}</summary>
+      <div class="filter-body"><label class="inline">最低分數 <select data-filter="min" aria-label="最低分數"><option value="0" ${S.minScore===0?"selected":""}>不限</option><option value="60" ${S.minScore===60?"selected":""}>60 以上</option><option value="80" ${S.minScore===80?"selected":""}>80 以上</option></select></label>
+      <label class="inline"><input type="checkbox" data-filter="filtered" ${S.showFiltered?"checked":""}> 顯示被過濾的</label></div></details></div>`;
+}
 function viewDeck(){
-  if(S.view==="empty")return emptyScreen("今天沒有新職缺","昨晚的通知信裡沒有新的職缺，或都和之前重複了。明天早上會自動再匯入一次。",`<button data-act="candidates">看候選清單</button> <button data-act="import-now">現在匯入</button>`);
-  if(S.jobs.length===0&&S.later.length>0&&S.view!=="summary"){S.view="summary"}
-  if(S.jobs.length===0&&S.view!=="summary"&&S.history.length===0&&S.skipped===0)S.view="summary";
-  if(S.view==="summary"||S.jobs.length===0)return summaryScreen();
-  const total=JOBS0.length, done=total-S.jobs.length-S.later.length;
-  const cur=S.jobs[0], n1=S.jobs[1], n2=S.jobs[2];
-  return `<div class="deck-wrap">
-    <div class="deck-head"><h1>今日職缺</h1><span class="muted" aria-live="polite">還剩 <b>${S.jobs.length}</b> 張${S.later.length?`（稍後看 ${S.later.length}）`:""}</span></div>
+  if(S.view==="empty")return emptyScreen("今天沒有新職缺",F("importfail")?"今天早上的匯入失敗了，所以沒有新的職缺可看。昨天的職缺在候選清單裡；匯入會在下次排程自動重試。":"昨晚的通知信裡沒有新的職缺，或都和之前重複了。明天早上會自動再匯入一次。",`<button data-act="candidates">看候選清單</button> <button data-act="import-now">現在匯入</button>`);
+  if(S.jobs.length===0)return summaryScreen();
+  const v=vis();
+  const head=`<div class="deck-head"><h1>今日職缺</h1><span class="muted">還剩 <b>${v.length}</b> 張${S.later.length?`（稍後看 ${S.later.length}）`:""}</span></div>${filterBar()}`;
+  if(v.length===0)return `<div class="deck-wrap">${head}${emptyScreen("目前的篩選條件下沒有職缺",`還有 ${S.jobs.length} 張被隱藏。調低最低分數，或勾選「顯示被過濾的」。`,"")}</div>`;
+  if(S.mode==="list")return `<div class="deck-wrap">${head}<div class="rows" role="list">${v.map(j=>`<div class="row" role="listitem"><div class="row-score" aria-label="分數 ${j.score}">${j.score}</div><div><h3>${esc(j.company)}</h3><div class="sub">${esc(j.title)}　${esc(j.location)}　${esc(j.salary)}</div></div>
+      <div class="reason">${j.filtered?`<b>已被過濾：</b>${esc(j.filtered)}`:esc(j.reason)}</div><div class="meta">${j.hits.map(h=>`<span class="chip hit">${esc(h)}</span>`).join("")}</div>
+      <div class="ops"><button class="btn-go" data-act="go" data-id="${j.id}">加入候選</button><button data-act="later" data-id="${j.id}">稍後看</button><button data-act="skip" data-id="${j.id}">略過</button><button data-act="open">原始連結</button></div></div>`).join("")}</div></div>`;
+  const total=S.roundTotal, done=total-S.jobs.length;
+  const cur=v[0], n1=v[1], n2=v[2];
+  return `<div class="deck-wrap">${head}
     <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}" aria-label="本輪進度"><i style="width:${done/total*100}%"></i></div>
     <div class="stage">
       <div class="stage-side left"><b class="muted">鍵盤</b><div class="keys"><span><kbd>←</kbd> 略過</span><span><kbd>↑</kbd> 稍後看</span><span><kbd>→</kbd> 加入候選</span></div></div>
-      <div class="cardzone" id="cardzone">
-        ${n2?'<div class="under u2"></div>':""}${n1?'<div class="under"></div>':""}
-        ${passHTML(cur,true)}
-      </div>
-      <div class="stage-side"><b class="muted">其他</b><div class="keys"><span><kbd>Z</kbd> 復原上一步</span><span><kbd>O</kbd> 開啟原始連結</span></div><p class="faint">滑動超過一半寬度才會生效，沒超過會彈回。</p></div>
+      <div class="cardzone" id="cardzone">${n2?'<div class="under u2"></div>':""}${n1?'<div class="under"></div>':""}${passHTML(cur,true)}</div>
+      <div class="stage-side"><b class="muted">其他</b><div class="keys"><span><kbd>Z</kbd> 復原上一步</span><span><kbd>O</kbd> 開啟原始連結</span></div><p class="faint">橫向拖過三分之一寬度才會生效，沒超過會彈回。往上滑要從上方的分數區開始拖。</p></div>
     </div>
     <div class="actions" role="group" aria-label="對這張職缺的動作">
       <button class="act skip" data-act="skip">略過<small>往左滑 ←</small></button>
       <button class="act later" data-act="later">稍後看<small>往上滑 ↑</small></button>
       <button class="act go" data-act="go">加入候選<small>往右滑 →</small></button>
     </div>
-    <div class="subactions">
-      <button data-act="undo" ${S.history.length?"":"disabled"}>復原上一步</button>
-      <button data-act="open">開啟原始連結（不改變狀態）</button>
-    </div>
+    <div class="subactions"><button data-act="undo" ${S.history.length?"":"disabled"}>復原上一步</button><button data-act="open">原始連結</button></div>
   </div>`;
 }
 function summaryScreen(){
-  const later=S.later.length, go=S.shortlistedToday;
+  const later=S.later.length, c=S.counts;
   return `<div class="summary">
     <div><h1>${S.round>1?"這一輪也看完了":"今天的職缺看完了"}</h1><p class="muted">沒有決定的職缺，明天仍會出現在今日清單。</p></div>
-    <div class="counts"><div class="count-box go"><b>${go}</b><span>加入候選</span></div><div class="count-box skip"><b>${S.skipped}</b><span>略過</span></div><div class="count-box later"><b>${later}</b><span>稍後看</span></div></div>
+    <div class="counts" aria-label="這一輪的結果"><div class="count-box go"><b>${c.go}</b><span>加入候選</span></div><div class="count-box skip"><b>${c.skip}</b><span>略過</span></div><div class="count-box later"><b>${c.later}</b><span>稍後看</span></div></div>
     <div class="actions" style="justify-content:flex-start">
       ${later?`<button data-act="again">再看一輪稍後看的 ${later} 張</button>`:""}
+      ${S.history.length?`<button data-act="undo">復原上一步</button>`:""}
       <button class="btn-go" data-act="candidates">看候選清單（${S.short.length}）</button>
     </div>
     <div>${candListHTML(true)}</div>
@@ -470,208 +496,262 @@ function emptyScreen(title,msg,actions){
 }
 
 /* ===== candidate list ===== */
-const STAGE={needjd:["待補 JD",""],evaluated:["已評估",""],drafted:["履歷已產生",""],approved:["履歷已核准","done"],applied:["已投遞","applied"]};
+const STAGE={needjd:["待補 JD",""],evaluated:["已評估",""],drafted:["履歷已產生，待核准",""],approved:["履歷已核准","done"],applied:["已投遞","applied"]};
 function candListHTML(compact){
-  return `<div class="rows" role="list">${S.short.map(j=>{
+  const items=compact?S.short:shortFiltered();
+  return `<div class="rows" role="list">${items.map(j=>{
     const st=j.applied?STAGE.applied:STAGE[j.stage];
+    const primary=j.stage==="approved"?`<button class="btn-go" data-act="open-snap" data-id="${j.id}">看快照與下載</button>`
+      :j.stage==="drafted"?`<button class="btn-go" data-act="review" data-id="${j.id}">預覽並核准</button>`
+      :`<button class="btn-go" data-act="prepare" data-id="${j.id}">準備投遞</button>`;
     return `<div class="row" role="listitem" data-row="${j.id}" ${S.sel===j.id&&!compact?'aria-selected="true"':""}>
       <div class="row-score" aria-label="分數 ${j.score}">${j.score}</div>
       <div><h3>${esc(j.company)}</h3><div class="sub">${esc(j.title)}</div></div>
       <div class="reason">${esc(j.reason)}</div>
       <div class="meta">${j.hits.map(h=>`<span class="chip hit">${esc(h)}</span>`).join("")}<span class="stage-pill ${st[1]}">${st[0]}</span></div>
-      <div class="ops">
-        ${j.stage==="approved"?`<button class="btn-go" data-act="open-snap" data-id="${j.id}">看快照與下載</button>`:`<button class="btn-go" data-act="prepare" data-id="${j.id}">準備投遞</button>`}
-        <button data-act="select" data-id="${j.id}">詳情</button>
-        <button data-act="open">原始連結</button>
-        <button class="btn-ghost btn-danger" data-act="unshort" data-id="${j.id}">移出候選</button>
-      </div>
-    </div>`}).join("")||`<div class="empty" style="margin:20px auto"><h2>還沒有候選職缺</h2><p class="muted">在今日職缺往右滑，或按「加入候選」，職缺就會出現在這裡。</p></div>`}</div>`;
+      <div class="ops">${primary}<button data-act="select" data-id="${j.id}">詳情</button><button data-act="open">原始連結</button><button class="btn-ghost btn-danger" data-act="unshort" data-id="${j.id}">移出候選</button></div>
+    </div>`}).join("")||`<div class="empty" style="margin:20px auto"><h2>${S.scope==="today"?"今天還沒有加入候選的職缺":"還沒有候選職缺"}</h2><p class="muted">在今日職缺往右滑，或按「加入候選」，職缺就會出現在這裡。</p></div>`}</div>`;
 }
 function viewCandidates(){
-  const j=S.short.find(x=>x.id===S.sel)||S.short[0];
+  const items=shortFiltered(); const j=items.find(x=>x.id===S.sel)||items[0];
   return `<div class="split"><section aria-labelledby="ct"><div class="list-head"><h1 id="ct" style="font-size:1.15rem">候選清單</h1>
-    <div class="seg" role="group" aria-label="範圍"><button aria-pressed="true">今天加入</button><button aria-pressed="false">全部</button></div></div>
+    <div class="seg" role="group" aria-label="範圍"><button data-act="scope" data-v="today" aria-pressed="${S.scope==="today"}">今天加入</button><button data-act="scope" data-v="all" aria-pressed="${S.scope==="all"}">全部</button></div></div>
     ${candListHTML(false)}</section>${j?detailPanel(j):""}</div>`;
 }
 function detailPanel(j){
-  const g=j.gap;
+  const g=j.gap, st=j.applied?STAGE.applied:STAGE[j.stage];
   return `<aside class="detail" aria-label="職缺詳情"><div><h2>${esc(j.company)}</h2><div class="muted">${esc(j.title)}</div></div>
     ${g?`<div><div class="tag-title">與你的經歷相比（供參考，不是建議）</div><div class="gap-bar" role="img" aria-label="符合 ${g[0]}、部分符合 ${g[1]}、缺口 ${g[2]}"><i style="flex:${g[0]}"></i><i style="flex:${g[1]}"></i><i style="flex:${g[2]}"></i></div>
-      <div class="legend"><span>符合 <b>${g[0]}</b></span><span>部分 <b>${g[1]}</b></span><span>缺口 <b>${g[2]}</b></span></div>
-      <p class="muted" style="margin:8px 0 0;font-size:.9rem">主要缺口：合規與稽核流程經驗。</p></div>`:`<p class="muted">貼上完整 JD 後，這裡會顯示和你的經歷相比的落差。</p>`}
-    <div><div class="tag-title">進度</div><span class="stage-pill ${(j.applied?STAGE.applied:STAGE[j.stage])[1]}">${(j.applied?STAGE.applied:STAGE[j.stage])[0]}</span></div>
-    <div class="export-line"><span>已核准 ${S.short.filter(x=>x.snap).length} 份快照</span><button data-act="zip">匯出全部（zip）</button></div></aside>`;
+      <div class="legend"><span>符合 <b>${g[0]}</b></span><span>部分 <b>${g[1]}</b></span><span>缺口 <b>${g[2]}</b></span></div></div>`:`<p class="muted">貼上完整 JD 後，這裡會顯示和你的經歷相比的落差。</p>`}
+    <div><div class="tag-title">進度</div><span class="stage-pill ${st[1]}">${st[0]}</span></div>
+    <div class="export-line"><span>${S.short.filter(x=>x.versions.length).length} 個職缺有已核准的履歷</span><button data-act="zip">匯出全部（zip）</button></div></aside>`;
 }
 
-/* ===== prepare sheet ===== */
-function openPrepare(id){
-  const j=S.short.find(x=>x.id===id); S.prep={jd:j.stage==="needjd"?"":"（已貼上）",step:0,confirm:false,job:j,running:false,done:false,failed:false};
-  S.sheet="prepare"; renderSheet();
+/* ===== prepare sheet (a dialog: focus moves in and is trapped, the page behind is inert) ===== */
+const INERT=["header.topbar","nav.nav","#main"];
+function setInert(on){INERT.forEach(q=>{const e=$(q);if(e)on?e.setAttribute("inert",""):e.removeAttribute("inert")})}
+function openPrepare(id,opener){
+  const j=S.short.find(x=>x.id===id);
+  S.prep={job:j,step:j.stage==="needjd"?0:1,running:false,done:false,failed:false,confirm:false,retried:false};
+  S.sheet="prepare"; S.opener=opener; setInert(true); renderSheet(true);
+}
+function closeSheet(restore=true){
+  const jobId=S.prep.job&&S.prep.job.id;
+  S.sheet=null; setInert(false); renderSheet(false);
+  if(restore){
+    route();   /* the run may have changed the list: show it as it is now */
+    /* the opener may have become a different button (準備投遞 -> 預覽並核准) */
+    const o=(S.opener&&$(S.opener))||(jobId&&$(`[data-row="${jobId}"] .btn-go`))||$("#main");
+    o.focus({preventScroll:true});
+  }
+  S.opener=null;
 }
 function costBlock(){
-  const used=F("budget")?3.0:0.84, est=0.31, cap=3;
-  const over=used+est>cap;
+  const used=spent(), est=0.31, cap=3, over=used+est>cap;
   return `<div class="cost" aria-label="預估成本">
     <div class="cost-row"><span>這次預估</span><b>約 US$${est.toFixed(2)}（約 41,000 tokens）</b></div>
     <div class="cost-row"><span class="muted">解析 JD、評估、履歷草稿與修正，最多各重試 2–3 次</span><span></span></div>
-    <div class="meter" aria-hidden="true"><i class="spent" style="width:${Math.min(used/cap*100,100)}%"></i><i class="est" style="width:${Math.min(est/cap*100,100-used/cap*100)}%"></i></div>
-    <div class="cost-row"><span>今天已用</span><b>US$${used.toFixed(2)} / ${cap.toFixed(2)}</b></div>
+    <div class="meter" aria-hidden="true"><i class="spent" style="width:${Math.min(used/cap*100,100)}%"></i><i class="est" style="width:${Math.max(0,Math.min(est/cap*100,100-used/cap*100))}%"></i></div>
+    <div class="cost-row"><span>今天已用</span><b>${money(used)} / 3.00</b></div>
     ${over?`<div class="filtered-note">這次的預估會超過今天的上限。調高 <code>JOBAGENT_DAILY_LLM_BUDGET_USD</code>，或明天再準備。已完成的快照仍可下載。</div>`:""}
   </div>`;
 }
-function renderSheet(){
+function stepsHTML(st,idle){
+  const p=S.prep,j=p.job;
+  const names=[["貼上完整 JD","通知信通常只有摘要；貼上完整內容後才能解析。"],["解析 JD 並評估","找出需求，對照你的經歷。"],["產生一頁式履歷","只用你的經歷資料，每條都標明來源。"]];
+  return `<ol class="steps">${names.map((n,i)=>{
+    const cls=i<st?"done":i===st?(p.failed?"fail":"run"):"";
+    const note=(i===1&&p.failed&&st===1)?"模型沒有回覆可用的結果（已計入用量）。已貼上的 JD 沒有遺失，可以從這一步重試。":n[1];
+    const state=i<st?"完成":i===st?(p.failed?"失敗":idle?(j.stage==="needjd"&&i===0?"等你貼上":"等待開始"):"進行中…"):"等待";
+    return `<li class="${cls}"><div><b>${n[0]}</b><small>${note}</small></div><span class="faint">${state}</span></li>`}).join("")}</ol>`;
+}
+function renderSheet(focus){
   const sh=$("#sheet"), sc=$("#scrim");
   if(!S.sheet){sh.className="sheet";sc.className="scrim";sh.innerHTML="";return}
   const p=S.prep, j=p.job; sc.className="scrim open"; sh.className="sheet open";
   let body="", foot="";
-  const steps=(st,idle)=>{
-    const names=[["貼上完整 JD","通知信通常只有摘要；貼上完整內容後才能解析。"],["解析 JD 並評估","找出需求，對照你的經歷。"],["產生一頁式履歷","只用你的經歷資料，每條都標明來源。"]];
-    return `<ol class="steps">${names.map((n,i)=>{
-      let cls=i<st?"done":i===st?(p.failed?"fail":"run"):"";
-      let note=n[1];
-      if(i===1&&p.failed&&st===1)note="模型沒有回覆可用的結果（已計入用量）。已貼上的 JD 沒有遺失，可以從這一步重試。";
-      return `<li class="${cls}"><div><b>${n[0]}</b><small>${note}</small></div><span class="faint">${i<st?"完成":i===st?(p.failed?"失敗":idle?(j.stage==="needjd"&&i===0?"等你貼上":"等待開始"):"進行中…"):"等待"}</span></li>`}).join("")}</ol>`};
   if(F("nokey")||F("keybad")){
     body=`<div class="filtered-note" style="background:var(--info-bg);color:var(--ink)"><b>需要設定 ANTHROPIC_API_KEY</b><br>「準備投遞」要呼叫模型才能解析 JD、評估並產生履歷。卡片、候選清單與已完成快照的下載不受影響。</div>`;
     foot=`<button data-act="close-sheet">關閉</button>`;
   }else if(p.running||p.done||p.failed){
-    body=steps(p.step)+(p.done?`<div class="cost"><div class="cost-row"><span>實際用量</span><b>US$0.27（預估 0.31）</b></div><div class="cost-row"><span class="muted">35,800 tokens，4 次呼叫，含 1 次修正</span><span></span></div></div>`:"");
-    foot=p.failed?`<button data-act="close-sheet">稍後再試</button><button class="btn-go" data-act="retry">從第 ${p.step+1} 步重試</button>`:p.done?`<button data-act="close-sheet">關閉</button><button class="btn-go" data-act="goto-review">預覽並核准履歷</button>`:`<button disabled>處理中…</button>`;
+    body=stepsHTML(p.step)+(p.done?`<div class="cost"><div class="cost-row"><span>實際用量</span><b>US$0.27（預估 0.31）</b></div><div class="cost-row"><span class="muted">35,800 tokens，4 次呼叫，含 1 次修正</span><span></span></div></div>`:"");
+    foot=p.failed?`<button data-act="close-sheet">稍後再試</button><button class="btn-go" data-act="retry">從第 ${p.step+1} 步重試</button>`:p.done?`<button data-act="close-sheet">關閉</button><button class="btn-go" data-act="goto-review">前往核准</button>`:`<button disabled>處理中…</button>`;
   }else{
-    const needJD=j.stage==="needjd"&&!p.jd.trim();
-    body=`${steps(j.stage==="needjd"?0:1,true)}
-      ${j.stage==="needjd"?`<label class="muted" for="jd">完整 JD</label><textarea id="jd" placeholder="把職缺頁面上的完整內容貼在這裡">${esc(p.jd)}</textarea>`:""}
+    const needJD=j.stage==="needjd"&&!j.jd.trim();
+    const over=spent()+0.31>3;
+    body=`${stepsHTML(p.step,true)}
+      ${j.stage==="needjd"?`<label class="muted" for="jd">完整 JD</label><textarea id="jd" placeholder="把職缺頁面上的完整內容貼在這裡">${esc(j.jd)}</textarea>`:""}
       ${costBlock()}
       ${F("threshold")?`<label class="check"><input type="checkbox" id="confirm" ${p.confirm?"checked":""}><span><b>今天已準備 3 筆，這是第 4 筆。</b><br><span class="muted">每多一筆都需要你確認一次；超過每日上限時仍會被擋下。</span></span></label>`:""}`;
-    const over=(F("budget")?3.0:0.84)+0.31>3;
-    foot=`<button data-act="close-sheet">取消</button><button class="btn-go" data-act="start" ${needJD||over||(F("threshold")&&!p.confirm)?"disabled":""}>開始準備（約 US$0.31）</button>`;
+    foot=`<button data-act="close-sheet">取消</button><button class="btn-go" data-act="start" ${needJD||over||(F("threshold")&&!p.confirm)?"disabled":""}>開始準備投遞（約 US$0.31）</button>`;
   }
   sh.innerHTML=`<div class="sheet-head"><div><h2 id="sheet-title">準備投遞</h2><div class="muted">${esc(j.company)}　${esc(j.title)}</div></div><button data-act="close-sheet" aria-label="關閉">✕</button></div><div class="sheet-body">${body}</div><div class="sheet-foot">${foot}</div>`;
-  const jd=$("#jd"); if(jd){jd.oninput=()=>{S.prep.jd=jd.value;const b=$('[data-act="start"]');if(b)b.disabled=!jd.value.trim()||(F("threshold")&&!S.prep.confirm)}}
-  const cf=$("#confirm"); if(cf){cf.onchange=()=>{S.prep.confirm=cf.checked;const b=$('[data-act="start"]');if(b)b.disabled=!!($("#jd")&&!$("#jd").value.trim())||!cf.checked}}
-  (sh.querySelector("textarea")||sh.querySelector("#confirm")||sh.querySelector("button.btn-go:not(:disabled)")||sh.querySelector("button"))?.focus();
+  const refresh=()=>{const b=$('[data-act=start]');if(!b)return;const needJD=j.stage==="needjd"&&!j.jd.trim();b.disabled=needJD||spent()+0.31>3||(F("threshold")&&!S.prep.confirm)};
+  const jd=$("#jd"); if(jd)jd.oninput=()=>{j.jd=jd.value;refresh()};   /* the JD is kept on the job, not on the sheet */
+  const cf=$("#confirm"); if(cf)cf.onchange=()=>{S.prep.confirm=cf.checked;refresh()};
+  if(focus)(sh.querySelector("textarea")||sh.querySelector("#confirm")||sh.querySelector("button.btn-go:not(:disabled)")||sh.querySelector("button"))?.focus();
 }
 function runPrepare(){
-  const p=S.prep; p.running=true; p.failed=false; if(p.step<1)p.step=1; renderSheet();
-  const tick=(n)=>setTimeout(()=>{
-    if(p.step===1&&F("runfail")&&!p.retried){p.failed=true;p.running=false;renderSheet();toast("第 2 步失敗：已保留你貼上的 JD",{err:true});return}
-    if(p.step===1){p.step=2;renderSheet();tick()}
-    else if(p.step===2){p.step=3;p.running=false;p.done=true;p.job.stage="drafted";renderSheet();updateChrome();$("#live").textContent="履歷草稿已完成，請預覽並核准"}
+  const p=S.prep; p.running=true; p.failed=false; if(p.step<1)p.step=1; renderSheet(false);
+  const names=["貼上完整 JD","解析 JD 並評估","產生一頁式履歷"];
+  say("第 2 步開始：解析 JD 並評估");
+  const next=()=>setTimeout(()=>{
+    if(!S.sheet)return;
+    if(p.step===1&&F("runfail")&&!p.retried){p.failed=true;p.running=false;S.spent+=0.04;updateChrome();renderSheet(false);say("第 2 步失敗：已保留你貼上的 JD，可以重試");return}
+    if(p.step===1){p.step=2;renderSheet(false);say("第 3 步開始：產生一頁式履歷");next()}
+    else if(p.step===2){p.step=3;p.running=false;p.done=true;p.job.stage="drafted";S.spent+=0.27;updateChrome();renderSheet(false);say("履歷草稿已完成，可以前往核准")}
   },reduced()?200:900);
-  tick();
+  next();
 }
 
 /* ===== resume review ===== */
+function lineHTML(text,src,extra=""){
+  const on=src.some(x=>S.selSrc.includes(x));
+  return `<li data-src="${src.join(" ")}" class="${on?"sel":""}" ${extra}>${esc(text)}</li>`;
+}
+function reviewJob(){return S.short.find(x=>x.id===S.reviewId)||null}
 function viewReview(){
-  const rows=RESUME[0].jobs.map(job=>`<div><div class="job"><span>${esc(job.org)}　${esc(job.role)}</span><span>${esc(job.when)}</span></div><ul>${job.bullets.map((b,i)=>`<li data-src="${b.src}" class="${S.selBullet===b.src?"sel":""}" ${S.edited&&b.src==="plh-role-platform"?'data-bad="true"':""}>${esc(S.edited&&b.src==="plh-role-platform"?"負責預約服務的 CI/CD 與可觀測性，團隊 8 人。":b.t)}</li>`).join("")}</ul></div>`).join("");
-  const a4=`<div class="a4"><div><h3>陳範例</h3><div class="sub">後端與平台工程師　taipei@example.com　台北市</div></div>
-    <div><h4>摘要</h4><div>五年後端與平台經驗，近期主導 Kubernetes 遷移與佇列重構。</div></div>
-    <div><h4>${RESUME[0].h}</h4>${rows}</div>
-    <div><h4>專案</h4><div class="job"><span>職缺通知整理工具</span><span>2025</span></div><ul><li>自動讀取通知信、去重並依適配度排序，每天早上產出清單。</li><li>以檢索加驗證流程，確保履歷內容只引用實際經歷。</li></ul></div>
-    <div><h4>技能</h4><div>Python、Kubernetes、Helm、Celery、PostgreSQL、CI/CD</div></div>
-    <div><h4>學歷</h4><div class="job"><span>範例大學　資訊工程學系</span><span>2017</span></div></div></div>`;
-  const sel=SOURCES.find(s=>s.id===S.selBullet);
+  const j=reviewJob();
+  if(!j)return emptyScreen("還沒有待核准的履歷","在候選清單選一個職缺按「準備投遞」，履歷產生後會在這裡預覽。",`<button data-act="candidates">看候選清單</button>`);
   const bad=S.edited;
+  const rows=RESUME.jobs.map(job=>`<div><div class="job"><span>${esc(job.org)}　${esc(job.role)}</span><span>${esc(job.when)}</span></div><ul>${job.bullets.map(b=>{
+    const isBad=bad&&b.src[0]===BAD_LINE.src; return lineHTML(isBad?BAD_LINE.t:b.t,b.src,isBad?'data-bad="true"':"")}).join("")}</ul></div>`).join("");
+  const a4=`<div class="a4"><div><h3>陳範例</h3><div class="sub">後端與平台工程師　taipei@example.com　台北市</div></div>
+    <div><h4>摘要</h4><ul style="list-style:none;padding:0;margin:0">${lineHTML(RESUME.summary.t,RESUME.summary.src)}</ul></div>
+    <div><h4>工作經歷</h4>${rows}</div>
+    <div><h4>專案</h4><div class="job"><span>職缺通知整理工具</span></div><ul>${RESUME.projects.map(b=>lineHTML(b.t,b.src)).join("")}</ul></div>
+    <div><h4>技能</h4><ul style="list-style:none;padding:0;margin:0">${lineHTML(RESUME.skills.t,RESUME.skills.src)}</ul></div>
+    <div><h4>學歷</h4><div class="job"><span>範例大學　資訊工程學系</span><span>2017</span></div></div></div>`;
   return `<div class="review" data-tab="${S.tab}"><section aria-label="履歷預覽">
-      <div class="tabs" role="tablist"><button role="tab" aria-selected="${S.tab==="preview"}" data-tab="preview">預覽</button><button role="tab" aria-selected="${S.tab==="proof"}" data-tab="proof">來源與驗證</button></div>
-      <div class="page-frame">${a4}</div>
+      <div class="tabs" role="group" aria-label="手機上切換畫面"><button data-tab="preview" aria-pressed="${S.tab==="preview"}">預覽</button><button data-tab="proof" aria-pressed="${S.tab==="proof"}">來源與驗證</button></div>
+      <div class="page-frame" tabindex="0" aria-label="履歷預覽，可左右捲動">${a4}</div>
       <p class="page-note">恰好一頁。「一頁」與缺字檢查以 PDF 為準；DOCX 由 Word 決定版面。</p></section>
     <section class="panel-col">
-      <div class="panel"><h2 style="font-size:1.1rem">Copperfield Robotics　Backend Engineer</h2></div>
-      <div class="panel"><h3>這份履歷用到的經歷</h3><p class="muted" style="margin:0;font-size:.9rem">${sel?`選到的那一句依據 <b>${esc(sel.id)}</b>（${esc(sel.org||"技能清單")}）。`:"點履歷上的一句，會標出它依據哪一條。"}</p>
-        <ul class="src-list" aria-label="這份履歷用到的經歷">${SOURCES.map(s=>`<li><button data-src="${s.id}" aria-pressed="${S.selBullet===s.id}"><span class="src-id">${s.id}</span><span>${esc(s.text)}</span></button></li>`).join("")}</ul></div>
-      <div class="panel"><h3>驗證報告</h3><ul class="checks">
-        <li><span class="ok">✓</span><span>數字：每個數字都出現在來源條目中</span></li>
-        <li><span class="ok">✓</span><span>技術：每個技術名詞都出現在來源條目中</span></li>
-        <li><span class="ok">✓</span><span>進行中的項目有標示「進行中」</span></li>
+      <div class="panel"><h2 style="font-size:1.1rem">${esc(j.company)}　${esc(j.title)}</h2></div>
+      <div class="panel"><h3>這份履歷用到的經歷</h3><p class="muted" style="margin:0;font-size:.9rem">點履歷上的一句，會標出它依據哪些條目；點下面的條目，會標出用到它的句子。姓名、聯絡方式與學歷來自你的個人資料，不由模型改寫。</p>
+        <ul class="src-list" aria-label="這份履歷用到的經歷">${SOURCES.map(x=>`<li><button data-src="${x.id}" aria-pressed="${S.selSrc.includes(x.id)}"><span class="src-id">${x.id}</span><span>${esc(x.text)}</span></button></li>`).join("")}</ul></div>
+      <div class="panel"><h3>驗證報告</h3><ul class="checks" id="checks">
+        <li><span class="ok">✓</span><span>數字：履歷中的數字（12 個服務、日期）都出現在來源條目中</span></li>
+        <li><span class="ok">✓</span><span>技術：Kubernetes、Helm、Celery、Python、CI/CD 都出現在來源條目中</span></li>
+        <li><span class="ok">✓</span><span>進行中的職務標示「進行中」</span></li>
         <li><span class="${bad?"no":"ok"}">${bad?"✕":"✓"}</span><span>${bad?"「團隊 8 人」不在任何來源條目中。改回原句，或要求重寫。":"每一句都有支持它的來源（由另一個模型獨立檢查）"}</span></li>
         <li><span class="ok">✓</span><span>版面：恰好一頁，沒有缺字</span></li></ul>
         <div class="cost-after">本份用量 US$0.27（預估 0.31）。重寫與重試也會計入。</div></div>
       ${F("budget")?`<div class="filtered-note">今天的預算用完了，所以不能重寫。可以直接編輯後核准。</div>`:""}
     </section>
-    <div class="review-foot"><div style="display:flex;gap:8px;flex-wrap:wrap"><button data-act="edit">${S.edited?"還原編輯":"編輯內容"}</button><button data-act="rewrite" ${F("nokey")||F("budget")?"disabled":""}>要求重寫</button></div>
+    <div class="review-foot"><div style="display:flex;gap:8px;flex-wrap:wrap"><button data-act="edit">${S.edited?"還原編輯":"編輯內容（示意）"}</button><button data-act="rewrite" ${F("nokey")||F("budget")?"disabled":""}>要求重寫</button></div>
       <button class="btn-go" data-act="approve" ${bad?"disabled":""}>${bad?"驗證未通過，不能核准":"核准並產生快照"}</button></div></div>`;
 }
 
 /* ===== snapshots ===== */
 function viewSnapshots(){
-  const list=S.short.filter(j=>j.snap);
+  const list=S.short.filter(j=>j.versions.length);
   return `<div class="snap"><div class="list-head"><h1 style="font-size:1.15rem">履歷快照</h1><button data-act="zip">匯出全部（zip）</button></div>
     <p class="muted" style="margin:0">核准後的快照不會再改變。之後修改經歷或 JD，也不影響已產生的檔案；重新產生會新增一份，舊的保留。</p>
-    ${list.map(j=>`<div class="snap-card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 class="serif" style="font-size:1.1rem">${esc(j.company)}</h2><div class="muted">${esc(j.title)}</div></div><span class="stage-pill ${j.applied?"applied":"done"}">${j.applied?"已投遞":"履歷已核准"}</span></div>
+    ${list.map(j=>`<div class="snap-card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 class="serif" style="font-size:1.1rem">${esc(j.company)}</h2><div class="muted">${esc(j.title)}　${j.versions.length} 個版本</div></div><span class="stage-pill ${j.applied?"applied":"done"}">${j.applied?"已投遞":"履歷已核准"}</span></div>
       <button data-act="open-snap" data-id="${j.id}">看快照與下載</button></div>`).join("")||emptyScreen("還沒有快照","核准一份履歷後，檔案會在這裡。","")}</div>`;
 }
 function viewSnapshot(){
-  const withSnap=S.short.filter(x=>x.snap); const j=withSnap.find(x=>x.id===S.sel)||withSnap[0]; if(!j)return viewSnapshots();
+  const withSnap=S.short.filter(x=>x.versions.length); const j=withSnap.find(x=>x.id===S.sel)||withSnap[0]; if(!j)return viewSnapshots();
+  const cur=j.versions[0];
   const name=`${j.company}_${j.title}_2026-12-13`.replace(/[^\w一-鿿]+/g,"_");
   return `<div class="snap"><div><button class="btn-ghost" data-act="back-snaps" style="min-height:36px">← 全部快照</button></div>
-    <div class="snap-card"><div><h1 class="serif" style="font-size:1.3rem">${esc(j.company)}</h1><div class="muted">${esc(j.title)}　版本 ${j.snap}　2026-12-13 核准</div></div>
+    <div class="snap-card"><div><h1 class="serif" style="font-size:1.3rem">${esc(j.company)}</h1><div class="muted">${esc(j.title)}　版本 ${cur.v}　2026-12-13 核准</div></div>
       <div class="dl"><button data-act="dl" data-what="pdf"><b>下載 PDF</b><small>${esc(name)}.pdf</small></button><button data-act="dl" data-what="docx"><b>下載 DOCX</b><small>內容與 PDF 相同；一頁以 PDF 為準</small></button><button data-act="dl" data-what="source"><b>來源紀錄</b><small>JSON：條目、JD 雜湊、模型與驗證</small></button></div>
-      <div class="versions" aria-label="版本"><div><span>v2（目前）</span><span class="muted">Sonnet 5.5　US$0.27</span></div><div><span>v1</span><span class="muted">重新產生前的版本，保留</span></div></div></div>
+      <div class="versions" aria-label="版本">${j.versions.map(v=>`<div><span>${v.v}${v.current?"（目前）":""}</span><span class="muted">${esc(v.note)}</span></div>`).join("")}</div></div>
     <div class="snap-card"><h2 style="font-size:1.05rem">投遞紀錄</h2><p class="muted" style="margin:0">這是你自己的紀錄，系統不會替你送出任何應徵。</p>
       <div class="fields"><label>狀態<select id="ap-status"><option ${j.applied?"":"selected"}>未投遞</option><option ${j.applied?"selected":""}>已投遞</option></select></label>
       <label>投遞日期<input type="date" id="ap-date" value="${j.applied||"2026-12-13"}"></label>
-      <label>使用的快照<select><option>${j.snap}（目前）</option></select></label>
-      <label>備註<input id="ap-note" placeholder="例如：從公司官網投遞、聯絡人"></label></div>
+      <label>使用的快照<select>${j.versions.map(v=>`<option>${v.v}${v.current?"（目前）":""}</option>`).join("")}</select></label>
+      <label>備註<input id="ap-note" placeholder="例如：從公司官網投遞、聯絡人" value="${esc(j.note||"")}"></label></div>
       <div><button class="btn-go" data-act="save-apply" data-id="${j.id}">儲存紀錄</button></div></div></div>`;
 }
 
-/* ===== events ===== */
-function decide(kind){
-  if(S.route!=="deck"||!S.jobs.length)return;
-  const cur=S.jobs[0];
-  if(F("failnext")){S.flags.failnext=false;syncDock();bounce();toast("無法儲存這個動作，職缺已回到原位。",{err:true,action:"重試",onAction:()=>decide(kind)});return}
-  S.history.push({job:cur,kind}); if(S.history.length>5)S.history.shift();
-  S.jobs.shift();
-  if(kind==="go"){S.shortlistedToday++;S.short.unshift({id:200+cur.id,score:cur.score,company:cur.company,title:cur.title,stage:"needjd",gap:null,reason:cur.reason,hits:cur.hits,snap:null,applied:null})}
-  if(kind==="skip")S.skipped++;
+/* ===== actions ===== */
+const LABEL={go:"已加入候選",skip:"已略過",later:"已標為稍後看"};
+function decide(kind,id,fromSwipe=false){
+  if(S.route!=="deck"||S.mode==="list"&&!id)return;
+  if(S.busy&&!fromSwipe)return;
+  const v=vis(); const cur=id?S.jobs.find(j=>j.id===id):v[0];
+  if(!cur){S.busy=false;toast("這張職缺已經處理過了。",{silent:false});return}
+  if(F("failnext")){S.flags.failnext=false;syncDock();S.busy=false;bounce();
+    toast("無法儲存這個動作，職缺已回到原位。",{err:true,action:"重試",onAction:()=>decide(kind,cur.id)});return}
+  const idx=S.jobs.indexOf(cur);
+  S.history.push({job:cur,kind,idx}); if(S.history.length>5)S.history.shift();
+  S.jobs.splice(idx,1);
+  if(kind==="go")S.short.unshift({id:200+cur.id,today:true,score:cur.score,company:cur.company,title:cur.title,stage:"needjd",gap:null,reason:cur.reason,hits:cur.hits,versions:[],applied:null,jd:""});
   if(kind==="later")S.later.push(cur);
-  $("#live").textContent={go:"已加入候選",skip:"已略過",later:"已標為稍後看"}[kind]+"："+cur.company;
-  S.view=""; route();
+  S.counts[kind]++;
+  S.busy=false; S.view="";
+  S.focusSel=S.mode==="card"?".pass":null;
+  route(); say(LABEL[kind]+"："+cur.company+"。還剩 "+vis().length+" 張");
 }
 function undo(){
   const h=S.history.pop(); if(!h)return;
-  if(h.kind==="go"){S.shortlistedToday--;S.short=S.short.filter(x=>x.id!==200+h.job.id)}
-  if(h.kind==="skip")S.skipped--;
+  if(h.kind==="go")S.short=S.short.filter(x=>x.id!==200+h.job.id);
   if(h.kind==="later")S.later=S.later.filter(x=>x.id!==h.job.id);
-  S.jobs.unshift(h.job); S.view=""; route(); $("#live").textContent="已復原："+h.job.company;
+  S.counts[h.kind]--; S.jobs.splice(Math.min(h.idx,S.jobs.length),0,h.job); S.view="";
+  S.focusSel=S.mode==="card"?".pass":null; route(); say("已復原："+h.job.company);
 }
-function bounce(){const c=$(".pass");if(!c)return;c.classList.add("settle");c.style.transform="";c.style.opacity="1";$$(".stamp",c).forEach(s=>s.style.opacity=0)}
+function bounce(){const c=$(".pass");if(!c)return;c.classList.add("settle");c.style.transform="";c.style.opacity="1";$$(".stamp",c).forEach(x=>x.style.opacity=0)}
 document.addEventListener("click",e=>{
-  const t=e.target.closest("[data-act],[data-tab],[data-src],[data-row]"); if(!t)return;
-  if(t.dataset.tab){S.tab=t.dataset.tab;route();return}
-  if(t.dataset.src&&S.route==="review"){S.selBullet=S.selBullet===t.dataset.src?null:t.dataset.src;route();return}
+  const t=e.target.closest("[data-act],[data-tab],[data-src]"); if(!t)return;
+  if(t.dataset.tab){S.tab=t.dataset.tab;S.focusSel=`[data-tab="${S.tab}"]`;route();return}
+  if(t.dataset.src&&S.route==="review"&&!t.dataset.act){
+    const ids=t.dataset.src.split(" "); S.selSrc=(S.selSrc.length===ids.length&&ids.every(x=>S.selSrc.includes(x)))?[]:ids;
+    S.focusSel=t.tagName==="LI"?null:`button[data-src="${t.dataset.src}"]`; route();return}
   const a=t.dataset.act; if(!a)return;
-  const id=+t.dataset.id;
+  const id=+t.dataset.id; const self=t.dataset.id?`[data-act="${a}"][data-id="${id}"]`:`[data-act="${a}"]`+(t.dataset.v?`[data-v="${t.dataset.v}"]`:"");
   switch(a){
-    case"go":case"skip":case"later":decide(a);break;
+    case"go":case"skip":case"later":S.focusSel=S.mode==="card"?self:null;decide(a,id||0);break;
     case"undo":undo();break;
     case"open":toast("原型：這裡會在新分頁開啟原始連結，職缺狀態不變。");break;
-    case"again":S.jobs=S.later.splice(0);S.round++;S.view="";route();break;
+    case"again":S.jobs=S.later.splice(0);S.round++;S.roundTotal=S.jobs.length;S.counts={go:0,skip:0,later:0};S.history=[];S.view="";route();break;
     case"candidates":location.hash="#/candidates";break;
     case"import-now":toast("原型：會在背景重新匯入。");break;
     case"recheck":toast("原型：會重新檢查設定。");break;
-    case"select":S.sel=id;route();break;
-    case"prepare":openPrepare(id);break;
-    case"close-sheet":S.sheet=null;renderSheet();break;
+    case"mode":S.mode=t.dataset.v;S.focusSel=self;route();break;
+    case"scope":S.scope=t.dataset.v;S.focusSel=self;route();break;
+    case"select":S.sel=id;S.focusSel=self;route();break;
+    case"prepare":openPrepare(id,self);break;
+    case"close-sheet":closeSheet();break;
     case"start":runPrepare();break;
     case"retry":S.prep.retried=true;runPrepare();break;
-    case"goto-review":S.sheet=null;renderSheet();S.selBullet=null;S.edited=false;location.hash="#/review";break;
-    case"unshort":S.short=S.short.filter(x=>x.id!==id);toast("已移出候選，回到略過。",{action:"復原",onAction:()=>{route()}});route();break;
+    case"goto-review":S.reviewId=S.prep.job.id;S.selSrc=[];S.edited=false;closeSheet(false);location.hash="#/review";break;
+    case"review":S.reviewId=id;S.selSrc=[];S.edited=false;location.hash="#/review";break;
+    case"unshort":{const i=S.short.findIndex(x=>x.id===id);const [gone]=S.short.splice(i,1);S.focusSel=null;route();
+      toast("已移出候選，職缺改為「略過」。",{action:"復原",onAction:()=>{S.short.splice(Math.min(i,S.short.length),0,gone);route()}});break}
     case"zip":toast("原型：會下載包含所有快照 PDF、DOCX 與來源紀錄的 zip。");break;
-    case"edit":S.edited=!S.edited;route();break;
+    case"edit":S.edited=!S.edited;S.focusSel=self;route();say(S.edited?"驗證未通過：「團隊 8 人」不在任何來源條目中，不能核准":"已還原，驗證通過");break;
     case"rewrite":toast("原型：會重新產生草稿，並計入用量。");break;
-    case"approve":{const j=S.short.find(x=>x.stage==="drafted")||S.short.find(x=>x.id===S.sel);j.stage="approved";j.snap="v1";S.sel=j.id;toast("已核准，快照已產生。");location.hash="#/snapshot";break}
+    case"approve":{const j=reviewJob();const n=j.versions.length+1;j.versions.forEach(v=>v.current=false);j.versions.unshift({v:"v"+n,note:"Sonnet 5.5　US$0.27",current:true});j.stage="approved";S.sel=j.id;toast("已核准，快照 v"+n+" 已產生。");location.hash="#/snapshot";break}
     case"open-snap":S.sel=id;location.hash="#/snapshot";break;
     case"back-snaps":location.hash="#/snapshots";break;
     case"dl":toast("原型：會下載 "+({pdf:"PDF",docx:"DOCX",source:"來源紀錄"}[t.dataset.what])+"。");break;
-    case"save-apply":{const j=S.short.find(x=>x.id===id);const ap=$("#ap-status").value==="已投遞";j.applied=ap?$("#ap-date").value:null;toast(ap?"已記錄：已投遞":"已記錄：未投遞");route();break}
+    case"save-apply":{const j=S.short.find(x=>x.id===id);const ap=$("#ap-status").value==="已投遞";j.applied=ap?$("#ap-date").value:null;j.note=$("#ap-note").value;toast(ap?"已記錄：已投遞":"已記錄：未投遞");break}
   }
 });
+document.addEventListener("toggle",e=>{if(e.target.matches&&e.target.matches("details.filter-box"))S.filtersOpen=e.target.open},true);
+document.addEventListener("change",e=>{
+  const f=e.target.dataset&&e.target.dataset.filter; if(!f)return;
+  if(f==="min")S.minScore=+e.target.value; if(f==="filtered")S.showFiltered=e.target.checked;
+  S.focusSel=`[data-filter="${f}"]`; route();
+});
 document.addEventListener("keydown",e=>{
-  if(e.target instanceof Element&&e.target.matches("input,textarea,select"))return;
-  if(S.sheet&&e.key==="Escape"){S.sheet=null;renderSheet();return}
-  if(S.route!=="deck"||S.sheet)return;
+  if(e.key==="Escape"){
+    if(S.sheet){e.preventDefault();closeSheet();return}
+    if($("#dock-panel").classList.contains("open")){$("#dock-panel").classList.remove("open");$("#dock-toggle").setAttribute("aria-expanded","false");$("#dock-toggle").focus();return}
+  }
+  if(S.sheet&&e.key==="Tab"){   /* keep Tab inside the dialog */
+    const f=$$("button:not(:disabled),textarea,input,select,[tabindex]:not([tabindex='-1'])",$("#sheet")).filter(x=>x.offsetParent);
+    if(!f.length)return; const first=f[0], last=f[f.length-1];
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+    return;
+  }
+  if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat)return;   /* leave browser shortcuts alone */
+  if(e.target instanceof Element&&e.target.matches("input,textarea,select,[role=dialog] *,.dock *"))return;
+  if(S.route!=="deck"||S.sheet||S.mode==="list")return;
   const k=e.key;
   if(k==="ArrowRight"){e.preventDefault();decide("go")}
   else if(k==="ArrowLeft"){e.preventDefault();decide("skip")}
@@ -679,34 +759,35 @@ document.addEventListener("keydown",e=>{
   else if(k==="z"||k==="Z")undo();
   else if(k==="o"||k==="O")toast("原型：這裡會在新分頁開啟原始連結，職缺狀態不變。");
 });
-$("#scrim").addEventListener("click",()=>{S.sheet=null;renderSheet()});
+$("#scrim").addEventListener("click",()=>closeSheet());
 
 /* ===== swipe (pointer events) ===== */
 function afterRender(){
-  const card=$(".pass"); if(!card||S.route!=="deck")return;
-  const zone=$("#cardzone"); let sx=0,sy=0,dx=0,dy=0,drag=false,pid=null;
+  const card=$(".pass"); if(!card||S.route!=="deck"||S.mode!=="card")return;
+  const zone=$("#cardzone"); let sx=0,sy=0,dx=0,dy=0,drag=false,pid=null; const cardId=+card.dataset.id;
   const stamps={go:$(".stamp.go",card),skip:$(".stamp.skip",card),later:$(".stamp.later",card)};
-  const thr=()=>zone.clientWidth*0.35;
+  const thr=()=>zone.clientWidth/3;
   const paint=()=>{
-    const rot=reduced()?0:dx/18;
-    card.style.transform=reduced()?"":`translate(${dx}px,${dy}px) rotate(${rot}deg)`;
+    card.style.transform=reduced()?"":`translate(${dx}px,${dy}px) rotate(${dx/18}deg)`;
     const up=-dy>Math.abs(dx)&&-dy>40;
     stamps.go.style.opacity=!up&&dx>0?Math.min(dx/thr(),1):0;
     stamps.skip.style.opacity=!up&&dx<0?Math.min(-dx/thr(),1):0;
     stamps.later.style.opacity=up?Math.min(-dy/(thr()*0.8),1):0;
     if(reduced())card.style.opacity=1-Math.min(Math.hypot(dx,dy)/(thr()*2),.5);
   };
-  card.addEventListener("pointerdown",e=>{drag=true;pid=e.pointerId;sx=e.clientX;sy=e.clientY;dx=dy=0;card.classList.remove("settle");card.classList.add("dragging");card.setPointerCapture(pid)});
+  card.addEventListener("pointerdown",e=>{if(S.busy)return;drag=true;pid=e.pointerId;sx=e.clientX;sy=e.clientY;dx=dy=0;card.classList.remove("settle");card.classList.add("dragging");try{card.setPointerCapture(pid)}catch{}});
   card.addEventListener("pointermove",e=>{if(!drag)return;dx=e.clientX-sx;dy=e.clientY-sy;paint()});
   const end=()=>{
     if(!drag)return;drag=false;card.classList.remove("dragging");
     const up=-dy>Math.abs(dx)&&-dy>thr()*0.8;
     let kind=null; if(up)kind="later"; else if(dx>thr())kind="go"; else if(dx<-thr())kind="skip";
     card.classList.add("settle");
-    if(!kind){dx=dy=0;card.style.transform="";card.style.opacity=1;Object.values(stamps).forEach(s=>s.style.opacity=0);return}
+    if(!kind){dx=dy=0;card.style.transform="";card.style.opacity=1;Object.values(stamps).forEach(x=>x.style.opacity=0);return}
+    S.busy=true;   /* nothing else may act on the deck until this card is settled */
+    if(F("failnext")){decide(kind,cardId,true);return}
     const fly=kind==="go"?[zone.clientWidth*1.3,0]:kind==="skip"?[-zone.clientWidth*1.3,0]:[0,-innerHeight];
-    if(!F("failnext")){card.style.transform=reduced()?"":`translate(${fly[0]}px,${fly[1]}px) rotate(${fly[0]/14}deg)`;card.style.opacity=0;setTimeout(()=>decide(kind),reduced()?120:200)}
-    else{decide(kind)}
+    card.style.transform=reduced()?"":`translate(${fly[0]}px,${fly[1]}px) rotate(${fly[0]/14}deg)`;card.style.opacity=0;
+    setTimeout(()=>decide(kind,cardId,true),reduced()?120:200);   /* bound to THIS card */
   };
   card.addEventListener("pointerup",end); card.addEventListener("pointercancel",end);
 }
@@ -714,8 +795,8 @@ function afterRender(){
 /* ===== dock ===== */
 function syncDock(){$$("[data-flag]").forEach(i=>i.checked=!!S.flags[i.dataset.flag])}
 $("#dock-toggle").onclick=()=>{const o=$("#dock-panel").classList.toggle("open");$("#dock-toggle").setAttribute("aria-expanded",o)};
-$$("[data-flag]").forEach(i=>i.onchange=()=>{S.flags[i.dataset.flag]=i.checked;if(S.sheet)renderSheet();route()});
-$("#dock-reset").onclick=()=>{reset();S.flags={};syncDock();S.sheet=null;renderSheet();location.hash="#/deck";route()};
+$$("[data-flag]").forEach(i=>i.onchange=()=>{S.flags[i.dataset.flag]=i.checked;if(S.sheet)renderSheet(false);route()});
+$("#dock-reset").onclick=()=>{reset();S.flags={};syncDock();if(S.sheet)closeSheet(false);location.hash="#/deck";route()};
 $("#dock-empty").onclick=()=>{S.view="empty";location.hash="#/deck";route()};
 if(!location.hash)location.hash="#/deck";
 route();
