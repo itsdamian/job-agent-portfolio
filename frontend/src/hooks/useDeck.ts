@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Job, TriageStatus } from '../api/types'
 import type { SwipeKind } from './useSwipe'
 
@@ -196,17 +196,19 @@ export interface DeckApi {
 export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
   // The reducer runs synchronously on a ref, so several actions in the same tick (a key held
   // down, two quick swipes) each see the state the previous one left.
-  const ref = useRef<DeckState | null>(null)
-  if (ref.current === null) ref.current = initDeck(initialJobs)
-  const [state, setState] = useState<DeckState>(ref.current)
+  const [state, setState] = useState<DeckState>(() => initDeck(initialJobs))
+  const ref = useRef<DeckState>(state)
   const [error, setError] = useState<DeckError | null>(null)
   const chains = useRef(new Map<number, Promise<void>>())
   const failedActs = useRef(new Set<number>())
   const apiRef = useRef(api)
-  apiRef.current = api
+  const actRef = useRef<(kind: SwipeKind) => void>(() => {})
+  useEffect(() => {
+    apiRef.current = api
+  })
 
   const apply = useCallback((action: DeckAction) => {
-    ref.current = deckReducer(ref.current as DeckState, action)
+    ref.current = deckReducer(ref.current, action)
     setState(ref.current)
   }, [])
 
@@ -220,11 +222,10 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
 
   const act = useCallback(
     (kind: SwipeKind) => {
-      const before = ref.current as DeckState
-      const job = before.queue[0]
+      const job = ref.current.queue[0]
       if (!job) return
       apply({ type: 'act', kind })
-      const entry = (ref.current as DeckState).history.at(-1) as Entry
+      const entry = ref.current.history.at(-1) as Entry
       enqueue(job.id, async () => {
         try {
           await apiRef.current.setTriage(job.id, STATUS_FOR[kind])
@@ -234,7 +235,7 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
           setError({
             message: '無法儲存這個動作，職缺已回到原位。',
             retry: () => {
-              if ((ref.current as DeckState).queue[0]?.id === job.id) act(kind)
+              if (ref.current.queue[0]?.id === job.id) actRef.current(kind)
             },
           })
         }
@@ -242,10 +243,12 @@ export function useDeck(initialJobs: readonly Job[], api: DeckApi) {
     },
     [apply, enqueue],
   )
+  useEffect(() => {
+    actRef.current = act
+  }, [act])
 
   const undo = useCallback(() => {
-    const current = ref.current as DeckState
-    const entry = current.history.at(-1)
+    const entry = ref.current.history.at(-1)
     if (!entry) return
     apply({ type: 'restore', jobId: entry.job.id })
     enqueue(entry.job.id, async () => {
