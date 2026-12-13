@@ -512,3 +512,10 @@ def dump(run: ResumeRun) -> str:
         ensure_ascii=False,
         indent=2,
     )
+
+
+def posting_of(engine: Engine, resume_id: int) -> int | None:
+    """The posting a resume version belongs to, or None when there is no such version."""
+    with engine.connect() as conn:
+        row = repo.get(conn, resume_id)
+    return None if row is None else row.posting_id

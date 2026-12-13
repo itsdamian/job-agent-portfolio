@@ -13,11 +13,12 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from typing import Annotated
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,8 +26,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from jobagent.api import auth, schemas
 from jobagent.core.preference import JobPreference
-from jobagent.services import applications, budget, capabilities, daily, jd, jobs, rules, status
+from jobagent.services import (
+    applications,
+    budget,
+    capabilities,
+    daily,
+    jd,
+    jobs,
+    prepare,
+    rules,
+    snapshots,
+    status,
+)
 from jobagent.services import preference as preference_service
+from jobagent.services import resume as resume_service
 from jobagent.services.capabilities import KeyHealth
 from jobagent.services.runtime import (
     Embedder,
@@ -301,6 +314,183 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         )
         return schemas.ApplicationOut(**asdict(done))
 
+    # --- prepare an application ---------------------------------------------------------------
+
+    def prepare_out(st: prepare.PrepareStatus) -> schemas.PrepareOut:
+        return schemas.PrepareOut(
+            run_id=st.run_id,
+            state=st.state,
+            steps=[schemas.StepOut(step=x.step, status=x.status, error=x.error) for x in st.steps],
+            estimate_usd=f"{st.estimate_usd:.4f}",
+            resume_version_id=st.resume_version_id,
+        )
+
+    @app.post("/api/jobs/{posting_id}/prepare", status_code=202, response_model=schemas.PrepareOut)
+    def start_prepare(
+        posting_id: int,
+        d: Deps,
+        background: BackgroundTasks,
+        body: schemas.PrepareIn | None = None,
+        confirm: bool = False,
+    ) -> schemas.PrepareOut:
+        caps = capabilities.compute_capabilities(
+            d.llm_settings,
+            embedder=d.probe_embedder()
+            if d.probe_embedder
+            else capabilities.probe_embedder(d.settings),
+            gmail="ok",
+            rejected_keys=d.key_health.rejected(),
+        )
+        gate = next((f for f in caps.features if f.id == "resume_generation"), None)
+        if gate is not None and gate.status != "available":
+            raise ApiError(409, "feature_unavailable", gate.detail or "resume generation is off")
+        started = prepare.begin(
+            d.settings, d.llm_settings, d.engine, posting_id,
+            confirm=confirm, jd_text=body.jd_text if body else None, now=d.now(),
+        )  # fmt: skip
+        assert started.run_id is not None
+        background.add_task(
+            prepare.execute, d.settings, d.llm_settings, d.provider, d.library, d.get_embedder(),
+            d.engine, posting_id, started.run_id, started.reservation_id,
+            as_of=d.as_of(), include_private=private_ok(), now=d.now(),
+        )  # fmt: skip
+        return prepare_out(started)
+
+    @app.get("/api/jobs/{posting_id}/prepare", response_model=schemas.PrepareOut)
+    def get_prepare(posting_id: int, d: Deps) -> schemas.PrepareOut:
+        jobs.get_job(d.engine, posting_id)  # 404 for a posting that does not exist
+        return prepare_out(prepare.status(d.engine, posting_id, now=d.now()))
+
+    # --- review a drafted resume ----------------------------------------------------------------
+
+    def resume_out(run: resume_service.ResumeRun) -> schemas.ResumeRunOut:
+        return schemas.ResumeRunOut(
+            resume_id=run.resume_id,
+            status=run.status,
+            can_approve=run.can_approve,
+            content=run.content.model_dump(mode="json") if run.content else None,
+            findings=[schemas.FindingOut(**f) for f in run.findings],
+            layout=run.layout,
+            failure=run.failure,
+            notice=run.notice,
+            cost_usd=f"{run.cost_usd:.4f}",
+            snapshot_id=run.snapshot.resume_id if run.snapshot else None,
+        )
+
+    def own_resume(d: ApiDeps, posting_id: int, resume_id: int) -> None:
+        if resume_service.posting_of(d.engine, resume_id) != posting_id:
+            raise ApiError(404, "not_found", "no such resume for this posting")
+
+    @app.get("/api/jobs/{posting_id}/resume/{resume_id}", response_model=schemas.ResumeRunOut)
+    def get_resume(posting_id: int, resume_id: int, d: Deps) -> schemas.ResumeRunOut:
+        own_resume(d, posting_id, resume_id)
+        return resume_out(resume_service.current_run(d.settings, d.engine, resume_id))
+
+    @app.get("/api/jobs/{posting_id}/resume/{resume_id}/preview.pdf")
+    def preview_resume(posting_id: int, resume_id: int, d: Deps) -> Response:
+        own_resume(d, posting_id, resume_id)
+        pdf = resume_service.preview_pdf(d.settings, d.engine, resume_id)
+        return Response(pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+    @app.post(
+        "/api/jobs/{posting_id}/resume/{resume_id}/approve", response_model=schemas.ResumeRunOut
+    )
+    def approve_resume(posting_id: int, resume_id: int, d: Deps) -> schemas.ResumeRunOut:
+        own_resume(d, posting_id, resume_id)
+        run = resume_service.act_on_resume(
+            d.settings, d.llm_settings, d.provider, d.library, d.engine, resume_id,
+            action="approve", now=d.now(),
+        )  # fmt: skip
+        return resume_out(run)
+
+    @app.post("/api/jobs/{posting_id}/resume/{resume_id}/edit", response_model=schemas.ResumeRunOut)
+    def edit_resume(
+        posting_id: int, resume_id: int, body: schemas.ResumeEditIn, d: Deps
+    ) -> schemas.ResumeRunOut:
+        own_resume(d, posting_id, resume_id)
+        run = resume_service.act_on_resume(
+            d.settings, d.llm_settings, d.provider, d.library, d.engine, resume_id,
+            action="edit", content=body.content,
+        )  # fmt: skip
+        return resume_out(run)
+
+    @app.post(
+        "/api/jobs/{posting_id}/resume/{resume_id}/rewrite", response_model=schemas.ResumeRunOut
+    )
+    def rewrite_resume(
+        posting_id: int,
+        resume_id: int,
+        d: Deps,
+        body: schemas.ResumeRewriteIn | None = None,
+        confirm: bool = False,
+    ) -> schemas.ResumeRunOut:
+        own_resume(d, posting_id, resume_id)
+        run = prepare.rewrite(
+            d.settings, d.llm_settings, d.provider, d.library, d.engine, resume_id, posting_id,
+            note=body.note if body else None, confirm=confirm, now=d.now(),
+        )  # fmt: skip
+        return resume_out(run)
+
+    # --- snapshots ------------------------------------------------------------------------------
+
+    @app.get("/api/jobs/{posting_id}/snapshots", response_model=list[schemas.SnapshotOut])
+    def list_snapshots(posting_id: int, d: Deps) -> list[schemas.SnapshotOut]:
+        jobs.get_job(d.engine, posting_id)
+        rows = snapshots.list_snapshots(d.engine, posting_id)
+        return [
+            schemas.SnapshotOut(
+                id=r.id, posting_id=r.posting_id, approved_at=r.approved_at,
+                cost_usd=f"{r.cost_usd:.4f}", model=(r.source_record or {}).get("model"),
+                pdf_sha256=r.pdf_sha256, docx_sha256=r.docx_sha256,
+            )
+            for r in rows
+            if r.approved_at is not None
+        ]  # fmt: skip
+
+    _KINDS = {
+        "pdf": ("application/pdf", ".pdf"),
+        "docx": (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".docx",
+        ),
+        "source": ("application/json", ".source.json"),
+    }
+
+    @app.get("/api/snapshots/{snapshot_id}/{kind}")
+    def download_snapshot(snapshot_id: int, kind: str, d: Deps) -> Response:
+        if kind not in _KINDS:
+            raise ApiError(404, "not_found", "no such snapshot file")
+        row = snapshots.get_snapshot(d.engine, snapshot_id)
+        if row is None:
+            raise ApiError(404, "not_found", "no such snapshot")
+        data = snapshots.read_verified(d.settings.data_dir, row, kind)
+        name = snapshots.labels(d.engine)[snapshot_id] + _KINDS[kind][1]
+        return Response(
+            data,
+            media_type=_KINDS[kind][0],
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/snapshots.zip")
+    def download_all_snapshots(d: Deps) -> Response:
+        chunks = snapshots.export_zip(
+            d.engine, d.settings.data_dir, label=snapshots.labels(d.engine)
+        )
+        if chunks is None:
+            raise ApiError(404, "no_snapshots", "there are no approved resumes to export yet")
+        return StreamingResponse(
+            chunks,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''resumes.zip",
+                "Cache-Control": "no-store",
+            },
+        )
+
     # --- the import ---------------------------------------------------------------------------
 
     @app.post("/api/ingest/run", status_code=202, response_model=schemas.IngestStartedOut)
@@ -359,6 +549,21 @@ def _register_errors(app: FastAPI) -> None:
     @app.exception_handler(jd.NothingToAcceptError)
     async def _nothing(_: Request, exc: jd.NothingToAcceptError):
         return _error(409, "nothing_to_accept", str(exc))
+
+    @app.exception_handler(prepare.PrepareError)
+    async def _prepare(_: Request, exc: prepare.PrepareError):
+        body = {"code": exc.code, "message": str(exc)}
+        if exc.estimate_usd is not None:
+            body["estimate_usd"] = f"{exc.estimate_usd:.4f}"
+        return JSONResponse({"error": body}, status_code=exc.status)
+
+    @app.exception_handler(resume_service.ResumeError)
+    async def _resume(_: Request, exc: resume_service.ResumeError):
+        return _error(409, "resume_error", str(exc))
+
+    @app.exception_handler(snapshots.SnapshotError)
+    async def _snapshot(_: Request, exc: snapshots.SnapshotError):
+        return _error(409, "snapshot_error", str(exc))
 
     @app.exception_handler(applications.PostingMissingError)
     async def _posting_missing(_: Request, exc: applications.PostingMissingError):

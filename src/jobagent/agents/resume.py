@@ -16,11 +16,12 @@ import contextlib
 import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from langgraph.checkpoint.postgres import PostgresSaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command, interrupt
+if TYPE_CHECKING:  # langgraph pulls in requests and friends: load it only when a graph is built
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from langgraph.types import Command
+
 from pydantic import BaseModel, Field, ValidationError
 
 from jobagent.core.experience import ExperienceItem
@@ -243,6 +244,8 @@ def to_content(state: ResumeState, out: DraftOutput) -> ResumeContent:
 def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
     """Compile the graph. ``checkpointer`` is a ``PostgresSaver`` in production, an in-memory saver
     in tests; without one the graph cannot be resumed after ``approve``."""
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command, interrupt
 
     def select(state: ResumeState) -> dict[str, Any]:
         """Order the items the draft may use: the ranked ones first, then every other item (skills
@@ -524,16 +527,20 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
 
 
 @contextlib.contextmanager
-def postgres_checkpointer(url: str) -> Iterator[PostgresSaver]:
+def postgres_checkpointer(url: str) -> Iterator["PostgresSaver"]:
     """A checkpointer on the application database (``url`` is a plain ``postgresql://`` URL).
     Creates its tables on first use. The graph's state survives the process that started it."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
     with PostgresSaver.from_conn_string(url) as saver:
         saver.setup()
         yield saver
 
 
-def answer_command(answer: Mapping[str, Any]) -> Command[Any]:
+def answer_command(answer: Mapping[str, Any]) -> "Command[Any]":
     """The person's answer at the approve step, as what resumes the paused graph."""
+    from langgraph.types import Command
+
     return Command(resume=dict(answer))
 
 

@@ -325,3 +325,38 @@ def _do(
     if run.status == "failed":
         return "failed", (run.failure or "the resume could not be drafted")[:500], run.resume_id
     return "ok", None, run.resume_id
+
+
+def rewrite(
+    settings: Settings,
+    llm: LLMSettings,
+    provider: LLMProvider,
+    library: PromptLibrary,
+    engine: Engine,
+    resume_id: int,
+    posting_id: int,
+    *,
+    note: str | None,
+    confirm: bool,
+    now: datetime,
+) -> resume_service.ResumeRun:
+    """A rewrite spends tokens like a draft, so it goes through the same budget check. The request
+    waits for the model (it is not run in the background)."""
+    estimate_usd = estimate(llm, ["resume"])
+    decision = budget.reserve(
+        engine, llm, estimate_usd=estimate_usd, posting_id=posting_id, confirm=confirm,
+        now=now, timezone=settings.timezone,
+    )  # fmt: skip
+    if decision.outcome == "over_budget":
+        raise OverBudgetError("this would pass today's budget", estimate_usd=estimate_usd)
+    if decision.outcome == "needs_confirmation":
+        raise NeedsConfirmationError(
+            f"confirm to continue (estimated ${estimate_usd:.2f})", estimate_usd=estimate_usd
+        )
+    try:
+        return resume_service.act_on_resume(
+            settings, llm, provider, library, engine, resume_id, action="rewrite", note=note
+        )
+    finally:
+        if decision.reservation_id is not None:
+            budget.release(engine, decision.reservation_id, now=datetime.now(now.tzinfo))

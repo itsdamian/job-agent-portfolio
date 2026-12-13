@@ -337,3 +337,59 @@ class ApplicationOut(Model):
     applied_on: date | None
     note: str | None
     resume_version_id: int | None
+
+
+class PrepareIn(Model):
+    jd_text: str | None = Field(default=None, min_length=1, max_length=200_000)
+
+
+class StepOut(Model):
+    step: str
+    status: str
+    error: str | None
+
+
+class PrepareOut(Model):
+    run_id: int | None
+    state: str  # none | running | needs_input | failed | done
+    steps: list[StepOut]
+    estimate_usd: str
+    resume_version_id: int | None
+
+
+class FindingOut(Model):
+    validator: str
+    bullet_index: int | None
+    level: str
+    message: str
+
+
+class ResumeRunOut(Model):
+    resume_id: int
+    status: str  # awaiting_approval | approving | approved | failed | working
+    can_approve: bool
+    content: dict[str, Any] | None
+    findings: list[FindingOut]
+    layout: dict[str, Any] | None
+    failure: str | None
+    notice: str | None
+    cost_usd: str
+    snapshot_id: int | None
+
+
+class ResumeEditIn(Model):
+    content: dict[str, Any]
+
+
+class ResumeRewriteIn(Model):
+    note: str | None = Field(default=None, max_length=500)
+
+
+class SnapshotOut(Model):
+    id: int
+    posting_id: int
+    approved_at: datetime
+    cost_usd: str
+    model: str | None
+    pdf_sha256: str | None
+    docx_sha256: str | None

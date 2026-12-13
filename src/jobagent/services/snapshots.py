@@ -12,12 +12,13 @@ Regenerating always adds a new row; an older snapshot is never replaced.
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -283,3 +284,38 @@ def _chunks(spool: Any) -> Iterator[bytes]:
             yield chunk
     finally:
         spool.close()
+
+
+_UNSAFE = re.compile(r"[^\w\-]+", re.UNICODE)
+
+
+def file_stem(company: str, title: str, approved_on: date) -> str:
+    """``Company-Title-2026-12-13``: letters, digits (any script), ``-`` and ``_`` only, so a name
+    can never carry a path, a quote, a newline or a shell character."""
+    parts = [_UNSAFE.sub("-", p).strip("-_") for p in (company, title)]
+    stem = "-".join(p for p in parts if p)[:80].strip("-_") or "resume"
+    return f"{stem}-{approved_on.isoformat()}"
+
+
+def labels(engine: Engine) -> dict[int, str]:
+    """Zip folder names for every approved snapshot (company, title and date)."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT r.id, p.company, p.title, r.approved_at FROM resume_version r "
+                "JOIN job_posting p ON p.id = r.posting_id WHERE r.status = 'approved'"
+            )
+        ).all()
+    return {r[0]: file_stem(r[1], r[2], r[3].date()) for r in rows}
+
+
+def get_snapshot(engine: Engine, snapshot_id: int) -> ResumeRow | None:
+    """An approved snapshot by id (None for a draft or an unknown id)."""
+    with engine.connect() as conn:
+        row = repo.get(conn, snapshot_id)
+    return row if row is not None and row.status == "approved" else None
+
+
+def list_snapshots(engine: Engine, posting_id: int) -> list[ResumeRow]:
+    with engine.connect() as conn:
+        return repo.list_for_posting(conn, posting_id, status="approved")
