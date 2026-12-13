@@ -100,6 +100,12 @@ main:focus{outline:none}
 /* the boarding-pass card */
 .pass{position:relative;display:grid;grid-template-columns:1fr;background:var(--paper);border-radius:var(--r-card);box-shadow:var(--shadow-card);overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab;will-change:transform}
 .pass.dragging{cursor:grabbing;transition:none}
+.pass.enter{animation:rise .26s cubic-bezier(.2,.8,.2,1)}
+@keyframes rise{from{transform:translateY(12px) scale(.965);opacity:.85}to{transform:none;opacity:1}}
+.pass.shake{animation:shake .34s cubic-bezier(.36,.07,.19,.97)}
+@keyframes shake{20%{transform:translateX(-12px) rotate(-1.2deg)}45%{transform:translateX(10px) rotate(1deg)}70%{transform:translateX(-6px)}100%{transform:none}}
+.pass.settle.out{transition:transform .26s cubic-bezier(.45,0,.9,.4),opacity .26s ease-in}
+.under{transition:transform .26s cubic-bezier(.2,.8,.2,1),opacity .26s}
 .pass.settle{transition:transform .22s cubic-bezier(.2,.8,.2,1),opacity .22s}
 .stub{touch-action:none;position:relative;display:flex;align-items:center;gap:16px;padding:18px 20px 16px;background:var(--go-bg);color:var(--go-ink)}
 .stub.filtered{background:var(--bad-bg);color:var(--skip)}
@@ -134,6 +140,8 @@ main:focus{outline:none}
 .filter-box[open]>summary{border-color:var(--ink)}
 .filter-box{position:relative}
 .filter-body{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:6px 0}
+@media(min-width:900px){.filters{flex-wrap:nowrap}.filter-box>summary{display:none}.filter-box:not([open])>.filter-body{display:flex}.filter-box{display:contents}}
+@media(max-width:899px){.filter-body .hid{display:none}}
 .filters label.inline{display:inline-flex;gap:8px;align-items:center;min-height:44px}
 .filters select{font:inherit;min-height:38px;border-radius:var(--r-ctl);border:1px solid var(--line-ctl);background:var(--paper);color:inherit;padding:2px 8px}
 .filters input{width:20px;height:20px;accent-color:var(--go)}
@@ -277,10 +285,12 @@ textarea{width:100%;min-height:150px;font:inherit;padding:10px 12px;border-radiu
 .dock-panel p{margin:0;color:var(--ink-3);font-size:.8rem}
 
 @media(prefers-reduced-motion:reduce){
-  .pass.settle{transition:opacity .15s!important}
+  .pass.enter,.pass.shake{animation:none}
+  .pass.settle,.pass.settle.out{transition:opacity .15s!important}
   .progress i{transition:none}
 }
-.reduce .pass.settle{transition:opacity .15s!important}
+.reduce .pass.settle,.reduce .pass.settle.out{transition:opacity .15s!important}
+.reduce .pass.enter,.reduce .pass.shake{animation:none}
 @media(min-width:1000px){.review-foot{grid-column:2;bottom:0}}
 @media(max-width:899px){.row .ops button,.subactions button,.seg button,.sheet-foot button,.banner button,.filters select,.tabs button{min-height:44px}}
 </style>
@@ -449,7 +459,7 @@ function filterBar(){
   const open=S.filtersOpen??matchMedia("(min-width:900px)").matches;
   return `<div class="filters"><div class="seg" role="group" aria-label="顯示方式"><button data-act="mode" data-v="card" aria-pressed="${S.mode==="card"}">卡片</button><button data-act="mode" data-v="list" aria-pressed="${S.mode==="list"}">清單</button></div>
     <details class="filter-box" ${open?"open":""}><summary>篩選${hidden>0?`（已隱藏 ${hidden} 張）`:""}</summary>
-      <div class="filter-body"><label class="inline">最低分數 <select data-filter="min" aria-label="最低分數"><option value="0" ${S.minScore===0?"selected":""}>不限</option><option value="60" ${S.minScore===60?"selected":""}>60 以上</option><option value="80" ${S.minScore===80?"selected":""}>80 以上</option></select></label>
+      <div class="filter-body">${hidden>0?`<span class="faint hid">已隱藏 ${hidden} 張</span>`:""}<label class="inline">最低分數 <select data-filter="min" aria-label="最低分數"><option value="0" ${S.minScore===0?"selected":""}>不限</option><option value="60" ${S.minScore===60?"selected":""}>60 以上</option><option value="80" ${S.minScore===80?"selected":""}>80 以上</option></select></label>
       <label class="inline"><input type="checkbox" data-filter="filtered" ${S.showFiltered?"checked":""}> 顯示被過濾的</label></div></details></div>`;
 }
 function viewDeck(){
@@ -669,20 +679,43 @@ function viewSnapshot(){
 
 /* ===== actions ===== */
 const LABEL={go:"已加入候選",skip:"已略過",later:"已標為稍後看"};
+/* The card leaves the way a finger would have thrown it: right = candidate, left = skip, up = later. */
+function flyOut(kind,done){
+  const card=$(".pass"), zone=$("#cardzone"); if(!card||!zone){done();return}
+  const stamp=$(`.stamp.${kind}`,card); if(stamp)stamp.style.opacity=1;
+  const fly=kind==="go"?[zone.clientWidth*1.3,0]:kind==="skip"?[-zone.clientWidth*1.3,0]:[0,-innerHeight*0.9];
+  card.classList.remove("dragging","enter"); card.classList.add("settle","out");
+  card.style.transform=reduced()?"":`translate(${fly[0]}px,${fly[1]}px) rotate(${fly[0]/14}deg)`;
+  card.style.opacity=0;
+  /* the card under it comes up to take its place while this one leaves */
+  const under=$(".under"); if(under&&!reduced()){under.style.transform="none";under.style.opacity="1"}
+  setTimeout(done,reduced()?140:270);
+}
+function shakeBack(){
+  const c=$(".pass"); if(!c)return; c.style.transform="";c.style.opacity="1";
+  $$(".stamp",c).forEach(x=>x.style.opacity=0); c.classList.remove("shake"); void c.offsetWidth; c.classList.add("shake");
+}
 function decide(kind,id,fromSwipe=false){
   if(S.route!=="deck"||S.mode==="list"&&!id)return;
   if(S.busy&&!fromSwipe)return;
   const v=vis(); const cur=id?S.jobs.find(j=>j.id===id):v[0];
   if(!cur){S.busy=false;toast("這張職缺已經處理過了。",{silent:false});return}
-  if(F("failnext")){S.flags.failnext=false;syncDock();S.busy=false;bounce();
+  if(F("failnext")){S.flags.failnext=false;syncDock();S.busy=false;shakeBack();
     toast("無法儲存這個動作，職缺已回到原位。",{err:true,action:"重試",onAction:()=>decide(kind,cur.id)});return}
+  /* buttons and keys animate like a swipe; a swipe has already flown out */
+  if(!fromSwipe&&S.mode==="card"&&$(".pass")&&+$(".pass").dataset.id===cur.id){
+    S.busy=true; flyOut(kind,()=>commit(kind,cur)); return;
+  }
+  commit(kind,cur);
+}
+function commit(kind,cur){
   const idx=S.jobs.indexOf(cur);
   S.history.push({job:cur,kind,idx}); if(S.history.length>5)S.history.shift();
   S.jobs.splice(idx,1);
   if(kind==="go")S.short.unshift({id:200+cur.id,today:true,score:cur.score,company:cur.company,title:cur.title,stage:"needjd",gap:null,reason:cur.reason,hits:cur.hits,versions:[],applied:null,jd:""});
   if(kind==="later")S.later.push(cur);
   S.counts[kind]++;
-  S.busy=false; S.view="";
+  S.busy=false; S.view=""; S.enter=true;
   S.focusSel=S.mode==="card"?".pass":null;
   route(); say(LABEL[kind]+"："+cur.company+"。還剩 "+vis().length+" 張");
 }
@@ -690,7 +723,7 @@ function undo(){
   const h=S.history.pop(); if(!h)return;
   if(h.kind==="go")S.short=S.short.filter(x=>x.id!==200+h.job.id);
   if(h.kind==="later")S.later=S.later.filter(x=>x.id!==h.job.id);
-  S.counts[h.kind]--; S.jobs.splice(Math.min(h.idx,S.jobs.length),0,h.job); S.view="";
+  S.counts[h.kind]--; S.jobs.splice(Math.min(h.idx,S.jobs.length),0,h.job); S.view=""; S.enter=true;
   S.focusSel=S.mode==="card"?".pass":null; route(); say("已復原："+h.job.company);
 }
 function bounce(){const c=$(".pass");if(!c)return;c.classList.add("settle");c.style.transform="";c.style.opacity="1";$$(".stamp",c).forEach(x=>x.style.opacity=0)}
@@ -764,6 +797,8 @@ $("#scrim").addEventListener("click",()=>closeSheet());
 /* ===== swipe (pointer events) ===== */
 function afterRender(){
   const card=$(".pass"); if(!card||S.route!=="deck"||S.mode!=="card")return;
+  if(S.enter&&!reduced()){card.classList.add("enter");card.addEventListener("animationend",()=>card.classList.remove("enter"),{once:true})}
+  S.enter=false;
   const zone=$("#cardzone"); let sx=0,sy=0,dx=0,dy=0,drag=false,pid=null; const cardId=+card.dataset.id;
   const stamps={go:$(".stamp.go",card),skip:$(".stamp.skip",card),later:$(".stamp.later",card)};
   const thr=()=>zone.clientWidth/3;
@@ -785,9 +820,7 @@ function afterRender(){
     if(!kind){dx=dy=0;card.style.transform="";card.style.opacity=1;Object.values(stamps).forEach(x=>x.style.opacity=0);return}
     S.busy=true;   /* nothing else may act on the deck until this card is settled */
     if(F("failnext")){decide(kind,cardId,true);return}
-    const fly=kind==="go"?[zone.clientWidth*1.3,0]:kind==="skip"?[-zone.clientWidth*1.3,0]:[0,-innerHeight];
-    card.style.transform=reduced()?"":`translate(${fly[0]}px,${fly[1]}px) rotate(${fly[0]/14}deg)`;card.style.opacity=0;
-    setTimeout(()=>decide(kind,cardId,true),reduced()?120:200);   /* bound to THIS card */
+    flyOut(kind,()=>decide(kind,cardId,true));   /* bound to THIS card; the fly-out is already done */
   };
   card.addEventListener("pointerup",end); card.addEventListener("pointercancel",end);
 }

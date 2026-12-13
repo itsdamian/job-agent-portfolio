@@ -13,12 +13,13 @@
 
 | 手機 | 桌面 |
 |---|---|
-| `mobile-1-deck`、`mobile-2-swipe-right`、`mobile-3-candidates`、`mobile-4-prepare-confirm`、`mobile-5-review-preview`、`mobile-5-review-proof` | `desktop-1-deck`、`desktop-2-candidates`、`desktop-3-review`、`desktop-4-snapshot`、`desktop-5-prepare`、`desktop-6-warnings` |
+| `mobile-1-deck`、`mobile-2-swipe-right`、`mobile-3-candidates`、`mobile-4-prepare-confirm`、`mobile-5-review-preview`、`mobile-5-review-proof` | `desktop-1-deck`、`desktop-1b-fly-out`（飛出中的一格，動畫放慢到 2.4 秒才拍得到）、`desktop-2-candidates`、`desktop-3-review`、`desktop-4-snapshot`、`desktop-5-prepare`、`desktop-6-warnings` |
 
 ## 設計想法
 
 - **登機證**：職缺卡片像一張登機證。上方（桌面與手機都是）是撕線隔開的**分數票根**：大大的分數和一句「為什麼適合」，3 秒內能判斷；下方才是公司、職稱、命中標籤、地點、薪資。這是整份稿子唯一刻意放大的設計，其餘保持安靜。
 - **蓋章**：滑動時浮現旋轉的外框章（候選／略過／稍後看），取代常見的愛心與叉叉。章落在票根下方，不蓋住分數。
+- **動畫**：往右滑，卡片朝右傾斜飛出、淡出並蓋上「候選」章；往左滑朝左飛出並蓋「略過」；往上滑朝上飛出並蓋「稍後看」。**按鈕與鍵盤的操作也是同樣的飛出**，不只手勢。卡片飛走時，底下那一張同時升上來接手（約 0.26 秒）。動作失敗時卡片左右抖一下、留在原位。復原時卡片從底下回場。飛行中再按其他鍵或按鈕會被忽略，不會誤動下一張。開啟「減少動態」（系統設定或原型控制）時，改成只有淡出，沒有位移、傾斜或抖動。
 - **票根只有一種顏色**：分數高低不改變卡片顏色（避免變成隱性的「建議投或不投」，規格 R9.12）；只有被硬性條件過濾的卡片會變紅。標籤寫「初篩理由」，不寫「為什麼適合」。
 - **字體**：介面用黑體；公司名稱、職稱與履歷預覽用宋體，讓「履歷」看起來像一份文件。
 - **顏色**：霧藍灰底；青色表示候選與主要動作，印章紅表示略過與錯誤，琥珀表示稍後看與警示。有深色模式。
