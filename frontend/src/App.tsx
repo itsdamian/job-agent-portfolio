@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell'
 import { CapabilitiesProvider } from './hooks/CapabilitiesProvider'
 import { FiltersProvider } from './hooks/FiltersProvider'
 import { useHashRoute, hrefFor } from './hooks/useHashRoute'
+import { AppliedPage } from './pages/AppliedPage'
 import { CandidatesPage } from './pages/CandidatesPage'
 import { DailyListPage } from './pages/DailyListPage'
 import { DeckPage } from './pages/DeckPage'
@@ -21,6 +22,7 @@ const TITLE: Record<string, string> = {
   deck: '今日職缺',
   list: '每日職缺清單',
   candidates: '候選清單',
+  applied: '投遞紀錄',
   job: '職缺',
   notfound: '找不到這個頁面',
 }
@@ -47,6 +49,7 @@ export default function App() {
           {route.name === 'deck' && <DeckPage />}
           {route.name === 'list' && <DailyListPage />}
           {route.name === 'candidates' && <CandidatesPage />}
+          {route.name === 'applied' && <AppliedPage />}
           {route.name === 'job' && <NotFound />}
           {route.name === 'notfound' && <NotFound />}
         </AppShell>

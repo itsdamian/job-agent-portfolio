@@ -119,3 +119,36 @@ export interface LlmUsage {
   confirm_after: number
   by_purpose: PurposeUsage[]
 }
+
+/** What the AI scored a posting when it was marked applied: a frozen copy (api/schemas.py). */
+export interface ScoreAtApply {
+  screening_score: number | null
+  hard_filter_passed: boolean | null
+  assessment: {
+    overall_score: number
+    recommendation: string
+    model: string
+    assessed_at: string
+  } | null
+  /** Demo mode left out an assessment that was made with private items in view. */
+  assessment_withheld: boolean
+}
+
+export interface AppliedEntry {
+  posting_id: number
+  company: string
+  title: string
+  applied_on: string | null
+  note: string | null
+  resume_version_id: number | null
+  score: ScoreAtApply | null
+}
+
+export interface Application {
+  posting_id: number
+  status: 'applied' | 'preparing' | 'none' | string
+  applied_on: string | null
+  note: string | null
+  resume_version_id: number | null
+  score: ScoreAtApply | null
+}

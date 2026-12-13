@@ -6,6 +6,7 @@ import { CostPill } from './CostPill'
 const NAV: { label: string; route: Route; active: Route['name'][] }[] = [
   { label: '今日職缺', route: { name: 'deck' }, active: ['deck', 'list'] },
   { label: '候選', route: { name: 'candidates' }, active: ['candidates', 'job'] },
+  { label: '投遞紀錄', route: { name: 'applied' }, active: ['applied'] },
 ]
 
 /** The frame around every screen: the title bar, the navigation and the notices that apply everywhere. */

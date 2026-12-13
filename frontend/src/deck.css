@@ -809,3 +809,32 @@
     transition: none;
   }
 }
+
+/* ---- application history ---- */
+.dk-facts {
+  margin: 8px 0 0;
+  display: grid;
+  gap: 4px;
+}
+.dk-facts div {
+  display: grid;
+  grid-template-columns: 7em 1fr;
+  gap: 0 12px;
+}
+.dk-facts dt {
+  min-width: 6em;
+  color: var(--dk-muted, #51606b);
+}
+.dk-facts dd {
+  margin: 0;
+}
+.dk-inline-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  max-width: 28em;
+}
+.dk-inline-form label {
+  display: grid;
+  gap: 2px;
+}

@@ -1,4 +1,6 @@
 import type {
+  AppliedEntry,
+  Application,
   Capabilities,
   ErrorBody,
   IngestStatus,
@@ -75,4 +77,19 @@ export function fetchCapabilities(online = false): Promise<Capabilities> {
 
 export function fetchLlmUsage(): Promise<LlmUsage> {
   return request<LlmUsage>('/api/llm/usage')
+}
+
+/** Everything marked applied, newest first, each with the AI score of the day it was applied. */
+export function fetchApplied(): Promise<AppliedEntry[]> {
+  return request<AppliedEntry[]>('/api/applications')
+}
+
+export function putApplication(
+  id: number,
+  body: { status: 'applied' | 'preparing'; applied_on?: string | null; note?: string | null },
+): Promise<Application> {
+  return request<Application>(`/api/jobs/${id}/application`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
 }
