@@ -1,4 +1,4 @@
-"""The content of a one-page resume: the single source the validators, the PDF and the DOCX all read.
+"""The content of a one-page resume: the one source the validators, the PDF and the DOCX read.
 
 Nothing here knows about Typst, Word or the database. ``ResumeContent`` is what the draft node
 writes and the person may edit; ``to_draft`` is the view the validators check. The PDF and the DOCX

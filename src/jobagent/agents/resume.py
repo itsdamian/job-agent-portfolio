@@ -1,0 +1,504 @@
+"""The resume graph (plan D7): select, draft, validate, revise, render, layout, approve.
+
+A LangGraph graph with a Postgres checkpointer so it can stop at ``approve`` (``interrupt``) and
+be resumed later, even by another process. The graph does the work and decides what happens next;
+everything it touches is handed in (``ResumeDeps``): the model, the validators, the renderer. It
+never writes the database. A failed run ends in status ``failed`` and carries a reason; only a
+person's ``approve`` ends in ``approved``.
+
+Loops are bounded: at most ``MAX_REVISIONS`` revise rounds after validation, and at most
+``MAX_LAYOUT_TRIES`` layout rounds (which add or drop entries; the font size is never touched).
+Edits and rewrites asked for at ``approve`` go through validation again; an edit that does not
+pass cannot be approved.
+"""
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel, Field, ValidationError
+
+from jobagent.core.experience import ExperienceItem
+from jobagent.core.resume import ResumeBullet, ResumeContent, ResumeEntry
+from jobagent.core.validators import Context, Finding, ResumeDraft, SourceItems
+from jobagent.llm.base import (
+    DataBlock,
+    Effort,
+    Instruction,
+    LLMError,
+    LLMMaxTokensError,
+    LLMProvider,
+    LLMRefusalError,
+    LLMResponseError,
+)
+from jobagent.llm.prompts import Prompt
+from jobagent.render.typst import LayoutReport
+
+PROMPT_NAME = "resume_draft"
+MAX_REVISIONS = 3
+MAX_LAYOUT_TRIES = 3
+ATTEMPTS = 2  # the first call plus one retry when the answer is unusable
+START_ENTRIES = 4
+ENTRIES_STEP = 1
+MAX_TOKENS = 8000
+
+Status = Literal["working", "awaiting_approval", "approved", "failed"]
+
+Validate = Callable[[ResumeDraft, SourceItems, Context], list[Finding]]
+Render = Callable[[ResumeContent], LayoutReport]
+
+
+# ---- what the model writes ------------------------------------------------------------------
+
+
+class DraftBullet(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    source_item_ids: list[str] = Field(min_length=1, max_length=8)
+
+
+class DraftEntry(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    organisation: str | None = Field(default=None, max_length=200)
+    period: str | None = Field(default=None, max_length=60)
+    bullets: list[DraftBullet] = Field(max_length=10)
+
+
+class DraftOutput(BaseModel):
+    headline: str | None = Field(default=None, max_length=300)
+    skills: list[str] = Field(default_factory=list, max_length=40)
+    experience: list[DraftEntry] = Field(min_length=1, max_length=10)
+
+
+# ---- what is handed in -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ResumeDeps:
+    provider: LLMProvider
+    prompt: Prompt
+    model: str
+    validate: Validate
+    render: Render
+    effort: Effort | None = "medium"
+    max_tokens: int = MAX_TOKENS
+
+
+class ResumeState(TypedDict, total=False):
+    # input (fixed for the run)
+    job: dict[str, Any]  # title, company, hard_keywords, jd_text
+    profile: dict[str, Any]  # name, contact
+    items: dict[str, dict[str, Any]]  # the experience items the resume may use, by id
+    ranked_ids: list[str]  # item ids, best match for the job first
+    education: list[dict[str, Any]]  # entries built from education items (not written by a model)
+    career_window: str
+    # progress
+    entries: int  # how many experience entries the next draft should have
+    feedback: list[str]
+    content: dict[str, Any] | None
+    findings: list[dict[str, Any]]
+    layout: dict[str, Any] | None
+    revisions: int
+    layout_tries: int
+    mode: Literal["draft", "edit"]
+    status: Status
+    failure: str | None
+    approvable: bool
+    notice: str | None
+    approved_hash: str | None
+
+
+def dump_item(item: ExperienceItem) -> dict[str, Any]:
+    """The item as plain data that ``ExperienceItem.model_validate`` reads back (months stay
+    ``YYYY-MM``; a plain dump would write a full date, which the item refuses)."""
+    # Only what the author wrote: the item refuses ``counts_toward_tenure`` unless it is a role.
+    data = item.model_dump(mode="json", exclude_unset=True)
+    for key in ("period_start", "period_end"):
+        if data.get(key):
+            data[key] = data[key][:7]
+    return data
+
+
+def initial_state(
+    *,
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    items: Mapping[str, ExperienceItem],
+    ranked_ids: list[str],
+    education: list[ResumeEntry],
+    career_window: str,
+) -> ResumeState:
+    return ResumeState(
+        job=dict(job),
+        profile=dict(profile),
+        items={k: dump_item(v) for k, v in items.items()},
+        ranked_ids=[i for i in ranked_ids if i in items],
+        education=[e.model_dump(mode="json") for e in education],
+        career_window=career_window,
+        entries=START_ENTRIES,
+        feedback=[],
+        content=None,
+        findings=[],
+        layout=None,
+        revisions=0,
+        layout_tries=0,
+        mode="draft",
+        status="working",
+        failure=None,
+        approvable=False,
+        notice=None,
+        approved_hash=None,
+    )
+
+
+# ---- helpers ----------------------------------------------------------------------------------
+
+
+def _items(state: ResumeState) -> dict[str, ExperienceItem]:
+    return {k: ExperienceItem.model_validate(v) for k, v in state["items"].items()}
+
+
+def _context(state: ResumeState) -> Context:
+    job = state["job"]
+    return Context(
+        hard_keywords=tuple(job.get("hard_keywords", ())),
+        jd_text=job.get("jd_text"),
+        career_window=state["career_window"],  # type: ignore[arg-type]
+    )
+
+
+def _finding_dicts(findings: list[Finding]) -> list[dict[str, Any]]:
+    return [
+        {
+            "validator": f.validator,
+            "bullet_index": f.bullet_index,
+            "level": f.level,
+            "message": f.message,
+        }
+        for f in findings
+    ]
+
+
+def _blocks(state: ResumeState) -> list[dict[str, Any]]:
+    return [f for f in state.get("findings", []) if f["level"] == "block"]
+
+
+def _feedback_from(findings: list[dict[str, Any]], content: dict[str, Any] | None) -> list[str]:
+    bullets = [b for e in content["experience"] for b in e["bullets"]] if content else []
+    lines = []
+    for f in findings:
+        if f["level"] != "block":
+            continue
+        where = "the resume"
+        index = f["bullet_index"]
+        if index is not None and index < len(bullets):
+            where = f"bullet {index + 1} ({bullets[index]['text'][:80]!r})"
+        lines.append(f"{f['validator']}: {where}: {f['message']}")
+    return lines[:30]
+
+
+def _failure_text(lines: list[str]) -> str:
+    return "; ".join(lines[:5]) + (f" (and {len(lines) - 5} more)" if len(lines) > 5 else "")
+
+
+def to_content(state: ResumeState, out: DraftOutput) -> ResumeContent:
+    """The model's answer plus what the program knows (name, contact, education) as the content
+    object. Raises ``ValidationError`` when the answer breaks a limit of ``ResumeContent``."""
+    profile = state["profile"]
+    return ResumeContent(
+        name=profile["name"],
+        contact=tuple(profile.get("contact", ())),
+        headline=out.headline,
+        skills=tuple(out.skills),
+        experience=tuple(
+            ResumeEntry(
+                title=e.title,
+                organisation=e.organisation,
+                period=e.period,
+                bullets=tuple(
+                    ResumeBullet(text=b.text, source_item_ids=tuple(b.source_item_ids))
+                    for b in e.bullets
+                ),
+            )
+            for e in out.experience
+        ),
+        education=tuple(ResumeEntry.model_validate(e) for e in state.get("education", [])),
+        career_window=state["career_window"],  # type: ignore[arg-type]
+    )
+
+
+# ---- the graph --------------------------------------------------------------------------------
+
+
+def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
+    """Compile the graph. ``checkpointer`` is a ``PostgresSaver`` in production, an in-memory saver
+    in tests; without one the graph cannot be resumed after ``approve``."""
+
+    def select(state: ResumeState) -> dict[str, Any]:
+        """Order the items the draft may use: the ranked ones first, then every other item (skills
+        last), so the model always sees something even when the ranking is short."""
+        items = state["items"]
+        if not items:
+            return {
+                "status": "failed",
+                "failure": "there are no experience items to build a resume from",
+            }
+        rest = sorted(
+            (i for i in items if i not in state["ranked_ids"]),
+            key=lambda i: (items[i]["kind"] == "skill", i),
+        )
+        return {"ranked_ids": [*state["ranked_ids"], *rest], "mode": "draft"}
+
+    def draft(state: ResumeState) -> dict[str, Any]:
+        """Ask the model for the content, or fail the run when it cannot answer."""
+        items = state["items"]
+        shown_ids = state["ranked_ids"][: max(state["entries"] * 6, 12)]
+        extra: list[str] = []  # what went wrong with an earlier try of this same draft
+
+        def blocks() -> list[Any]:
+            return [
+                Instruction("Write the resume content for this job from these items only."),
+                DataBlock("job", json.dumps(state["job"], ensure_ascii=False)),
+                DataBlock(
+                    "items",
+                    json.dumps(
+                        [{"id": i, **items[i]} for i in shown_ids if i in items],
+                        ensure_ascii=False,
+                    ),
+                ),
+                DataBlock(
+                    "plan",
+                    json.dumps(
+                        {
+                            "entries": state["entries"],
+                            "changes_to_make": [*state.get("feedback", []), *extra],
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            ]
+
+        problem = "the model did not give a usable answer"
+        for _ in range(ATTEMPTS):
+            try:
+                result = deps.provider.structured(
+                    deps.prompt.system,
+                    blocks(),
+                    DraftOutput,
+                    model=deps.model,
+                    effort=deps.effort,
+                    max_tokens=deps.max_tokens,
+                )
+            except LLMResponseError as exc:
+                problem = f"the model's answer did not fit the format ({exc})"
+                continue
+            except LLMRefusalError:
+                return {"status": "failed", "failure": "the model declined to write the resume"}
+            except LLMMaxTokensError:
+                return {
+                    "status": "failed",
+                    "failure": "the model ran out of room writing the resume",
+                }
+            except LLMError as exc:
+                return {"status": "failed", "failure": f"the model could not be reached: {exc}"}
+            try:
+                content = to_content(state, result.output)
+            except ValidationError as exc:
+                problem = f"the draft broke a limit: {exc.errors()[0]['msg']}"
+                extra.append(problem)
+                continue
+            return {"content": content.model_dump(mode="json"), "mode": "draft"}
+        return {"status": "failed", "failure": problem}
+
+    def validate(state: ResumeState) -> dict[str, Any]:
+        content = ResumeContent.model_validate(state["content"])
+        findings = deps.validate(content.to_draft(), _items(state), _context(state))
+        return {"findings": _finding_dicts(findings)}
+
+    def after_validate(state: ResumeState) -> str:
+        if state["status"] == "failed":
+            return END
+        if state["mode"] == "edit":
+            return "approve" if _blocks(state) else "render"
+        if not _blocks(state):
+            return "render"
+        return "revise" if state["revisions"] < MAX_REVISIONS else "give_up_revising"
+
+    def revise(state: ResumeState) -> dict[str, Any]:
+        return {
+            "revisions": state["revisions"] + 1,
+            "feedback": _feedback_from(state["findings"], state["content"]),
+        }
+
+    def give_up_revising(state: ResumeState) -> dict[str, Any]:
+        lines = _feedback_from(state["findings"], state["content"])
+        return {
+            "status": "failed",
+            "failure": f"still failing validation after {MAX_REVISIONS} revisions: "
+            + _failure_text(lines),
+        }
+
+    def render(state: ResumeState) -> dict[str, Any]:
+        report = deps.render(ResumeContent.model_validate(state["content"]))
+        return {
+            "layout": {
+                "pages": report.pages,
+                "foot_whitespace": report.foot_whitespace,
+                "body_pt": report.body_pt,
+                "missing_glyphs": report.missing_glyphs,
+                "problems": list(report.problems),
+                "overflows": report.overflows,
+                "too_empty": report.too_empty,
+            }
+        }
+
+    def after_render(state: ResumeState) -> str:
+        layout = state["layout"] or {}
+        if not layout.get("problems"):
+            return "approve"
+        if state["mode"] == "edit":
+            return "approve"  # a person's edit is never trimmed behind their back
+        return "layout" if state["layout_tries"] < MAX_LAYOUT_TRIES else "give_up_layout"
+
+    def layout_node(state: ResumeState) -> dict[str, Any]:
+        """Add or drop entries to fix the page. The font size and spacing are never changed."""
+        layout = state["layout"] or {}
+        entries = state["entries"]
+        feedback: list[str] = []
+        if layout.get("overflows"):
+            entries = max(1, entries - ENTRIES_STEP)
+            feedback.append(
+                f"The resume ran to {layout['pages']} pages. Write {entries} entries and fewer or "
+                "shorter bullets so it fits on exactly one page."
+            )
+        elif layout.get("too_empty"):
+            entries = min(6, entries + ENTRIES_STEP)
+            feedback.append(
+                "The page is mostly empty. Write more entries or more bullets from the items, "
+                "without adding anything the items do not say."
+            )
+        if layout.get("missing_glyphs"):
+            feedback.append(
+                f"These characters cannot be printed: {layout['missing_glyphs']}. Do not use them."
+            )
+        return {
+            "layout_tries": state["layout_tries"] + 1,
+            "entries": entries,
+            "feedback": feedback,
+            "revisions": 0,
+        }
+
+    def give_up_layout(state: ResumeState) -> dict[str, Any]:
+        problems = (state["layout"] or {}).get("problems", [])
+        return {
+            "status": "failed",
+            "failure": f"the page layout still failed after {MAX_LAYOUT_TRIES} tries: "
+            + "; ".join(problems),
+        }
+
+    def approve(state: ResumeState) -> Command[Any]:
+        """Stop for a person. They approve, edit the content, or ask for a rewrite."""
+        blocks = _blocks(state)
+        problems = list((state.get("layout") or {}).get("problems", []))
+        approvable = not blocks and not problems and state.get("layout") is not None
+        answer = interrupt(
+            {
+                "content": state["content"],
+                "findings": state["findings"],
+                "layout": state["layout"],
+                "can_approve": approvable,
+                "notice": state.get("notice"),
+            }
+        )
+        action = answer.get("action") if isinstance(answer, dict) else None
+        base = {"status": "awaiting_approval", "approvable": approvable, "notice": None}
+        if action == "approve":
+            if not approvable:
+                reasons = _feedback_from(state["findings"], state["content"]) + problems
+                return Command(
+                    update={
+                        **base,
+                        "notice": "this version cannot be approved yet: " + _failure_text(reasons),
+                    },
+                    goto="approve",
+                )
+            content = ResumeContent.model_validate(state["content"])
+            return Command(
+                update={
+                    "status": "approved",
+                    "approvable": True,
+                    "approved_hash": content.content_hash(),
+                },
+                goto=END,
+            )
+        if action == "edit":
+            try:
+                edited = ResumeContent.model_validate(answer.get("content"))
+            except ValidationError as exc:
+                msg = "; ".join(
+                    f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:3]
+                )
+                return Command(
+                    update={**base, "notice": f"the edit is not valid: {msg}"}, goto="approve"
+                )
+            return Command(
+                update={
+                    **base,
+                    "content": edited.model_dump(mode="json"),
+                    "mode": "edit",
+                    "layout": None,
+                },
+                goto="validate",
+            )
+        if action == "rewrite":
+            note = str(answer.get("note") or "").strip()[:500]
+            return Command(
+                update={
+                    **base,
+                    "mode": "draft",
+                    "revisions": 0,
+                    "layout_tries": 0,
+                    "feedback": [
+                        f"The person reviewing asked for a rewrite: {note}"
+                        if note
+                        else "The person reviewing asked for a rewrite; take a different approach."
+                    ],
+                },
+                goto="draft",
+            )
+        return Command(
+            update={**base, "notice": "unknown action; choose approve, edit or rewrite"},
+            goto="approve",
+        )
+
+    graph = StateGraph(ResumeState)
+    graph.add_node("select", select)
+    graph.add_node("draft", draft)
+    graph.add_node("validate", validate)
+    graph.add_node("revise", revise)
+    graph.add_node("give_up_revising", give_up_revising)
+    graph.add_node("render", render)
+    graph.add_node("layout", layout_node)
+    graph.add_node("give_up_layout", give_up_layout)
+    graph.add_node("approve", approve, destinations=("approve", "validate", "draft", END))
+
+    graph.add_edge(START, "select")
+    graph.add_conditional_edges(
+        "select", lambda s: END if s["status"] == "failed" else "draft", ["draft", END]
+    )
+    graph.add_conditional_edges(
+        "draft", lambda s: END if s["status"] == "failed" else "validate", ["validate", END]
+    )
+    graph.add_conditional_edges(
+        "validate",
+        after_validate,
+        ["revise", "give_up_revising", "render", "approve", END],
+    )
+    graph.add_edge("revise", "draft")
+    graph.add_edge("give_up_revising", END)
+    graph.add_conditional_edges("render", after_render, ["approve", "layout", "give_up_layout"])
+    graph.add_edge("layout", "draft")
+    graph.add_edge("give_up_layout", END)
+    return graph.compile(checkpointer=checkpointer)

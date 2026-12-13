@@ -10,47 +10,11 @@ a character with no glyph in any font never appears there. Exit 1 lists what is 
 """
 
 import argparse
-import re
 import sys
-import zlib
 
-_STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.S)
-_BASEFONT = re.compile(rb"/BaseFont\s*/([A-Za-z0-9+_.-]+)")
-_SECTION = re.compile(rb"begin(bfchar|bfrange)(.*?)endbf(?:char|range)", re.S)
-_HEX = re.compile(rb"<([0-9A-Fa-f]*)>")
+from jobagent.render.pdf_glyphs import embedded_fonts, mapped_text
 
-
-def _utf16(hexstr: bytes) -> str:
-    return bytes.fromhex(hexstr.decode()).decode("utf-16-be", errors="replace")
-
-
-def embedded_fonts(pdf: bytes) -> set[str]:
-    """BaseFont names without the 6-letter subset prefix, e.g. NotoSansTC-Bold."""
-    names = {m.decode() for m in _BASEFONT.findall(pdf)}
-    return {n.split("+", 1)[-1].removesuffix("-Identity-H") for n in names}
-
-
-def mapped_text(pdf: bytes) -> set[str]:
-    """Every character some embedded font maps in its ToUnicode CMap."""
-    chars: set[str] = set()
-    for match in _STREAM.finditer(pdf):
-        try:
-            stream = zlib.decompress(match.group(1))
-        except zlib.error:
-            continue
-        if b"begincmap" not in stream:
-            continue
-        for kind, body in _SECTION.findall(stream):
-            hexes = _HEX.findall(body)
-            if kind == b"bfchar":
-                for dst in hexes[1::2]:
-                    chars.update(_utf16(dst))
-            else:  # bfrange: <lo> <hi> <dst> (array form is not emitted by Typst)
-                for i in range(0, len(hexes) - 2, 3):
-                    lo, hi = int(hexes[i], 16), int(hexes[i + 1], 16)
-                    start = ord(_utf16(hexes[i + 2])[0])
-                    chars.update(chr(start + k) for k in range(hi - lo + 1))
-    return chars
+__all__ = ["embedded_fonts", "mapped_text", "main"]
 
 
 def main(argv: list[str] | None = None) -> int:
