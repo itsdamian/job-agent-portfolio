@@ -219,3 +219,18 @@ export interface Snapshot {
   pdf_sha256: string | null
   docx_sha256: string | null
 }
+
+/** What "prepare application" would cost now, and what the daily limits would say (a forecast). */
+export interface PrepareEstimate {
+  steps: string[]
+  estimate_usd: string
+  estimate_tokens: number
+  outcome: 'ok' | 'needs_confirmation' | 'over_budget' | string
+  /** Today's run this would be. */
+  run_number: number
+  confirm_after: number
+  spent_usd: string
+  reserved_usd: string
+  remaining_usd: string
+  budget_usd: string
+}

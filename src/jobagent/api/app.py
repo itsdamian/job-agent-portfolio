@@ -389,6 +389,22 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         )  # fmt: skip
         return prepare_out(started)
 
+    @app.get("/api/jobs/{posting_id}/prepare/estimate", response_model=schemas.EstimateOut)
+    def estimate_prepare(posting_id: int, d: Deps) -> schemas.EstimateOut:
+        f = prepare.forecast(d.settings, d.llm_settings, d.engine, posting_id, now=d.now())
+        return schemas.EstimateOut(
+            steps=list(f.steps),
+            estimate_usd=f"{f.estimate_usd:.4f}",
+            estimate_tokens=f.estimate_tokens,
+            outcome=f.outcome,
+            run_number=f.run_number,
+            confirm_after=f.usage.confirm_after,
+            spent_usd=f"{f.usage.spent_usd:.4f}",
+            reserved_usd=f"{f.usage.reserved_usd:.4f}",
+            remaining_usd=f"{f.usage.remaining_usd:.4f}",
+            budget_usd=f"{f.usage.budget_usd:.4f}",
+        )
+
     @app.get("/api/jobs/{posting_id}/prepare", response_model=schemas.PrepareOut)
     def get_prepare(posting_id: int, d: Deps) -> schemas.PrepareOut:
         jobs.get_job(d.engine, posting_id)  # 404 for a posting that does not exist

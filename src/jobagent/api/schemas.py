@@ -441,3 +441,18 @@ def score_at_apply_out(raw: dict | None, *, demo_mode: bool) -> ScoreAtApplyOut 
         ),
         assessment_withheld=withheld,
     )
+
+
+class EstimateOut(Model):
+    """What "prepare application" would cost now and what the daily limits would say."""
+
+    steps: list[str]  # the steps that would run
+    estimate_usd: str
+    estimate_tokens: int
+    outcome: str  # ok | needs_confirmation | over_budget
+    run_number: int  # today's run this would be
+    confirm_after: int
+    spent_usd: str
+    reserved_usd: str
+    remaining_usd: str
+    budget_usd: str

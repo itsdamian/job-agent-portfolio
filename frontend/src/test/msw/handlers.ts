@@ -25,6 +25,20 @@ export const handlers = [
       ? HttpResponse.json({ ...job, triage_status: body.triage_status })
       : HttpResponse.json({ error: { code: 'not_found', message: 'no such job' } }, { status: 404 })
   }),
+  http.get('/api/jobs/:id/prepare/estimate', () =>
+    HttpResponse.json({
+      steps: ['parse', 'assess', 'resume'],
+      estimate_usd: '0.3100',
+      estimate_tokens: 41000,
+      outcome: 'ok',
+      run_number: 1,
+      confirm_after: 3,
+      spent_usd: '0.8400',
+      reserved_usd: '0.0000',
+      remaining_usd: '2.1600',
+      budget_usd: '3.0000',
+    }),
+  ),
   http.get('/api/capabilities', () => HttpResponse.json(samples.capabilities)),
   http.get('/api/llm/usage', () => HttpResponse.json(samples.llmUsage)),
   http.get('/api/ingest/status', () => HttpResponse.json(samples.ingestStatus)),

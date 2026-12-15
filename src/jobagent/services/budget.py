@@ -125,6 +125,24 @@ def reserve(
         return Decision("ok", estimate_usd, usage, reservation_id)
 
 
+def check(
+    engine: Engine,
+    llm: LLMSettings,
+    *,
+    estimate_usd: Decimal,
+    now: datetime,
+    timezone: str,
+) -> tuple[Outcome, Usage]:
+    """What ``reserve`` would answer for an unconfirmed run right now, without reserving anything
+    (a read: it takes no lock and writes no row, so it is only a forecast)."""
+    usage = usage_today(engine, llm, now=now, timezone=timezone)
+    if usage.spent_usd + usage.reserved_usd + estimate_usd > usage.budget_usd:
+        return "over_budget", usage
+    if usage.runs_started >= usage.confirm_after:
+        return "needs_confirmation", usage
+    return "ok", usage
+
+
 def release(engine: Engine, reservation_id: int, *, now: datetime) -> None:
     """Free the money a run set aside. Safe to call twice."""
     with engine.begin() as conn:
@@ -152,6 +170,11 @@ PROVISIONAL_STEPS: tuple[Step, ...] = (
     Step("resume_draft", "main", 14_000, 3_500, 4),  # first draft + three revise rounds
     Step("claim_judge", "judge", 7_000, 900, 4),
 )
+
+
+def estimate_tokens(steps: tuple[Step, ...] = PROVISIONAL_STEPS) -> int:
+    """Worst-case tokens (input plus output) of the same steps ``estimate_prepare`` prices."""
+    return sum((step.input_tokens + step.output_tokens) * step.max_calls for step in steps)
 
 
 def estimate_prepare(

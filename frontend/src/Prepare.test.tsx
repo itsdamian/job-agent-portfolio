@@ -257,7 +257,7 @@ describe('the prepare drawer', () => {
     const posts = serveFlow()
     const user = await open()
     const dialog = await screen.findByRole('dialog', { name: '準備投遞' })
-    const start = within(dialog).getByRole('button', { name: '開始準備投遞' })
+    const start = within(dialog).getByRole('button', { name: /^開始準備投遞/ })
     expect(start).toBeDisabled() // nothing pasted yet
     await user.type(within(dialog).getByLabelText('完整職缺內容'), 'We need Python and Kafka')
     expect(await axe(dialog, AXE)).toHaveNoViolations()
@@ -274,7 +274,7 @@ describe('the prepare drawer', () => {
     const user = await open()
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('完整職缺內容'), 'jd text')
-    await user.click(within(dialog).getByRole('button', { name: '開始準備投遞' }))
+    await user.click(within(dialog).getByRole('button', { name: /^開始準備投遞/ }))
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('需要你確認再開始')
     expect(dialog).toHaveTextContent('US$0.31')
@@ -290,7 +290,7 @@ describe('the prepare drawer', () => {
     const user = await open()
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('完整職缺內容'), 'jd text')
-    await user.click(within(dialog).getByRole('button', { name: '開始準備投遞' }))
+    await user.click(within(dialog).getByRole('button', { name: /^開始準備投遞/ }))
     expect(await within(dialog).findByText(/超過今天的上限，沒有開始/)).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: '確認並開始' })).not.toBeInTheDocument()
   })
@@ -300,7 +300,7 @@ describe('the prepare drawer', () => {
     const user = await open()
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('完整職缺內容'), 'jd text')
-    await user.click(within(dialog).getByRole('button', { name: '開始準備投遞' }))
+    await user.click(within(dialog).getByRole('button', { name: /^開始準備投遞/ }))
 
     expect(
       await within(dialog).findByText(
@@ -671,7 +671,7 @@ describe('after the independent verification', () => {
         HttpResponse.json({ error: { code: 'x', message: 'x' } }, { status: 500 }),
       ),
     )
-    await user.click(screen.getByRole('button', { name: '開始準備投遞' }))
+    await user.click(screen.getByRole('button', { name: /^開始準備投遞/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('無法讀取準備進度')
   })
 
@@ -948,5 +948,100 @@ describe('marking applied, after verification', () => {
     expect(screen.getByRole('listitem', { name: /Company 1 / })).toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('最低分數'), '0')
     expect(screen.getByRole('listitem', { name: /Company 2 / })).toBeInTheDocument()
+  })
+})
+
+describe('the estimate before starting', () => {
+  const estimate = (over: Record<string, unknown> = {}) =>
+    server.use(
+      http.get('/api/jobs/:id/prepare/estimate', () =>
+        HttpResponse.json({
+          steps: ['parse', 'assess', 'resume'],
+          estimate_usd: '0.3100',
+          estimate_tokens: 41000,
+          outcome: 'ok',
+          run_number: 1,
+          confirm_after: 3,
+          spent_usd: '0.8400',
+          reserved_usd: '0.0000',
+          remaining_usd: '2.1600',
+          budget_usd: '3.0000',
+          ...over,
+        }),
+      ),
+      http.get('/api/jobs/:id/prepare', () => HttpResponse.json(none)),
+    )
+  const open = () =>
+    render(<PrepareDrawer job={job(1)} pollMs={5000} onClose={() => {}} onChanged={() => {}} />)
+
+  it("shows the cost, the tokens and today's use before anything is started", async () => {
+    estimate()
+    const user = userEvent.setup()
+    open()
+    const panel = await screen.findByLabelText('這次的預估')
+    expect(panel).toHaveTextContent('約 US$0.31')
+    expect(panel).toHaveTextContent('41,000 tokens')
+    expect(panel).toHaveTextContent('今天已用 US$0.84 / US$3.00')
+    expect(within(panel).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0.84')
+    await user.type(screen.getByLabelText('完整職缺內容'), 'jd')
+    expect(screen.getByRole('button', { name: '開始準備投遞（約 US$0.31）' })).toBeEnabled()
+  })
+
+  it('asks for the confirmation up front when this is not the first runs of the day', async () => {
+    estimate({ outcome: 'needs_confirmation', run_number: 4 })
+    const queries: string[] = []
+    server.use(
+      http.post('/api/jobs/:id/prepare', ({ request }) => {
+        queries.push(new URL(request.url).search)
+        return HttpResponse.json(prep('running', steps('running', 'pending', 'pending')), {
+          status: 202,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    open()
+    expect(await screen.findByText(/今天已準備 3 筆，這是第 4 筆/)).toBeInTheDocument()
+    await user.type(screen.getByLabelText('完整職缺內容'), 'jd')
+    const start = screen.getByRole('button', { name: /^開始準備投遞/ })
+    expect(start).toBeDisabled()
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(start)
+    expect(queries).toEqual(['?confirm=true'])
+  })
+
+  it("cannot start when the estimate would pass today's limit, and says how much is left", async () => {
+    estimate({ outcome: 'over_budget', remaining_usd: '0.1000' })
+    const user = userEvent.setup()
+    open()
+    expect(await screen.findByRole('alert')).toHaveTextContent('剩 US$0.10')
+    await user.type(screen.getByLabelText('完整職缺內容'), 'jd')
+    expect(screen.getByRole('button', { name: /^開始準備投遞/ })).toBeDisabled()
+  })
+
+  it('only counts what is left to do when part of the work is done', async () => {
+    estimate({ steps: ['resume'], estimate_usd: '0.0900', estimate_tokens: 9000 })
+    server.use(
+      http.get('/api/jobs/:id/prepare', () =>
+        HttpResponse.json(prep('failed', steps('ok', 'ok', 'failed', 'boom'))),
+      ),
+    )
+    open()
+    const panel = await screen.findByLabelText('這次的預估')
+    expect(panel).toHaveTextContent('約 US$0.09')
+    expect(panel).toHaveTextContent('只算還沒完成的步驟')
+  })
+
+  it("still works when the api cannot give an estimate: the api's own refusal is the gate", async () => {
+    server.use(
+      http.get('/api/jobs/:id/prepare/estimate', () =>
+        HttpResponse.json({ error: { code: 'x', message: 'x' } }, { status: 500 }),
+      ),
+      http.get('/api/jobs/:id/prepare', () => HttpResponse.json(none)),
+    )
+    const user = userEvent.setup()
+    open()
+    await user.type(await screen.findByLabelText('完整職缺內容'), 'jd')
+    expect(screen.queryByLabelText('這次的預估')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '開始準備投遞' })).toBeEnabled()
   })
 })

@@ -289,3 +289,18 @@ def test_deleting_a_posting_keeps_its_reservation_rows(engine):
             {"i": decision.reservation_id},
         ).one()
     assert row.posting_id is None
+
+
+def test_check_forecasts_reserve_without_writing(engine):
+    settings = llm("1", confirm_after=1)
+    outcome, usage = budget.check(engine, settings, estimate_usd=D("0.5"), now=NOW, timezone="UTC")
+    assert outcome == "ok" and usage.runs_started == 0
+    assert try_reserve(engine, settings, "0.5").outcome == "ok"
+    # now a run has started: the forecast changes, and it still reserves nothing itself
+    outcome, usage = budget.check(engine, settings, estimate_usd=D("0.1"), now=NOW, timezone="UTC")
+    assert outcome == "needs_confirmation" and usage.runs_started == 1
+    outcome, _ = budget.check(engine, settings, estimate_usd=D("0.6"), now=NOW, timezone="UTC")
+    assert outcome == "over_budget"  # 0.5 reserved + 0.6 passes 1.0
+    with engine.connect() as conn:
+        count = conn.execute(text("SELECT count(*) FROM budget_reservation")).scalar_one()
+    assert count == 1

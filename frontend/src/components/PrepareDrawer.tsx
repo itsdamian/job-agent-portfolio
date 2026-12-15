@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { acceptRequirements, ApiError, fetchPrepare, startPrepare } from '../api/client'
-import type { Job, PrepareStatus } from '../api/types'
+import {
+  acceptRequirements,
+  ApiError,
+  fetchPrepare,
+  fetchPrepareEstimate,
+  startPrepare,
+} from '../api/client'
+import type { Job, PrepareEstimate, PrepareStatus } from '../api/types'
 import { hrefFor } from '../hooks/useHashRoute'
 
 const STEP_LABEL: Record<string, string> = {
@@ -49,6 +55,7 @@ export function PrepareDrawer({
   const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [estimate, setEstimate] = useState<PrepareEstimate | null>(null)
   const panel = useRef<HTMLDivElement>(null)
 
   // Focus goes into the drawer, stays inside it, and returns to where it was when it closes.
@@ -71,6 +78,23 @@ export function PrepareDrawer({
       current = false
     }
   }, [job.id])
+
+  // Before (re)starting, what it would cost and what the limits would say. Without an answer (an
+  // older api) the drawer still works: the api refuses a run that needs confirming.
+  const beforeStart = status?.state === 'none' || status?.state === 'failed'
+  useEffect(() => {
+    if (!beforeStart) return
+    let current = true
+    fetchPrepareEstimate(job.id)
+      .then((e) => current && setEstimate(e))
+      .catch(() => current && setEstimate(null))
+    return () => {
+      current = false
+    }
+  }, [beforeStart, job.id])
+  const needsConfirm = estimate?.outcome === 'needs_confirmation'
+  const overBudget = estimate?.outcome === 'over_budget'
+  const forecastBlocks = beforeStart && (overBudget || (needsConfirm && !confirmed))
 
   // While a run is going, ask for its progress; tell the list when it ends.
   const running = status?.state === 'running'
@@ -231,7 +255,54 @@ export function PrepareDrawer({
           </label>
         )}
 
-        {status && status.state !== 'none' && Number(status.estimate_usd) > 0 && (
+        {beforeStart && estimate && (
+          <div className="dk-estimate" aria-label="這次的預估">
+            <p>
+              這次預估最多約 <b>{usd(estimate.estimate_usd)}</b>（約{' '}
+              {estimate.estimate_tokens.toLocaleString('en-US')} tokens）。
+              {estimate.steps.length < 3 && '只算還沒完成的步驟。'}實際通常更少。
+            </p>
+            <p className="dk-muted">
+              今天已用 {usd(estimate.spent_usd)} / {usd(estimate.budget_usd)}
+            </p>
+            <div
+              className="dk-progress"
+              role="progressbar"
+              aria-label="今天已用的額度"
+              aria-valuemin={0}
+              aria-valuemax={Number(estimate.budget_usd)}
+              aria-valuenow={Number(estimate.spent_usd)}
+            >
+              <i
+                style={{
+                  width: `${Math.min(100, (Number(estimate.spent_usd) / Number(estimate.budget_usd || 1)) * 100)}%`,
+                }}
+              />
+            </div>
+            {overBudget && (
+              <p role="alert">
+                這次預估會超過今天的上限（剩 {usd(estimate.remaining_usd)}），所以不能開始。
+              </p>
+            )}
+            {needsConfirm && (
+              <label className="dk-inline">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(e) => setConfirmed(e.target.checked)}
+                />
+                <span>
+                  今天已準備 {estimate.run_number - 1} 筆，這是第 {estimate.run_number}{' '}
+                  筆，我確認要繼續
+                  <span className="dk-faint">
+                    （每多一筆都需要你確認一次；超過每日上限仍會被擋下）
+                  </span>
+                </span>
+              </label>
+            )}
+          </div>
+        )}
+        {status && status.state === 'running' && Number(status.estimate_usd) > 0 && (
           <p className="dk-muted">這次預估最多約 {usd(status.estimate_usd)}（實際通常更少）。</p>
         )}
 
@@ -278,10 +349,10 @@ export function PrepareDrawer({
             <button
               type="button"
               className="dk-primary"
-              disabled={busy || (needsJd && !jd.trim())}
-              onClick={() => void start(false)}
+              disabled={busy || forecastBlocks || (needsJd && !jd.trim())}
+              onClick={() => void start(needsConfirm && confirmed)}
             >
-              開始準備投遞
+              開始準備投遞{estimate && !overBudget ? `（約 ${usd(estimate.estimate_usd)}）` : ''}
             </button>
           )}
           {gate?.kind === 'confirm' && (
@@ -300,8 +371,8 @@ export function PrepareDrawer({
             <button
               type="button"
               className="dk-primary"
-              disabled={busy}
-              onClick={() => void start(false)}
+              disabled={busy || forecastBlocks}
+              onClick={() => void start(needsConfirm && confirmed)}
             >
               從失敗的那一步重試
             </button>

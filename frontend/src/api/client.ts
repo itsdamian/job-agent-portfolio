@@ -8,6 +8,7 @@ import type {
   JobList,
   JobQuery,
   LlmUsage,
+  PrepareEstimate,
   PrepareStatus,
   ResumeContent,
   ResumeRun,
@@ -116,6 +117,11 @@ export function startPrepare(
     method: 'POST',
     body: options.jdText ? JSON.stringify({ jd_text: options.jdText }) : JSON.stringify({}),
   })
+}
+
+/** The cost of starting now and what the limits would say; reserves nothing. */
+export function fetchPrepareEstimate(id: number): Promise<PrepareEstimate> {
+  return request<PrepareEstimate>(`/api/jobs/${id}/prepare/estimate`)
 }
 
 export function fetchPrepare(id: number): Promise<PrepareStatus> {

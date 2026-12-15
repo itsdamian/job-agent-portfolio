@@ -159,6 +159,38 @@ def estimate_names(llm: LLMSettings, names: set[str]) -> Decimal:
     return budget.estimate_prepare(PriceTable.with_overrides(llm.price_overrides), llm, chosen)
 
 
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    """What starting a run now would cost and whether it would be allowed (nothing is reserved)."""
+
+    steps: tuple[str, ...]  # the steps that would run (the rest are already done)
+    estimate_usd: Decimal
+    estimate_tokens: int
+    outcome: str  # ok | needs_confirmation | over_budget
+    usage: budget.Usage
+
+    @property
+    def run_number(self) -> int:
+        return self.usage.runs_started + 1
+
+
+def forecast(
+    settings: Settings, llm: LLMSettings, engine: Engine, posting_id: int, *, now: datetime
+) -> Forecast:
+    """The estimate ``begin`` would reserve, and the answer it would give, as a read."""
+    with engine.connect() as conn:
+        if jd_repo.get_posting(conn, posting_id) is None:
+            raise PostingNotFoundError(f"no job posting with id {posting_id}")
+    todo = remaining_steps(engine, posting_id)
+    names = {n for s in todo for n in _BUDGET_STEPS[s]}
+    chosen = tuple(s for s in budget.PROVISIONAL_STEPS if s.name in names)
+    estimate_usd = estimate_names(llm, names)
+    outcome, usage = budget.check(
+        engine, llm, estimate_usd=estimate_usd, now=now, timezone=settings.timezone
+    )
+    return Forecast(tuple(todo), estimate_usd, budget.estimate_tokens(chosen), outcome, usage)
+
+
 def begin(
     settings: Settings,
     llm: LLMSettings,
