@@ -65,7 +65,7 @@ describe('the application history', () => {
     const row = await screen.findByRole('listitem', {
       name: /Larkspur Energy/,
     })
-    expect(within(row).getByLabelText('投遞當時的適配度評估 84 分')).toBeInTheDocument()
+    expect(within(row).getByLabelText('投遞當時的適配度評估 84 分')).toHaveTextContent('84')
     expect(within(row).getByText(/2026\/12\/10 投遞/)).toBeInTheDocument()
     expect(within(row).getByText('77')).toBeInTheDocument() // the first-pass score
     expect(within(row).getByText(/建議投遞/)).toBeInTheDocument()

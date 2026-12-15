@@ -23,6 +23,8 @@ type Gate = {
   kind: 'confirm' | 'budget'
   estimate: string | null
   message: string
+  /** What was refused, so "confirm" repeats that and not another action. */
+  action: 'start' | 'accept'
 }
 
 /**
@@ -53,7 +55,11 @@ export function PrepareDrawer({
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null
     panel.current?.querySelector<HTMLElement>('h2')?.focus()
-    return () => before?.focus?.()
+    return () => {
+      // The button that opened the drawer may be gone by now (the row shows its next step instead).
+      if (before?.isConnected) before.focus()
+      else document.getElementById('main')?.focus()
+    }
   }, [])
 
   useEffect(() => {
@@ -68,15 +74,27 @@ export function PrepareDrawer({
 
   // While a run is going, ask for its progress; tell the list when it ends.
   const running = status?.state === 'running'
+  const [tick, setTick] = useState(0)
+  const failures = useRef(0)
   useEffect(() => {
     if (!running) return
+    // A failed poll is tried again, a little later each time (up to 8 times the interval).
+    const delay = pollMs * Math.min(2 ** failures.current, 8)
     const timer = window.setTimeout(() => {
       fetchPrepare(job.id)
-        .then(setStatus)
-        .catch(() => setError('讀取進度失敗，稍後會再試。'))
-    }, pollMs)
+        .then((next) => {
+          failures.current = 0
+          setError(null)
+          setStatus(next)
+        })
+        .catch(() => {
+          failures.current += 1
+          setError('讀取進度失敗，會再試一次。')
+        })
+        .finally(() => setTick((n) => n + 1))
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [running, status, job.id, pollMs])
+  }, [running, tick, job.id, pollMs])
   const state = status?.state
   useEffect(() => {
     if (state && state !== 'running' && state !== 'none') onChanged()
@@ -85,21 +103,24 @@ export function PrepareDrawer({
   }, [state])
 
   const explain = useCallback(
-    (e: unknown) => {
+    async (e: unknown, action: Gate['action']) => {
       if (e instanceof ApiError) {
-        if (e.code === 'needs_confirmation')
+        if (e.code === 'needs_confirmation' || e.code === 'over_budget') {
+          setConfirmed(false) // consent is for this refusal only, never carried over
           return setGate({
-            kind: 'confirm',
+            kind: e.code === 'over_budget' ? 'budget' : 'confirm',
             estimate: e.estimateUsd,
             message: e.message,
+            action,
           })
-        if (e.code === 'over_budget')
-          return setGate({
-            kind: 'budget',
-            estimate: e.estimateUsd,
-            message: e.message,
-          })
-        if (e.code === 'already_running') return fetchPrepare(job.id).then(setStatus)
+        }
+        if (e.code === 'already_running') {
+          try {
+            return setStatus(await fetchPrepare(job.id))
+          } catch {
+            return setError('無法讀取準備進度。')
+          }
+        }
         if (e.code === 'no_jd') return setError('請先貼上完整的職缺內容。')
         if (e.code === 'feature_unavailable') return setError(`目前無法使用：${e.message}`)
         if (e.code === 'not_shortlisted') return setError('這個職缺還沒有加入候選。')
@@ -116,21 +137,21 @@ export function PrepareDrawer({
     try {
       setStatus(await startPrepare(job.id, { jdText: jd.trim() || undefined, confirm }))
     } catch (e) {
-      await explain(e)
+      await explain(e, 'start')
     } finally {
       setBusy(false)
     }
   }
 
-  async function acceptAndContinue() {
+  async function acceptAndContinue(confirm: boolean) {
     setBusy(true)
     setError(null)
     setGate(null)
     try {
-      await acceptRequirements(job.id, confirmed)
-      setStatus(await startPrepare(job.id, { confirm: confirmed }))
+      await acceptRequirements(job.id, confirm)
+      setStatus(await startPrepare(job.id, { confirm }))
     } catch (e) {
-      await explain(e)
+      await explain(e, 'accept')
     } finally {
       setBusy(false)
     }
@@ -268,9 +289,11 @@ export function PrepareDrawer({
               type="button"
               className="dk-primary"
               disabled={busy || !confirmed}
-              onClick={() => void start(true)}
+              onClick={() =>
+                void (gate.action === 'accept' ? acceptAndContinue(true) : start(true))
+              }
             >
-              確認並開始
+              確認並{gate.action === 'accept' ? '繼續' : '開始'}
             </button>
           )}
           {status?.state === 'failed' && !gate && (
@@ -288,7 +311,7 @@ export function PrepareDrawer({
               type="button"
               className="dk-primary"
               disabled={busy}
-              onClick={() => void acceptAndContinue()}
+              onClick={() => void acceptAndContinue(false)}
             >
               確認需求並繼續
             </button>

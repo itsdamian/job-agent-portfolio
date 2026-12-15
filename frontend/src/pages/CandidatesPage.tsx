@@ -23,7 +23,12 @@ import { safeHttpUrl, sortJobs } from '../format'
  * list endpoint returns); the all-time list, the progress per job and "prepare application" come
  * with the prepare flow (tasks P5 and P7-6..P7-9).
  */
-const today = () => new Date().toISOString().slice(0, 10)
+/** Today's date where the person is (not UTC: after midnight in Taipei UTC is still yesterday). */
+const today = () => {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
 
 /** Marks a candidate as applied (or back): the AI score of today is kept with the record. */
 function MarkApplied({
@@ -39,11 +44,11 @@ function MarkApplied({
   const [date, setDate] = useState(today())
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
 
   async function save(status: 'applied' | 'preparing') {
     setSaving(true)
-    setFailed(false)
+    setFailed(null)
     try {
       await putApplication(job.id, {
         status,
@@ -52,8 +57,9 @@ function MarkApplied({
       })
       setOpen(false)
       onChanged()
-    } catch {
-      setFailed(true)
+    } catch (e) {
+      // the server's reason when it gave one (a date it does not accept, for instance)
+      setFailed(e instanceof ApiError && e.status === 422 ? e.message : '儲存失敗，請再試一次。')
     } finally {
       setSaving(false)
     }
@@ -66,7 +72,7 @@ function MarkApplied({
         <button type="button" disabled={saving} onClick={() => void save('preparing')}>
           改回未投遞
         </button>
-        {failed && <span role="alert">更新失敗，請再試一次。</span>}
+        {failed && <span role="alert">{failed}</span>}
       </>
     )
   }
@@ -103,7 +109,7 @@ function MarkApplied({
           取消
         </button>
       </div>
-      {failed && <p role="alert">儲存失敗，請再試一次。</p>}
+      {failed && <p role="alert">{failed}</p>}
     </form>
   )
 }
@@ -133,7 +139,9 @@ export function CandidatesPage() {
   const [applied, setApplied] = useState<Record<number, AppliedEntry>>({})
   const [progress, setProgress] = useState<Record<number, Progress>>({})
   const [drawer, setDrawer] = useState<Job | null>(null)
+  const [minScore, setMinScore] = useState(0)
   const [zipMessage, setZipMessage] = useState<string | null>(null)
+  const shown = jobs?.filter((j) => (j.screening?.score ?? 0) >= minScore) ?? null
   const { capabilities } = useCapabilities()
   const resumeFeature = featureOf(capabilities, 'resume_generation')
   const canPrepare = resumeFeature === null || resumeFeature.status === 'available'
@@ -220,6 +228,14 @@ export function CandidatesPage() {
     <section className="dk-candidates" aria-labelledby="dk-cand-title">
       <h1 id="dk-cand-title">候選清單</h1>
       <p className="dk-muted">最近 7 天加入候選的職缺。</p>
+      <label className="dk-inline">
+        最低分數
+        <select value={minScore} onChange={(e) => setMinScore(Number(e.target.value))}>
+          <option value={0}>不限</option>
+          <option value={60}>60 以上</option>
+          <option value={80}>80 以上</option>
+        </select>
+      </label>
       <div className="dk-buttons">
         <button type="button" onClick={() => void exportAll()}>
           匯出全部（zip）
@@ -240,15 +256,18 @@ export function CandidatesPage() {
         </p>
       )}
       {jobs === null && !error && <p>讀取中…</p>}
+      {jobs && shown && shown.length === 0 && jobs.length > 0 && (
+        <p className="dk-muted">沒有達到這個分數的候選；把最低分數調低就會看到。</p>
+      )}
       {jobs && jobs.length === 0 && (
         <div className="dk-empty">
           <h2>還沒有候選職缺</h2>
           <p className="dk-muted">在今日職缺往右滑，或按「加入候選」，職缺就會出現在這裡。</p>
         </div>
       )}
-      {jobs && jobs.length > 0 && (
+      {shown && shown.length > 0 && (
         <ul className="dk-rows">
-          {jobs.map((job) => {
+          {shown.map((job) => {
             const link = safeHttpUrl(job.url)
             return (
               <li

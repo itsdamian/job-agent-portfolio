@@ -78,7 +78,7 @@ export function ResumeReviewPage({ postingId, resumeId }: { postingId: number; r
         if (!current) return
         setRun(next)
         if (next.status === 'approved') {
-          const list = await fetchSnapshots(postingId)
+          const list = await fetchSnapshots(postingId).catch(() => [])
           if (current) setSnapshots(list)
         }
       })
@@ -110,15 +110,20 @@ export function ResumeReviewPage({ postingId, resumeId }: { postingId: number; r
             : await rewriteResume(postingId, resumeId, note, confirm)
       setRun(next)
       setVersion((v) => v + 1)
+      setConfirmed(false)
       if (name === 'edit') setEditing(null)
       if (name === 'rewrite') setNote('')
-      if (next.status === 'approved') setSnapshots(await fetchSnapshots(postingId))
+      if (next.status === 'approved') {
+        // the approval is done; a failure to list the versions must not look like it failed
+        setSnapshots(await fetchSnapshots(postingId).catch(() => []))
+      }
     } catch (e) {
       if (
         e instanceof ApiError &&
         (e.code === 'needs_confirmation' || e.code === 'over_budget') &&
         name !== 'approve'
       ) {
+        setConfirmed(false) // consent is for this refusal only
         setGate({
           action: name,
           kind: e.code === 'over_budget' ? 'budget' : 'confirm',
@@ -179,6 +184,11 @@ export function ResumeReviewPage({ postingId, resumeId }: { postingId: number; r
       {run.status === 'approving' && (
         <p className="dk-error" role="alert">
           核准已確認，但快照還沒做好（可能是儲存失敗）。再按一次「核准並產生快照」重試。
+        </p>
+      )}
+      {(run.status === 'working' || (!run.content && run.status !== 'failed')) && (
+        <p role="status">
+          這份履歷還在產生中，或還沒有內容。稍後重新整理，或回到候選清單重新準備。
         </p>
       )}
       {run.notice && <p role="status">{run.notice}</p>}

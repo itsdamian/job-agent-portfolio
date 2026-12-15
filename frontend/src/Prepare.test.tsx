@@ -1,10 +1,11 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'vitest-axe'
 import App from './App'
 import { setToken } from './api/auth'
+import { PrepareDrawer } from './components/PrepareDrawer'
 import type { Job, PrepareStatus, ResumeContent, ResumeRun, Snapshot } from './api/types'
 import { server } from './test/msw/server'
 
@@ -310,6 +311,7 @@ describe('the prepare drawer', () => {
     ).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: '從失敗的那一步重試' }))
     expect(posts).toHaveLength(2)
+    expect(posts[1].url).toBe('') // a retry is not a confirmation
     expect(
       await within(dialog).findByRole('link', { name: '預覽並核准' }, { timeout: 8000 }),
     ).toBeInTheDocument()
@@ -595,5 +597,356 @@ describe('exporting every snapshot', () => {
     await user.click(screen.getByRole('button', { name: '匯出全部（zip）' }))
     await waitFor(() => expect(saved).toEqual(['resumes.zip']))
     document.createElement = realCreate
+  })
+})
+
+// ---- found by the independent verification --------------------------------------------------
+
+describe('after the independent verification', () => {
+  const job1 = job(1)
+  function drawer(pollMs = 20) {
+    const calls = { closed: 0, changed: 0 }
+    const view = render(
+      <PrepareDrawer
+        job={job1}
+        pollMs={pollMs}
+        onClose={() => (calls.closed += 1)}
+        onChanged={() => (calls.changed += 1)}
+      />,
+    )
+    return { ...view, calls }
+  }
+
+  it('keeps polling after one failed poll and reaches the end of the run', async () => {
+    let polls = 0
+    server.use(
+      http.get('/api/jobs/:id/prepare', () => {
+        polls += 1
+        if (polls === 1)
+          return HttpResponse.json(prep('running', steps('ok', 'running', 'pending')))
+        if (polls === 2)
+          return HttpResponse.json({ error: { code: 'x', message: 'x' } }, { status: 500 })
+        return HttpResponse.json(prep('done', steps('ok', 'ok', 'ok'), 9))
+      }),
+    )
+    drawer()
+    expect(
+      await screen.findByRole('link', { name: '預覽並核准' }, { timeout: 3000 }),
+    ).toBeInTheDocument()
+    expect(polls).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByText(/讀取進度失敗/)).not.toBeInTheDocument() // cleared once it worked again
+  })
+
+  it('stops asking when the drawer is closed in the middle of a run', async () => {
+    let polls = 0
+    server.use(
+      http.get('/api/jobs/:id/prepare', () => {
+        polls += 1
+        return HttpResponse.json(prep('running', steps('ok', 'running', 'pending')))
+      }),
+    )
+    const { unmount } = drawer()
+    await waitFor(() => expect(polls).toBeGreaterThanOrEqual(2))
+    unmount()
+    const at = polls
+    await new Promise((r) => setTimeout(r, 150))
+    expect(polls).toBe(at)
+  })
+
+  it('a refused "already running" followed by an unreadable status does not leave a silent failure', async () => {
+    server.use(
+      http.get('/api/jobs/:id/prepare', () => HttpResponse.json(none)),
+      http.post('/api/jobs/:id/prepare', () =>
+        HttpResponse.json(
+          { error: { code: 'already_running', message: 'running' } },
+          { status: 409 },
+        ),
+      ),
+    )
+    const user = userEvent.setup()
+    drawer()
+    await user.type(await screen.findByLabelText('完整職缺內容'), 'jd')
+    server.use(
+      http.get('/api/jobs/:id/prepare', () =>
+        HttpResponse.json({ error: { code: 'x', message: 'x' } }, { status: 500 }),
+      ),
+    )
+    await user.click(screen.getByRole('button', { name: '開始準備投遞' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('無法讀取準備進度')
+  })
+
+  it('the retry after a failure asks again without a confirmation of its own', async () => {
+    const queries: string[] = []
+    let retried = false
+    server.use(
+      http.get('/api/jobs/:id/prepare', () =>
+        HttpResponse.json(
+          retried
+            ? prep('running', steps('ok', 'ok', 'running'))
+            : prep('failed', steps('ok', 'ok', 'failed', 'boom')),
+        ),
+      ),
+      http.post('/api/jobs/:id/prepare', ({ request }) => {
+        queries.push(new URL(request.url).search)
+        retried = true
+        return HttpResponse.json(prep('running', steps('ok', 'ok', 'running')), { status: 202 })
+      }),
+    )
+    const user = userEvent.setup()
+    drawer(5000)
+    await user.click(await screen.findByRole('button', { name: '從失敗的那一步重試' }))
+    expect(queries).toEqual([''])
+  })
+
+  it('needs_input: accept the requirements, then continue; a refused accept is confirmed as an accept', async () => {
+    const log: string[] = []
+    let accepted = false
+    server.use(
+      http.get('/api/jobs/:id/prepare', () =>
+        HttpResponse.json(
+          accepted
+            ? prep('running', steps('ok', 'running', 'pending'))
+            : prep('needs_input', steps('needs_input', 'pending', 'pending')),
+        ),
+      ),
+      http.post('/api/jobs/:id/accept-requirements', ({ request }) => {
+        const confirm = new URL(request.url).searchParams.get('confirm')
+        log.push(`accept ${confirm}`)
+        if (confirm !== 'true')
+          return HttpResponse.json(
+            { error: { code: 'needs_confirmation', message: 'm', estimate_usd: '0.1000' } },
+            { status: 409 },
+          )
+        accepted = true
+        return HttpResponse.json({})
+      }),
+      http.post('/api/jobs/:id/prepare', ({ request }) => {
+        log.push(`prepare ${new URL(request.url).searchParams.get('confirm')}`)
+        return HttpResponse.json(prep('running', steps('ok', 'running', 'pending')), {
+          status: 202,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    drawer(5000)
+    await user.click(await screen.findByRole('button', { name: '確認需求並繼續' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('需要你確認再開始')
+    const go = screen.getByRole('button', { name: '確認並繼續' })
+    expect(go).toBeDisabled()
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(go)
+    await waitFor(() => expect(log).toEqual(['accept null', 'accept true', 'prepare true']))
+  })
+
+  it('keeps the focus inside the drawer and gives it back when it closes', async () => {
+    serveList([job(1)])
+    server.use(
+      http.get('/api/jobs/:id/prepare', () => HttpResponse.json(none)),
+      http.get('/api/jobs/:id/snapshots', () => HttpResponse.json([])),
+    )
+    window.location.hash = '#/candidates'
+    const user = userEvent.setup()
+    render(<App />)
+    const opener = await screen.findByRole('button', { name: '準備投遞' })
+    await user.click(opener)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+
+    const focusable = [
+      ...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), textarea, a[href]'),
+    ]
+    focusable.at(-1)!.focus()
+    await user.tab()
+    expect(document.activeElement).toBe(focusable[0]) // wraps forward
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(focusable.at(-1)) // and backward
+
+    await user.keyboard('{Escape}')
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('falls back to the page when the button that opened the drawer is gone', async () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = '<main id="main" tabindex="-1"></main><button id="opener">open</button>'
+    document.body.append(holder)
+    const opener = document.getElementById('opener') as HTMLElement
+    opener.focus()
+    const view = drawer(5000)
+    opener.remove() // the row shows its next step instead of the button that opened the drawer
+    view.unmount()
+    expect(document.activeElement).toBe(document.getElementById('main'))
+    holder.remove()
+  })
+})
+
+describe('the review page, after verification', () => {
+  const stub = (r: ResumeRun) =>
+    server.use(
+      http.get('/api/jobs/:id/resume/:rid', () => HttpResponse.json(r)),
+      http.get('/api/jobs/:id/resume/:rid/preview.pdf', () => pdfBytes()),
+      http.get('/api/jobs/:id/snapshots', () => HttpResponse.json([])),
+    )
+
+  it('says the snapshot is not made yet when the status is approving', async () => {
+    stub(run({ status: 'approving', can_approve: false }))
+    window.location.hash = '#/job/1/resume/5'
+    render(<App />)
+    expect(await screen.findByText(/快照還沒做好/)).toBeInTheDocument()
+  })
+
+  it('says something when there is no content to show yet', async () => {
+    stub(run({ status: 'working', content: null, can_approve: false }))
+    window.location.hash = '#/job/1/resume/5'
+    render(<App />)
+    expect(await screen.findByText(/還在產生中/)).toBeInTheDocument()
+  })
+
+  it('an approval stays an approval when the list of versions cannot be read', async () => {
+    stub(run())
+    server.use(
+      http.post('/api/jobs/:id/resume/:rid/approve', () =>
+        HttpResponse.json(run({ status: 'approved', snapshot_id: 5 })),
+      ),
+      http.get('/api/jobs/:id/snapshots', () =>
+        HttpResponse.json({ error: { code: 'x', message: 'x' } }, { status: 500 }),
+      ),
+    )
+    window.location.hash = '#/job/1/resume/5'
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '核准並產生快照' }))
+    expect(await screen.findByRole('button', { name: '下載 PDF' })).toBeInTheDocument()
+    expect(screen.queryByText('這一步沒有成功，請稍後再試。')).not.toBeInTheDocument()
+  })
+
+  it('an edit that needs confirmation is sent unconfirmed first, and consent is not carried over', async () => {
+    stub(run())
+    const queries: string[] = []
+    server.use(
+      http.post('/api/jobs/:id/resume/:rid/edit', ({ request }) => {
+        const q = new URL(request.url).search
+        queries.push(q)
+        if (q !== '?confirm=true')
+          return HttpResponse.json(
+            { error: { code: 'needs_confirmation', message: 'm', estimate_usd: '0.1000' } },
+            { status: 409 },
+          )
+        return HttpResponse.json(run())
+      }),
+    )
+    window.location.hash = '#/job/1/resume/5'
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '編輯內容' }))
+    await user.click(screen.getByRole('button', { name: '儲存並重新檢查' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('US$0.10')
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByRole('button', { name: '確認並繼續' }))
+    await waitFor(() => expect(queries).toEqual(['', '?confirm=true']))
+
+    // a later refusal asks again: the box is not ticked any more
+    await user.click(await screen.findByRole('button', { name: '編輯內容' }))
+    await user.click(screen.getByRole('button', { name: '儲存並重新檢查' }))
+    expect(await screen.findByRole('checkbox')).not.toBeChecked()
+  })
+
+  it('lets go of the PDF blob when the page is left', async () => {
+    stub(run())
+    const revoked: string[] = []
+    URL.createObjectURL = () => 'blob:one'
+    URL.revokeObjectURL = (u: string) => void revoked.push(u)
+    window.location.hash = '#/job/1/resume/5'
+    const { unmount } = render(<App />)
+    await screen.findByTitle('履歷預覽（PDF）')
+    unmount()
+    expect(revoked).toContain('blob:one')
+  })
+})
+
+describe('marking applied, after verification', () => {
+  const candidates = () =>
+    server.use(
+      http.get('/api/jobs', () =>
+        HttpResponse.json({
+          jobs: [
+            job(1, {
+              screening: {
+                score: 90,
+                reason: 'r',
+                hard_filter_passed: true,
+                hard_filter_reasons: [],
+                matched_items: [],
+              },
+            }),
+            job(2, {
+              screening: {
+                score: 50,
+                reason: 'r',
+                hard_filter_passed: true,
+                hard_filter_reasons: [],
+                matched_items: [],
+              },
+            }),
+          ],
+          count: 2,
+          filtered_out: 0,
+        }),
+      ),
+      http.get('/api/applications', () => HttpResponse.json([])),
+      http.get('/api/jobs/:id/prepare', () => HttpResponse.json(none)),
+      http.get('/api/jobs/:id/snapshots', () => HttpResponse.json([])),
+    )
+
+  afterEach(() => vi.useRealTimers())
+
+  it("defaults to the person's own date, not UTC: 01:30 in Taipei is already the next day", async () => {
+    ;(globalThis as unknown as { process: { env: Record<string, string> } }).process.env.TZ =
+      'Asia/Taipei'
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T17:30:00Z') })
+    candidates()
+    window.location.hash = '#/candidates'
+    const user = userEvent.setup({ advanceTimers: () => {} })
+    render(<App />)
+    await user.click((await screen.findAllByRole('button', { name: '標記已投遞' }))[0])
+    const date = screen.getByLabelText('投遞日期') as HTMLInputElement
+    expect(date.value).toBe('2026-12-16')
+    expect(date.max).toBe('2026-12-16')
+  })
+
+  it('sends the date that was chosen, and the server reason when it refuses', async () => {
+    candidates()
+    const bodies: { applied_on: string }[] = []
+    server.use(
+      http.put('/api/jobs/:id/application', async ({ request }) => {
+        bodies.push((await request.json()) as { applied_on: string })
+        return HttpResponse.json(
+          { error: { code: 'invalid_input', message: 'applied_on cannot be in the future' } },
+          { status: 422 },
+        )
+      }),
+    )
+    window.location.hash = '#/candidates'
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click((await screen.findAllByRole('button', { name: '標記已投遞' }))[0])
+    const date = screen.getByLabelText('投遞日期')
+    await user.clear(date)
+    await user.type(date, '2026-12-01')
+    await user.click(screen.getByRole('button', { name: '儲存紀錄' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('applied_on cannot be in the future')
+    expect(bodies[0].applied_on).toBe('2026-12-01')
+  })
+
+  it('filters the candidates by score', async () => {
+    candidates()
+    window.location.hash = '#/candidates'
+    const user = userEvent.setup()
+    render(<App />)
+    expect(await screen.findByRole('listitem', { name: /Company 2 / })).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('最低分數'), '80')
+    expect(screen.queryByRole('listitem', { name: /Company 2 / })).not.toBeInTheDocument()
+    expect(screen.getByRole('listitem', { name: /Company 1 / })).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('最低分數'), '0')
+    expect(screen.getByRole('listitem', { name: /Company 2 / })).toBeInTheDocument()
   })
 })

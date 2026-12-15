@@ -53,7 +53,7 @@ export default function App() {
           {route.name === 'candidates' && <CandidatesPage />}
           {route.name === 'applied' && <AppliedPage />}
           {route.name === 'review' && (
-            <ResumeReviewPage key={route.resumeId} postingId={route.id} resumeId={route.resumeId} />
+            <ResumeReviewPage key={`${route.id}-${route.resumeId}`} postingId={route.id} resumeId={route.resumeId} />
           )}
           {route.name === 'job' && <NotFound />}
           {route.name === 'notfound' && <NotFound />}
