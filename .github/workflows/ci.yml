@@ -35,6 +35,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+      # The resume tests render real PDFs; the runner has no Typst or fonts, so install the pinned
+      # ones (same versions and checksums as the app image's Dockerfile).
+      - name: install Typst and Noto Sans TC
+        run: scripts/install-render-deps.sh
       - name: scripts/ci.sh checks
         run: scripts/ci.sh checks
 
