@@ -43,6 +43,7 @@ paths = [
   '''^tests/fixtures/alerts/.*\.(eml|json)$''',
   '''^tests/fixtures/llm_http\.py$''',
   '''^tests/integration/test_api\.py$''',
+  '''^tests/integration/test_prepare_api\.py$''',
 ]
 
 [[allowlists]]
