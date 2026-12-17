@@ -57,6 +57,9 @@ targetRules = ["google-oauth-token-json"]
 paths = ['''^tests/unit/test_gmail_settings\.py$''']
 
 [[allowlists]]
-description = "The one made-up Anthropic key the unit and API tests use (only this exact literal, in any file)"
+description = "The made-up Anthropic keys the tests use (only these exact literals, in any file): one for the unit and API tests, one planted in the MCP test that proves an error never repeats a key"
 targetRules = ["anthropic-api-key"]
-regexes = ['''^sk-ant-not-a-real-key-0123456789$''']
+regexes = [
+  '''^sk-ant-not-a-real-key-0123456789$''',
+  '''^sk-ant-api03-SECRETSECRETSECRET$''',
+]
