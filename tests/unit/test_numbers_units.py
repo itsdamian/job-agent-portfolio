@@ -602,3 +602,30 @@ def test_a_metric_named_in_minutes_grounds_a_number_the_text_gives_without_a_uni
     # the metric says minutes, not hours or seconds, and not a number it does not have
     assert findings("事故平均偵測時間從 30 小時降到 5 小時")
     assert findings("事故平均偵測時間從 40 分鐘降到 5 分鐘")
+
+
+def test_the_unit_of_a_metric_is_borrowed_only_for_a_shared_unit_range():
+    from jobagent.core.experience import ExperienceItem
+    from jobagent.core.validators import Bullet, Context, ResumeDraft
+    from jobagent.core.validators.numbers_grounded import numbers_grounded
+
+    def blocked(text_in_item, metrics, bullet):
+        item = ExperienceItem(
+            id="x-item", kind="achievement", org="P", period_start="2024-08",
+            text=text_in_item, metrics=metrics, tags=["grafana"],
+        )  # fmt: skip
+        draft = ResumeDraft(bullets=(Bullet(text=bullet, source_item_ids=("x-item",)),))
+        return bool(numbers_grounded(draft, {item.id: item}, Context()))
+
+    # a metric whose name says nothing about the unit must not vouch for a unit
+    unitless = {"latency_p99": 30, "cost_usd": 12}
+    text = "Reduced errors by 30% across 12 services."
+    for bullet in ("30 minutes", "30 hours", "30 seconds", "30 ms", "$12", "12 dollars"):
+        assert blocked(text, unitless, f"Cut errors across {bullet}"), bullet
+    # a single minutes metric with no sibling written in minutes is not a shared-unit range
+    assert blocked("Served 30 users.", {"users_minutes": 30}, "Served for 30 minutes")
+    # a list in minutes where only one value carries the unit in the text: the other borrows it
+    shared = "Cut detection from 30 to 5 minutes."
+    assert not blocked(shared, {"mttd_minutes": [30, 5]}, "從 30 分鐘降到 5 分鐘")
+    for wrong in ("30 hours", "30 seconds", "30 days", "300 minutes", "3.0 minutes"):
+        assert blocked(shared, {"mttd_minutes": [30, 5]}, f"Cut detection to {wrong}"), wrong

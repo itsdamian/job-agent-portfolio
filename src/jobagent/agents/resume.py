@@ -135,6 +135,7 @@ class ResumeState(TypedDict, total=False):
     approvable: bool
     notice: str | None
     approved_hash: str | None
+    rewriting: bool  # a person asked for a rewrite: think as hard as for a first draft
     snapshot: dict[str, Any] | None
 
 
@@ -178,6 +179,7 @@ def initial_state(
         approvable=False,
         notice=None,
         approved_hash=None,
+        rewriting=False,
         snapshot=None,
     )
 
@@ -333,7 +335,9 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                     model=deps.model,
                     # changing a draft that is already on the page needs little thinking: measured,
                     # a medium-effort revision spent all of an 8,000-token limit on counting lines
-                    effort="low" if state.get("content") else deps.effort,
+                    effort="low"
+                    if state.get("content") and not state.get("rewriting")
+                    else deps.effort,
                     max_tokens=deps.max_tokens,
                 )
             except LLMResponseError as exc:
@@ -358,7 +362,7 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                 problem = f"the draft broke a limit: {exc.errors()[0]['msg']}"
                 extra.append(problem)
                 continue
-            return {"content": content.model_dump(mode="json"), "mode": "draft"}
+            return {"content": content.model_dump(mode="json"), "mode": "draft", "rewriting": False}
         return {"status": "failed", "failure": problem}
 
     def validate(state: ResumeState) -> dict[str, Any]:
@@ -534,6 +538,7 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                 update={
                     **base,
                     "mode": "draft",
+                    "rewriting": True,
                     "revisions": 0,
                     "layout_tries": 0,
                     "feedback": [

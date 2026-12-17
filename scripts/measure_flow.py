@@ -43,6 +43,19 @@ def make_database(admin_url: str) -> str:
     return url.set(database=name).render_as_string(hide_password=False)
 
 
+def drop_database(admin_url: str, db_url: str) -> None:
+    """Remove the throwaway database this script made (only ever a p5b_ one)."""
+    url = make_url(admin_url).set(drivername="postgresql+psycopg")
+    if url.host == "postgres":
+        url = url.set(host="127.0.0.1")
+    name = make_url(db_url).database
+    assert name and name.startswith("p5b_")
+    admin = create_engine(url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    admin.dispose()
+
+
 def spent(engine) -> Decimal:
     with engine.connect() as conn:
         return Decimal(
@@ -82,6 +95,7 @@ def main() -> int:
     parser.add_argument(
         "--font-dir", type=Path, default=Path.home() / ".cache/jobagent-fonts/noto-sans-tc"
     )
+    parser.add_argument("--keep-db", action="store_true", help="do not drop the p5b_ database")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -116,7 +130,12 @@ def main() -> int:
         )  # fmt: skip
         runtime = build_runtime(settings, llm)
         for name in args.jd or JDS:
-            if spent(runtime.engine) > args.cap - args.margin:
+            # one run costs about what its worst-case estimate says, times 0.6 in practice (Opus
+            # needed about 0.4 of it): do not start one the cap cannot hold
+            needed = max(
+                args.margin, prepare.estimate(llm, ["parse", "assess", "resume"]) * Decimal("0.6")
+            )
+            if spent(runtime.engine) > args.cap - needed:
                 stopped = True
                 report["runs"].append(
                     {"pairing": pairing, "jd": name, "skipped": "spend cap reached"}
@@ -182,6 +201,9 @@ def main() -> int:
     report["stopped_at_cap"] = stopped
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False))
     print(f"total ${report['total_usd']} (cap ${args.cap})")
+    if not args.keep_db:
+        runtime.engine.dispose()
+        drop_database(args.admin_url, db_url)
     return 0
 
 

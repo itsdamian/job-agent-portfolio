@@ -131,3 +131,44 @@ def test_the_small_tasks_do_not_think_before_answering():
 def test_the_claim_judge_limit_is_the_chunk_not_the_whole_resume():
     assert claim.CHUNK * HAIKU["claim_judge"] * 2.5 <= claim.MAX_TOKENS
     assert claim.MAX_BULLETS > claim.CHUNK  # a full resume takes several calls
+
+
+# What was measured (task P5b), as lower bounds: a number below one of these would make the limits
+# and the cost estimate smaller than what real calls were seen to use.
+MEASURED_OUTPUT_PER_UNIT = {
+    "parse_jd": 55,
+    "fit_judge": 100,
+    "fit_summary": 300,
+    "resume_draft": 110,
+}
+
+
+@pytest.mark.parametrize("fam", ["opus", "sonnet"])
+def test_the_numbers_are_not_below_what_was_measured(fam):
+    for site, floor in MEASURED_OUTPUT_PER_UNIT.items():
+        assert PER_UNIT[fam][site] >= floor, (fam, site)
+
+
+def test_the_flow_estimate_covers_what_real_runs_used():
+    from decimal import Decimal
+
+    from jobagent.core.pricing import PriceTable
+    from jobagent.services import budget
+
+    steps = {s.name: s for s in budget.FLOW_STEPS}
+    # per call, rounded up from the measured averages (parse 2.2k/0.6k, judge 7.6k/1.0k,
+    # summary 1.7k/0.3k, draft 9.7k/2.2k, claim judge 3.4k/1.7k)
+    floor = {
+        "parse_jd": (2_200, 600),
+        "judge_requirements": (7_600, 1_000),
+        "assessment_summary": (1_700, 300),
+        "resume_draft": (9_700, 2_200),
+        "claim_judge": (3_400, 1_700),
+    }
+    for name, (tokens_in, tokens_out) in floor.items():
+        assert steps[name].input_tokens >= tokens_in and steps[name].output_tokens >= tokens_out
+    # the most calls a successful run made: 3 drafts, 8 judge rounds (22 calls in all in 4 runs)
+    assert steps["resume_draft"].max_calls >= 3 and steps["claim_judge"].max_calls >= 8
+    llm = LLMSettings(main_model="claude-sonnet-5-5", judge_model="claude-haiku-5-5")
+    worst = budget.estimate_prepare(PriceTable(), llm)
+    assert Decimal("0.30") <= worst <= Decimal("0.60")  # about twice the 0.17-0.25 that runs cost

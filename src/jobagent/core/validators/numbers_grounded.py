@@ -74,13 +74,18 @@ def quantities(text: str, tags: list[str]) -> list[Quantity]:
     return found
 
 
-def _metric_values(metrics: Mapping[str, Any]) -> list[tuple[float, Measure | None]]:
-    values: list[tuple[float, Measure | None]] = []
+def _metric_entries(metrics: Mapping[str, Any]) -> list[tuple[str, list[float]]]:
+    """Each numeric metric as (key, its values): a list metric such as [30, 5] is one entry."""
+    entries: list[tuple[str, list[float]]] = []
     for key, value in metrics.items():
-        for entry in value if isinstance(value, list) else [value]:
-            if isinstance(entry, int | float) and not isinstance(entry, bool):
-                values.append((float(entry), key_measure(key)))
-    return values
+        numbers = [
+            float(v)
+            for v in (value if isinstance(value, list) else [value])
+            if isinstance(v, int | float) and not isinstance(v, bool)
+        ]
+        if numbers:
+            entries.append((key, numbers))
+    return entries
 
 
 def known_quantities(item: ExperienceItem) -> list[Known]:
@@ -88,17 +93,35 @@ def known_quantities(item: ExperienceItem) -> list[Known]:
     text, else from the metric's name, else any) and the years of its period (any kind)."""
     from_text = quantities(item.text, item.tags)
     known = [Known(c, q.measure) for q in from_text for c in q.candidates]
-    for value, hint in _metric_values(item.metrics):
-        written = [q.measure for q in from_text for c in q.candidates if math.isclose(c, value)]
-        measures = written or ([hint] if hint else [])
-        if measures:
-            known.extend(Known(value, m, loose=not written) for m in measures)
-            # "from 30 to 5 minutes" leaves the unit off the 30, but a metric named mttd_minutes
-            # says it is minutes: that reading is as true as the one the text gives
-            if written and hint and hint not in written:
+
+    def written_as(value: float) -> list[Measure]:
+        return [q.measure for q in from_text for c in q.candidates if math.isclose(c, value)]
+
+    for key, values in _metric_entries(item.metrics):
+        hint = key_measure(key)
+        for value in values:
+            written = written_as(value)
+            measures = written or ([hint] if hint else [])
+            if measures:
+                known.extend(Known(value, m, loose=not written) for m in measures)
+            else:
+                known.append(Known(value, None))
+            # "from 30 to 5 minutes" writes the unit once, after the 5. The metric mttd_minutes:
+            # [30, 5] says the 30 is minutes too. That reading is allowed only for exactly this
+            # shape: a time unit that names its seconds, on a number the text writes as a bare
+            # count, when another value of the same metric is written with that very unit.
+            # Anything looser would let a metric named latency_p99 vouch for "30 hours".
+            if (
+                written
+                and hint is not None
+                and hint.unit == "time"
+                and hint.seconds
+                and all(m.unit == "count" for m in written)
+                and any(
+                    hint in written_as(other) for other in values if not math.isclose(other, value)
+                )
+            ):
                 known.append(Known(value, hint, loose=True))
-        else:
-            known.append(Known(value, None))
     known.extend(
         Known(float(d.year), None) for d in (item.period_start, item.period_end) if d is not None
     )

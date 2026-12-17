@@ -445,3 +445,65 @@ def test_a_retry_shows_the_model_the_draft_it_is_asked_to_change():
     first, second = h.model.calls[0].user_text, h.model.calls[1].user_text
     assert "previous_draft" not in first
     assert "previous_draft" in second and "Cut the nightly import from 40 to 12 minutes" in second
+
+
+def test_thinking_effort_follows_who_asked_for_the_draft():
+    h = Harness()
+    h.model.register(draft("Cut the nightly import from 40 to 12 minutes"), times=1)
+    h.model.register(draft("Cut the import from 40 to 12 minutes with batching"), times=1)
+    h.model.register(draft("A different draft of the same work in other words entirely"))
+    reports = iter([report(foot_whitespace=0.4, problems=["40% empty"]), report(), report()])
+    h.graph = build_resume_graph(
+        ResumeDeps(
+            provider=h.model, prompt=PROMPT, model="claude-sonnet-5-5",
+            validate=lambda d, i, c: [], render=lambda c: next(reports),
+        ),
+        InMemorySaver(),
+    )  # fmt: skip
+    h.start()
+    h.resume(action="rewrite", note="a different approach")
+    efforts = [c.effort for c in h.model.calls]
+    # first draft: full effort; the layout retry changes a draft on the page: low;
+    # a rewrite asked for by a person is a new draft: full effort again
+    assert efforts == ["medium", "low", "medium"]
+
+
+def test_the_page_feedback_lists_the_items_not_used_yet_and_only_achievements_and_projects():
+    items = {
+        **ITEMS,
+        "acme-extra": item("acme-extra", "Built a billing report in SQL."),
+        "acme-side": item("acme-side", "Open-source side work.", "project"),
+        "acme-skill": item("acme-skill", "Knows Python well.", "skill"),
+    }
+    model = FakeProvider()
+    model.register(draft(), times=1)
+    model.register(draft())
+    reports = iter([report(foot_whitespace=0.4, problems=["40% empty"]), report()])
+    graph = build_resume_graph(
+        ResumeDeps(
+            provider=model, prompt=PROMPT, model="claude-sonnet-5-5",
+            validate=lambda d, i, c: [], render=lambda c: next(reports),
+        ),
+        InMemorySaver(),
+    )  # fmt: skip
+    graph.invoke(
+        initial_state(
+            job={}, profile={"name": "A"}, items=items,
+            ranked_ids=["acme-import", "acme-extra", "acme-side", "acme-skill", "acme-role"],
+            education=[], career_window="recent_only",
+        ),
+        {"configurable": {"thread_id": "t"}},
+    )  # fmt: skip
+    asked = model.calls[1].user_text
+    assert "Items you have not used yet: acme-extra, acme-side." in asked
+    assert "acme-skill" not in asked.split("Items you have not used yet:")[1].split(".")[0]
+
+
+def test_a_badly_shaped_answer_is_described_to_the_model_on_the_retry():
+    h = Harness()
+    h.model.register(
+        LLMResponseError("p", "answer was not valid JSON"), schema=DraftOutput, times=1
+    )
+    h.model.register(draft())
+    h.start()
+    assert h.paused and "did not fit the format" in h.model.calls[1].user_text
