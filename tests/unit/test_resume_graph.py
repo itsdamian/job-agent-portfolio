@@ -206,7 +206,10 @@ def test_a_page_that_is_too_empty_asks_for_more():
     h.model.register(draft(entries=4), contains='"entries": 4')
     h.model.register(draft(entries=5), contains='"entries": 5')
     h.start()
-    assert h.paused and "mostly empty" in h.model.calls[1].user_text
+    assert h.paused
+    asked = h.model.calls[1].user_text
+    assert "50% empty at the bottom" in asked and "add about 24 more lines" in asked
+    assert "Items you have not used yet: acme-import" not in asked  # that one is already cited
 
 
 def test_a_layout_that_never_fits_fails_after_the_limit():
@@ -249,16 +252,34 @@ def test_an_unusable_answer_is_retried_once_then_fails():
 
 
 def test_an_answer_that_breaks_a_limit_is_retried_with_the_reason():
-    too_many = DraftOutput(
+    # the schema already holds the model to the limits; a provider that does not enforce it can
+    # still hand back too much, and the content type is the last line of defence
+    too_many = DraftOutput.model_construct(
+        headline=None,
+        skills=[],
         experience=[
-            DraftEntry(title="T", bullets=[DraftBullet(text="x", source_item_ids=["a-b"])] * 8)
-        ]
+            DraftEntry.model_construct(
+                title="T",
+                organisation=None,
+                period=None,
+                bullets=[DraftBullet(text="x", source_item_ids=["a-b"])] * 8,
+            )
+        ],
     )
     h = Harness()
     h.model.register(too_many, times=1)
     h.model.register(draft())
     h.start()
     assert h.paused and "broke a limit" in h.model.calls[1].user_text
+
+
+def test_the_draft_schema_stops_a_model_from_going_over_the_limits():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        DraftEntry(title="T", bullets=[DraftBullet(text="x", source_item_ids=["a-b"])] * 7)
+    with pytest.raises(ValidationError):
+        DraftOutput(skills=[str(n) for n in range(25)], experience=[draft().experience[0]])
 
 
 def test_without_items_the_run_fails_before_asking_the_model():
@@ -406,3 +427,21 @@ def test_an_edit_that_runs_out_of_money_keeps_the_draft_and_cannot_be_approved()
     assert h.paused
     payload = h.state().tasks[0].interrupts[0].value
     assert payload["can_approve"] is False and payload["findings"][0]["validator"] == "budget"
+
+
+def test_a_retry_shows_the_model_the_draft_it_is_asked_to_change():
+    h = Harness()
+    h.model.register(draft("Cut the nightly import from 40 to 12 minutes"), times=1)
+    h.model.register(draft("Cut the import from 40 to 12 minutes with batching"))
+    reports = iter([report(foot_whitespace=0.4, problems=["40% empty"]), report()])
+    h.graph = build_resume_graph(
+        ResumeDeps(
+            provider=h.model, prompt=PROMPT, model="claude-sonnet-5-5",
+            validate=lambda d, i, c: [], render=lambda c: next(reports),
+        ),
+        InMemorySaver(),
+    )  # fmt: skip
+    h.start()
+    first, second = h.model.calls[0].user_text, h.model.calls[1].user_text
+    assert "previous_draft" not in first
+    assert "previous_draft" in second and "Cut the nightly import from 40 to 12 minutes" in second

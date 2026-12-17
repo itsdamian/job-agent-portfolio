@@ -93,6 +93,10 @@ def known_quantities(item: ExperienceItem) -> list[Known]:
         measures = written or ([hint] if hint else [])
         if measures:
             known.extend(Known(value, m, loose=not written) for m in measures)
+            # "from 30 to 5 minutes" leaves the unit off the 30, but a metric named mttd_minutes
+            # says it is minutes: that reading is as true as the one the text gives
+            if written and hint and hint not in written:
+                known.append(Known(value, hint, loose=True))
         else:
             known.append(Known(value, None))
     known.extend(

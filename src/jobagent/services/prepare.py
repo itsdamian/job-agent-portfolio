@@ -33,7 +33,7 @@ log = logging.getLogger("jobagent.prepare")
 STEPS = ("parse", "assess", "resume")
 STALE_AFTER = timedelta(hours=2)  # a run that has not finished by then died with its process
 
-# The budget's step names (services.budget.PROVISIONAL_STEPS) that each run step spends.
+# The budget's step names (services.budget.FLOW_STEPS) that each run step spends.
 _BUDGET_STEPS = {
     "parse": ("parse_jd",),
     "assess": ("judge_requirements", "assessment_summary"),
@@ -154,8 +154,8 @@ def estimate(llm: LLMSettings, steps: list[str]) -> Decimal:
 
 
 def estimate_names(llm: LLMSettings, names: set[str]) -> Decimal:
-    """Worst-case USD of the named budget steps (see ``budget.PROVISIONAL_STEPS``)."""
-    chosen = tuple(s for s in budget.PROVISIONAL_STEPS if s.name in names)
+    """Worst-case USD of the named budget steps (see ``budget.FLOW_STEPS``)."""
+    chosen = tuple(s for s in budget.FLOW_STEPS if s.name in names)
     return budget.estimate_prepare(PriceTable.with_overrides(llm.price_overrides), llm, chosen)
 
 
@@ -183,7 +183,7 @@ def forecast(
             raise PostingNotFoundError(f"no job posting with id {posting_id}")
     todo = remaining_steps(engine, posting_id)
     names = {n for s in todo for n in _BUDGET_STEPS[s]}
-    chosen = tuple(s for s in budget.PROVISIONAL_STEPS if s.name in names)
+    chosen = tuple(s for s in budget.FLOW_STEPS if s.name in names)
     estimate_usd = estimate_names(llm, names)
     outcome, usage = budget.check(
         engine, llm, estimate_usd=estimate_usd, now=now, timezone=settings.timezone

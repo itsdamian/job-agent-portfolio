@@ -576,3 +576,29 @@ def test_postgres_and_postgresql_are_the_same_technology(bullet, text):
     draft = ResumeDraft(bullets=(Bullet(text=bullet, source_item_ids=("src-item",)),))
 
     assert tech_grounded(draft, {"src-item": item}, Context()) == []
+
+
+def test_a_metric_named_in_minutes_grounds_a_number_the_text_gives_without_a_unit():
+    from jobagent.core.experience import ExperienceItem
+    from jobagent.core.validators import Bullet, Context, ResumeDraft
+    from jobagent.core.validators.numbers_grounded import numbers_grounded
+
+    item = ExperienceItem(
+        id="obs-mttd",
+        kind="achievement",
+        org="P",
+        period_start="2024-08",
+        text="Cut mean time to detect incidents from 30 to 5 minutes.",
+        metrics={"mttd_minutes": [30, 5]},
+        tags=["grafana"],
+    )
+
+    def findings(text):
+        draft = ResumeDraft(bullets=(Bullet(text=text, source_item_ids=("obs-mttd",)),))
+        return numbers_grounded(draft, {item.id: item}, Context())
+
+    assert findings("事故平均偵測時間從 30 分鐘降到 5 分鐘") == []
+    assert findings("Cut detection time from 30 minutes to 5 minutes") == []
+    # the metric says minutes, not hours or seconds, and not a number it does not have
+    assert findings("事故平均偵測時間從 30 小時降到 5 小時")
+    assert findings("事故平均偵測時間從 40 分鐘降到 5 分鐘")

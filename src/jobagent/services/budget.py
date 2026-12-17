@@ -161,24 +161,34 @@ class Step:
     max_calls: int  # the most this step can make in one run (retries, revise rounds)
 
 
-# PROVISIONAL: round numbers from the shape of the flow, not measurements. Task P5b-3 replaces
-# them with token counts measured on the real flow and keeps the same worst-case counting.
-PROVISIONAL_STEPS: tuple[Step, ...] = (
-    Step("parse_jd", "main", 6_000, 1_500, 2),
-    Step("judge_requirements", "main", 12_000, 3_000, 2),
-    Step("assessment_summary", "main", 3_000, 600, 2),
-    Step("resume_draft", "main", 14_000, 3_500, 4),  # first draft + three revise rounds
-    Step("claim_judge", "judge", 7_000, 900, 4),
+# Measured on the real flow (task P5b, 2026-12-15): five demo job descriptions with Sonnet
+# writing and Haiku judging, two of them again with Opus writing and Sonnet judging. Per call,
+# averages:
+#   parse_jd             in 2.2k  out 0.6k   (short demo JDs; real ones are longer: sized up)
+#   judge_requirements   in 7.6k  out 1.0k (Sonnet) / 1.5k (Opus)
+#   assessment_summary   in 1.7k  out 0.3k
+#   resume_draft         in 8.2k first, 9.6k when revising  out 1.2k to 2.2k
+#   claim_judge          in 3.4k  out 1.7k   (up to 3.4k when a chunk has ten long bullets)
+# Calls per run: a draft is written 1 to 3 times (7 when it kept failing), the judge answers 5 to 13
+# times. ``max_calls`` is what one run may make; the run itself stops when it has spent what was
+# reserved for it, so this is a worst case that the run enforces, not a hope. The input sizes are
+# rounded up for longer descriptions than the demo ones.
+FLOW_STEPS: tuple[Step, ...] = (
+    Step("parse_jd", "main", 4_000, 1_000, 2),
+    Step("judge_requirements", "main", 9_000, 1_500, 2),
+    Step("assessment_summary", "main", 2_500, 600, 2),
+    Step("resume_draft", "main", 10_000, 2_500, 6),  # first draft, revisions and layout retries
+    Step("claim_judge", "judge", 3_600, 2_000, 12),
 )
 
 
-def estimate_tokens(steps: tuple[Step, ...] = PROVISIONAL_STEPS) -> int:
+def estimate_tokens(steps: tuple[Step, ...] = FLOW_STEPS) -> int:
     """Worst-case tokens (input plus output) of the same steps ``estimate_prepare`` prices."""
     return sum((step.input_tokens + step.output_tokens) * step.max_calls for step in steps)
 
 
 def estimate_prepare(
-    prices: PriceTable, llm: LLMSettings, steps: tuple[Step, ...] = PROVISIONAL_STEPS
+    prices: PriceTable, llm: LLMSettings, steps: tuple[Step, ...] = FLOW_STEPS
 ) -> Decimal:
     """Worst-case USD for one "prepare application" run with the configured models."""
     try:

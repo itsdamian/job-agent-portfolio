@@ -36,7 +36,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEMO_SEED = REPO / "seed" / "demo" / "experience.yaml"
 LIBRARY = PromptLibrary(REPO / "prompts")
 NOW = datetime(2026, 12, 13, 4, 0, tzinfo=UTC)
-LLM = LLMSettings(main_model="claude-sonnet-5-5", judge_model="gpt-5-judge")
+LLM = LLMSettings(main_model="claude-sonnet-5-5", judge_model="claude-haiku-5-5")
 
 
 class Flow(Pipeline):

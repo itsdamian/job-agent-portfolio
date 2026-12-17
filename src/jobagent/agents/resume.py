@@ -25,7 +25,15 @@ if TYPE_CHECKING:  # langgraph pulls in requests and friends: load it only when 
 from pydantic import BaseModel, Field, ValidationError
 
 from jobagent.core.experience import ExperienceItem
-from jobagent.core.resume import ResumeBullet, ResumeContent, ResumeEntry
+from jobagent.core.resume import (
+    MAX_BULLET_CHARS,
+    MAX_BULLETS_PER_ENTRY,
+    MAX_ENTRIES,
+    MAX_SKILLS,
+    ResumeBullet,
+    ResumeContent,
+    ResumeEntry,
+)
 from jobagent.core.validators import Context, Finding, ResumeDraft, SourceItems
 from jobagent.llm.base import (
     DataBlock,
@@ -46,7 +54,11 @@ MAX_LAYOUT_TRIES = 3
 ATTEMPTS = 2  # the first call plus one retry when the answer is unusable
 START_ENTRIES = 4
 ENTRIES_STEP = 1
-MAX_TOKENS = 8000
+MAX_TOKENS = 12000
+# Every item the person has (the best matches first) is offered, up to this many: a short database
+# needs all of it to fill a page, and a few thousand input tokens cost cents.
+MAX_ITEMS_SHOWN = 60
+LINES_PER_PAGE = 48  # about how many bullet lines fit on the page the template makes
 
 _OUT_OF_MONEY = (
     "stopped: this run used up the money reserved for it; "
@@ -63,7 +75,7 @@ Render = Callable[[ResumeContent], LayoutReport]
 
 
 class DraftBullet(BaseModel):
-    text: str = Field(min_length=1, max_length=400)
+    text: str = Field(min_length=1, max_length=MAX_BULLET_CHARS)
     source_item_ids: list[str] = Field(min_length=1, max_length=8)
 
 
@@ -71,13 +83,13 @@ class DraftEntry(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     organisation: str | None = Field(default=None, max_length=200)
     period: str | None = Field(default=None, max_length=60)
-    bullets: list[DraftBullet] = Field(max_length=10)
+    bullets: list[DraftBullet] = Field(max_length=MAX_BULLETS_PER_ENTRY)
 
 
 class DraftOutput(BaseModel):
     headline: str | None = Field(default=None, max_length=300)
-    skills: list[str] = Field(default_factory=list, max_length=40)
-    experience: list[DraftEntry] = Field(min_length=1, max_length=10)
+    skills: list[str] = Field(default_factory=list, max_length=MAX_SKILLS)
+    experience: list[DraftEntry] = Field(min_length=1, max_length=MAX_ENTRIES)
 
 
 # ---- what is handed in -----------------------------------------------------------------------
@@ -275,8 +287,17 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
         if deps.within_budget is not None and not deps.within_budget():
             return {"status": "failed", "failure": _OUT_OF_MONEY}
         items = state["items"]
-        shown_ids = state["ranked_ids"][: max(state["entries"] * 6, 12)]
+        shown_ids = state["ranked_ids"][:MAX_ITEMS_SHOWN]
         extra: list[str] = []  # what went wrong with an earlier try of this same draft
+
+        def previous() -> list[Any]:
+            """The draft being revised: feedback such as "add 11 lines" means nothing to a model
+            that cannot see what is on the page now."""
+            content = state.get("content")
+            if not content or not (state.get("feedback") or extra):
+                return []
+            shown = {k: content.get(k) for k in ("headline", "skills", "experience")}
+            return [DataBlock("previous_draft", json.dumps(shown, ensure_ascii=False))]
 
         def blocks() -> list[Any]:
             return [
@@ -289,6 +310,7 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                         ensure_ascii=False,
                     ),
                 ),
+                *previous(),
                 DataBlock(
                     "plan",
                     json.dumps(
@@ -309,11 +331,14 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
                     blocks(),
                     DraftOutput,
                     model=deps.model,
-                    effort=deps.effort,
+                    # changing a draft that is already on the page needs little thinking: measured,
+                    # a medium-effort revision spent all of an 8,000-token limit on counting lines
+                    effort="low" if state.get("content") else deps.effort,
                     max_tokens=deps.max_tokens,
                 )
             except LLMResponseError as exc:
                 problem = f"the model's answer did not fit the format ({exc})"
+                extra.append(problem[:400])  # the model is told what was wrong
                 continue
             except LLMRefusalError:
                 return {"status": "failed", "failure": "the model declined to write the resume"}
@@ -412,10 +437,27 @@ def build_resume_graph(deps: ResumeDeps, checkpointer: Any = None):
             )
         elif layout.get("too_empty"):
             entries = min(6, entries + ENTRIES_STEP)
+            missing = max(1, round(layout.get("foot_whitespace", 0.15) * LINES_PER_PAGE))
+            cited = {
+                i
+                for e in (state["content"] or {}).get("experience", [])
+                for b in e["bullets"]
+                for i in b["source_item_ids"]
+            }
+            unused = [
+                i
+                for i in state["ranked_ids"]
+                if i not in cited and state["items"][i]["kind"] in ("achievement", "project")
+            ][:20]
+            empty = f"{layout.get('foot_whitespace', 0):.0%}"
             feedback.append(
-                "The page is mostly empty. Write more entries or more bullets from the items, "
-                "without adding anything the items do not say."
+                f"The page is {empty} empty at the bottom: add about {missing} more lines. "
+                "Use more of the items (each item can give a fuller bullet of one and a half "
+                "lines), more bullets per entry, or more entries, without adding anything the "
+                "items do not say."
             )
+            if unused:
+                feedback.append("Items you have not used yet: " + ", ".join(unused) + ".")
         if layout.get("missing_glyphs"):
             feedback.append(
                 f"These characters cannot be printed: {layout['missing_glyphs']}. Do not use them."

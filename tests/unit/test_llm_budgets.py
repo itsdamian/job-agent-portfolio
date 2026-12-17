@@ -10,14 +10,16 @@ Token use differs between model families, so the measurements are kept per famil
 limit has to hold for the family of the model it runs on by default, and for every other family
 that has numbers (so switching a model with one environment variable stays safe).
 
-PROVISIONAL: the main model's default is now Sonnet, whose numbers have not been measured yet.
-They are copies of the Opus measurements and listed in PROVISIONAL; task P5b-1 measures them on
-the real flow and empties that set.
+Sonnet and Opus were measured on the whole flow in task P5b (2026-12-15: five demo JDs, the demo
+experience, real answers from the API; see specs/portfolio-fork-ready/progress.md). A first run of
+the resume draft with an 8,000-token limit was cut off at exactly 8,000 output tokens: the model
+had spent them thinking about line counts, which is why revisions now run at low effort.
 """
 
 import pytest
 
-from jobagent.agents import claim, fit, parse, screen
+from jobagent.agents import claim, fit, parse, resume, screen
+from jobagent.core.resume import MAX_BULLETS_PER_ENTRY, MAX_ENTRIES
 from jobagent.ingest.parsers import fallback
 from jobagent.settings import LLMSettings
 
@@ -26,6 +28,14 @@ SITES = {
     "parse_jd": ("low", parse.MAX_TOKENS, parse.MAX_REQUIREMENTS, 2.0, "main"),
     "fit_judge": ("medium", fit.JUDGE_MAX_TOKENS, parse.MAX_REQUIREMENTS, 2.0, "main"),
     "fit_summary": ("medium", fit.SUMMARY_MAX_TOKENS, 1, 5.0, "main"),
+    # the largest draft the schema allows: every entry full of bullets
+    "resume_draft": (
+        "medium",
+        resume.MAX_TOKENS,
+        MAX_ENTRIES * MAX_BULLETS_PER_ENTRY,
+        2.0,
+        "main",
+    ),
     "alert_fallback": ("low", fallback.MAX_TOKENS, fallback.MAX_JOBS, 1.5, "small"),
     "claim_judge": (
         "low",
@@ -45,6 +55,8 @@ OPUS = {
     "fit_judge": 130,
     # medium effort: 300-350 tokens for a summary
     "fit_summary": 350,
+    # medium effort: 2,173-2,242 tokens for 18-21 bullets, thinking included (about 110 each)
+    "resume_draft": 120,
 }
 HAIKU = {
     # low effort: 25 jobs took 3,460 tokens and 50 jobs 6,900 (long tracking links)
@@ -57,10 +69,17 @@ HAIKU = {
 PER_UNIT = {
     "opus": OPUS,
     "haiku": HAIKU,
-    # PROVISIONAL (see the module docstring): Opus's numbers until P5b-1 measures Sonnet.
-    "sonnet": dict(OPUS),
+    "sonnet": {
+        # low effort: 582-623 tokens for 6-11 requirements
+        "parse_jd": 62,
+        # medium effort: 926-1,018 tokens for 10 requirements
+        "fit_judge": 105,
+        # medium effort: 300-356 tokens
+        "fit_summary": 360,
+        # medium effort: 1,187-2,203 tokens for 14-21 bullets; low effort for revisions
+        "resume_draft": 120,
+    },
 }
-PROVISIONAL = {("sonnet", site) for site in OPUS}
 
 
 def family(model: str) -> str:
@@ -98,14 +117,9 @@ def test_the_default_models_are_the_ones_the_numbers_were_made_for():
     assert default_family("main") == "sonnet" and default_family("small") == "haiku"
 
 
-def test_unmeasured_numbers_are_listed_so_they_cannot_pass_as_measured():
-    # Task P5b-1 measures Sonnet on the real flow and then empties PROVISIONAL.
-    assert PROVISIONAL == {
-        ("sonnet", "parse_jd"),
-        ("sonnet", "fit_judge"),
-        ("sonnet", "fit_summary"),
-    }
-    assert all(PER_UNIT[fam][site] == OPUS[site] for fam, site in PROVISIONAL)
+def test_sonnet_has_its_own_measurements_not_copies_of_opus():
+    assert set(PER_UNIT["sonnet"]) == set(OPUS)
+    assert PER_UNIT["sonnet"] != OPUS
 
 
 def test_the_small_tasks_do_not_think_before_answering():

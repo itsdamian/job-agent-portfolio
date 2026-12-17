@@ -18,6 +18,9 @@ For every bullet:
    which technology, which number, which scope or size, which role or leadership, which result,
    whether it is finished). Keep every statement short and close to the bullet's own words.
    Every number and every technology named in the bullet must appear in some statement.
+   Write each statement in the same language as the bullet and reuse the bullet's own words (a
+   Chinese bullet gets Chinese statements, an English bullet English ones). Only the reason may be
+   in English.
 2. Judge each statement with verdict YES or NO.
    - YES only if the sources say the same thing, at the same scope: same action, same scale,
      same degree of responsibility. A wider scope, a bigger number, more ownership, a finished

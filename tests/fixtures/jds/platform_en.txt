@@ -1,0 +1,22 @@
+Platform Engineer - Developer Experience
+Harbor Cloud Services (fictional company), Taipei or hybrid
+
+About the role
+You will build the internal platform that product teams use to ship services safely and quickly.
+
+What you will do
+- Run and improve our Kubernetes clusters and the CI/CD pipelines on top of them.
+- Manage infrastructure as code with Terraform and review changes from other teams.
+- Build observability: metrics, logs, traces and useful alerts.
+- Be part of the on-call rotation and help write blameless post-mortems.
+
+Requirements
+- 4+ years of experience in platform, DevOps or backend engineering.
+- Hands-on Kubernetes in production.
+- Experience with Terraform or a similar infrastructure-as-code tool.
+- Strong scripting in Python or Go.
+- Experience with GitHub Actions or another CI system.
+
+Nice to have
+- Experience with Kafka or other message queues.
+- Security scanning in CI.
