@@ -323,24 +323,34 @@ def test_edit_over_budget_is_refused_before_any_model_call(db_url, engine, tmp_p
     assert flow.calls == calls
 
 
-def test_edit_and_rewrite_need_confirmation_after_the_threshold(db_url, engine, tmp_path):
+def test_the_confirmation_counts_postings_so_more_work_on_a_counted_one_is_not_a_new_run(
+    db_url, engine, tmp_path
+):
     llm = LLMSettings(
         main_model="claude-sonnet-5-5", judge_model="gpt-5-judge", prepare_confirm_after=1,
         anthropic_api_key="sk-ant-test-key-0123456789", openai_api_key="sk-test-0123456789",
     )  # fmt: skip
     client = make_client(db_url, engine, tmp_path, llm=llm)
-    pid = add_posting(engine)
-    prepare(client, pid, json={"jd_text": JD_EN})  # run number 1
+    pid, other = add_posting(engine), add_posting(engine, title="Another")
+    prepare(client, pid, json={"jd_text": JD_EN})  # posting number 1 today
     rid = client.get(f"/api/jobs/{pid}/prepare").json()["resume_version_id"]
     content = client.get(f"/api/jobs/{pid}/resume/{rid}").json()["content"]
-    for path, body in (("edit", {"content": content}), ("rewrite", {"note": "x"})):
-        gated = client.post(f"/api/jobs/{pid}/resume/{rid}/{path}", json=body)
-        assert gated.status_code == 409 and gated.json()["error"]["code"] == "needs_confirmation"
-    assert reservations(engine) == 0
-    again = client.post(
-        f"/api/jobs/{pid}/resume/{rid}/rewrite", json={"note": "x"}, params={"confirm": "true"}
+
+    # an edit and a rewrite of the posting already counted today are not a second run: no gate
+    assert (
+        client.post(f"/api/jobs/{pid}/resume/{rid}/edit", json={"content": content}).status_code
+        == 200
     )
-    assert again.status_code == 200 and reservations(engine) == 0  # released after the rewrite
+    assert (
+        client.post(f"/api/jobs/{pid}/resume/{rid}/rewrite", json={"note": "x"}).status_code == 200
+    )
+    assert reservations(engine) == 0  # and every reservation was released
+    # a different posting is the second one today, so it asks
+    gated = prepare(client, other, json={"jd_text": JD_EN})
+    assert gated.status_code == 409 and gated.json()["error"]["code"] == "needs_confirmation"
+    forecast = client.get(f"/api/jobs/{other}/prepare/estimate").json()
+    assert forecast["outcome"] == "needs_confirmation" and forecast["run_number"] == 2
+    assert client.get(f"/api/jobs/{pid}/prepare/estimate").json()["outcome"] == "ok"
 
 
 def test_a_refused_rewrite_of_an_approved_resume_reserves_nothing(client, engine):

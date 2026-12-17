@@ -29,12 +29,40 @@ def open_reserved(conn: Connection, since: datetime) -> Decimal:
 
 
 def started_between(conn: Connection, since: datetime, until: datetime) -> int:
-    """Runs that were allowed to start in [since, until), finished or not."""
+    """Postings prepared in [since, until), finished or not. A posting counts once however many
+    reservations it made (parse, assess, draft, an edit, a rewrite are one job to the person); a
+    reservation that lost its posting counts by itself."""
     return conn.execute(
-        select(func.count())
+        select(
+            func.count(
+                func.distinct(
+                    func.coalesce(budget_reservation.c.posting_id, -budget_reservation.c.id)
+                )
+            )
+        )
         .select_from(budget_reservation)
         .where(budget_reservation.c.at >= since, budget_reservation.c.at < until)
     ).scalar_one()
+
+
+def posting_started_between(
+    conn: Connection, posting_id: int | None, since: datetime, until: datetime
+) -> bool:
+    """Whether this posting already has a reservation in [since, until)."""
+    if posting_id is None:
+        return False
+    return (
+        conn.execute(
+            select(budget_reservation.c.id)
+            .where(
+                budget_reservation.c.posting_id == posting_id,
+                budget_reservation.c.at >= since,
+                budget_reservation.c.at < until,
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
 
 
 def reserve(

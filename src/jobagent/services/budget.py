@@ -117,7 +117,10 @@ def reserve(
         usage = _usage(conn, llm, now, timezone)
         if usage.spent_usd + usage.reserved_usd + estimate_usd > usage.budget_usd:
             return Decision("over_budget", estimate_usd, usage)
-        if usage.runs_started >= usage.confirm_after and not confirm:
+        counted = budget_repo.posting_started_between(
+            conn, posting_id, usage.day_start, usage.day_end
+        )  # more work on a posting already counted today is not a new run
+        if usage.runs_started >= usage.confirm_after and not confirm and not counted:
             return Decision("needs_confirmation", estimate_usd, usage)
         reservation_id = budget_repo.reserve(
             conn, amount_usd=estimate_usd, posting_id=posting_id, confirmed=confirm, at=now
@@ -132,13 +135,18 @@ def check(
     estimate_usd: Decimal,
     now: datetime,
     timezone: str,
+    posting_id: int | None = None,
 ) -> tuple[Outcome, Usage]:
     """What ``reserve`` would answer for an unconfirmed run right now, without reserving anything
     (a read: it takes no lock and writes no row, so it is only a forecast)."""
-    usage = usage_today(engine, llm, now=now, timezone=timezone)
+    with engine.connect() as conn:
+        usage = _usage(conn, llm, now, timezone)
+        counted = budget_repo.posting_started_between(
+            conn, posting_id, usage.day_start, usage.day_end
+        )
     if usage.spent_usd + usage.reserved_usd + estimate_usd > usage.budget_usd:
         return "over_budget", usage
-    if usage.runs_started >= usage.confirm_after:
+    if usage.runs_started >= usage.confirm_after and not counted:
         return "needs_confirmation", usage
     return "ok", usage
 

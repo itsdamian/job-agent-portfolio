@@ -282,3 +282,30 @@ def _job(row, items: dict[str, MatchedItem]) -> Job:
         row.jd_parse_status,
         screening,
     )
+
+
+def create_manual_posting(engine: Engine, *, company: str, title: str) -> tuple[int, bool]:
+    """A posting typed in by a person (not from an alert email), already a candidate. Returns its id
+    and whether it was new: the same company and title again gives the posting that exists."""
+    from jobagent.core.dedupe import dedupe_key
+
+    company, title = " ".join(company.split()), " ".join(title.split())
+    if not company or not title:
+        raise ValueError("company and title must not be empty")
+    if len(company) > 200 or len(title) > 200:
+        raise ValueError("company and title are at most 200 characters")
+    key = dedupe_key(company, title) or f"{company}|{title}".casefold()
+    with engine.begin() as conn:
+        existing = conn.execute(
+            text("SELECT id FROM job_posting WHERE dedupe_key = :k ORDER BY id LIMIT 1"), {"k": key}
+        ).scalar()
+        if existing is not None:
+            return int(existing), False
+        new = conn.execute(
+            text(
+                "INSERT INTO job_posting (source, company, title, dedupe_key, triage_status) "
+                "VALUES ('manual', :c, :t, :k, 'shortlisted') RETURNING id"
+            ),
+            {"c": company, "t": title, "k": key},
+        ).scalar_one()
+    return int(new), True

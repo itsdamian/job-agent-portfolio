@@ -24,6 +24,7 @@ HEAVY = (
     "openai",
     "jieba",
     "langgraph",
+    "mcp",
 )
 
 

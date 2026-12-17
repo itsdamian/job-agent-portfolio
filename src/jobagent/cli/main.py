@@ -34,6 +34,25 @@ preference_app = typer.Typer(help="Job-search preferences (job_preference).", no
 app.add_typer(preference_app, name="preference")
 gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
 app.add_typer(gmail_app, name="gmail")
+
+
+@app.command("mcp")
+def mcp_command() -> None:
+    """Run the MCP server on standard input and output (for Claude Code, Claude Desktop).
+
+    It opens no network port: the client starts this process and talks to it over stdio.
+    """
+    try:
+        load_settings()
+        load_llm_settings()
+    except SettingsError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    from jobagent.mcp.server import serve
+
+    serve()
+
+
 resume_app = typer.Typer(help="Tailored one-page resumes.", no_args_is_help=True)
 app.add_typer(resume_app, name="resume")
 

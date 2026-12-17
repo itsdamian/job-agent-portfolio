@@ -304,3 +304,22 @@ def test_check_forecasts_reserve_without_writing(engine):
     with engine.connect() as conn:
         count = conn.execute(text("SELECT count(*) FROM budget_reservation")).scalar_one()
     assert count == 1
+
+
+def test_one_posting_counts_once_however_many_reservations_it_makes(engine):
+    with engine.begin() as conn:
+        pid = conn.execute(
+            text(
+                "INSERT INTO job_posting (source, company, title, dedupe_key) "
+                "VALUES ('manual', 'A', 'B', 'a|b') RETURNING id"
+            )
+        ).scalar_one()
+    settings = llm("5", confirm_after=1)
+    assert try_reserve(engine, settings, "0.1", posting_id=pid).outcome == "ok"
+    # the posting is counted: its next reservation (an edit, a rewrite) is not a second run
+    assert try_reserve(engine, settings, "0.1", posting_id=pid).outcome == "ok"
+    assert budget.usage_today(engine, settings, now=NOW, timezone="UTC").runs_started == 1
+    # another posting, and a reservation without one, each are runs of their own
+    assert try_reserve(engine, settings, "0.1").outcome == "needs_confirmation"
+    assert try_reserve(engine, settings, "0.1", confirm=True).outcome == "ok"
+    assert budget.usage_today(engine, settings, now=NOW, timezone="UTC").runs_started == 2

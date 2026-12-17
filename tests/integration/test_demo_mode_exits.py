@@ -182,6 +182,31 @@ def test_screening_in_demo_mode_ignores_a_request_for_private_items(db_url, engi
 # --- exit 3: MCP -------------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason="MCP server arrives in P8; task P8-5 enables this test")
-def test_mcp_tools_never_return_private_items_in_demo_mode():
-    raise AssertionError("replace with the real MCP client check in P8-5")
+def test_mcp_tools_never_return_private_items_in_demo_mode(db_url, engine, tmp_path):
+    import asyncio
+
+    from mcp.client import Client
+
+    from jobagent.mcp.server import build_server
+    from jobagent.mcp.tools import McpDeps
+
+    def server(demo: bool):
+        return build_server(
+            McpDeps(
+                settings=Settings(database_url=db_url, demo_mode=demo, data_dir=tmp_path),
+                llm_settings=LLMSettings(),
+                provider=None,  # type: ignore[arg-type]  # search_experience never calls a model
+                library=PromptLibrary(REPO / "prompts"),
+                get_embedder=lambda: FakeEmbedder(),
+                engine=engine,
+                run_ingest=lambda: None,
+            )
+        )
+
+    async def search(demo: bool) -> str:
+        async with Client(server(demo)) as client:
+            result = await client.call_tool("search_experience", {"query": PRIVATE_QUERY, "k": 20})
+            return json.dumps(result.structured_content)
+
+    assert PRIVATE_ID in asyncio.run(search(False))  # the item is there to be found
+    assert PRIVATE_ID not in asyncio.run(search(True))  # and demo mode keeps it in

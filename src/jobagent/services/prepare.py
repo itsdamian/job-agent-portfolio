@@ -186,8 +186,9 @@ def forecast(
     chosen = tuple(s for s in budget.FLOW_STEPS if s.name in names)
     estimate_usd = estimate_names(llm, names)
     outcome, usage = budget.check(
-        engine, llm, estimate_usd=estimate_usd, now=now, timezone=settings.timezone
-    )
+        engine, llm, estimate_usd=estimate_usd, now=now, timezone=settings.timezone,
+        posting_id=posting_id,
+    )  # fmt: skip
     return Forecast(tuple(todo), estimate_usd, budget.estimate_tokens(chosen), outcome, usage)
 
 
@@ -421,7 +422,7 @@ def rewrite(
     """A rewrite spends tokens like a draft, so it goes through the same budget check and cannot
     spend more than was reserved. The request waits for the model."""
     resume_service.assert_draft_of(engine, resume_id, posting_id)  # refuse before reserving
-    names = _BUDGET_NAMES_RESUME
+    names = RESUME_ONLY
     with reserved(settings, llm, engine, posting_id, names, confirm=confirm, now=now) as limit:
         return resume_service.act_on_resume(
             settings, llm, provider, library, engine, resume_id, action="rewrite", note=note,
@@ -451,4 +452,4 @@ def edit(
         )  # fmt: skip
 
 
-_BUDGET_NAMES_RESUME = {n for n in _BUDGET_STEPS["resume"]}
+RESUME_ONLY = {n for n in _BUDGET_STEPS["resume"]}
