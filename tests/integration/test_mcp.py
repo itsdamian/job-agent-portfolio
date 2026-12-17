@@ -373,3 +373,346 @@ def make_url_port(url: str) -> int:
     from sqlalchemy.engine import make_url
 
     return int(make_url(url).port)
+
+
+# ---- found by the independent verification ------------------------------------------------
+
+
+def count(engine, table):
+    with engine.connect() as conn:
+        return conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+
+
+def posting_row(engine, pid):
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT triage_status, jd_text FROM job_posting WHERE id = :i"), {"i": pid}
+        ).one()
+
+
+def test_parse_job_never_replaces_a_different_job_description_without_being_told(
+    db_url, engine, tmp_path
+):
+    server = make(db_url, engine, tmp_path, demo=True)
+    first = call(server, "parse_job", jd_text=JD_EN, company="Initech", title="Dup Role")
+    pid = first["posting_id"]
+    other = "A completely different job description for another role entirely."
+    refused = call(server, "parse_job", jd_text=other, company="initech inc", title="Dup Role")
+    assert refused.startswith("ERROR") and "replace_jd=true" in refused
+    assert posting_row(engine, pid).jd_text.strip() == JD_EN.strip()  # untouched
+    replaced = call(
+        server, "parse_job", jd_text=other, company="Initech", title="Dup Role", replace_jd=True
+    )
+    assert replaced["posting_id"] == pid
+    assert posting_row(engine, pid).jd_text.strip() == other
+
+
+def test_parse_job_follows_the_web_flows_candidate_rule(db_url, engine, tmp_path):
+    server = make(db_url, engine, tmp_path, demo=True)
+    dismissed = add_posting(engine, title="Dismissed", triage="dismissed")
+    assert call(server, "parse_job", jd_text=JD_EN, posting_id=dismissed).startswith("ERROR")
+    assert posting_row(engine, dismissed).jd_text is None  # nothing was written
+    fresh = add_posting(engine, title="Fresh", triage="new")
+    assert call(server, "parse_job", jd_text=JD_EN, posting_id=fresh)["parse_status"] == "parsed"
+    assert posting_row(engine, fresh).triage_status == "shortlisted"  # choosing it makes it one
+
+
+def test_a_refused_parse_job_leaves_no_empty_posting_behind(db_url, engine, tmp_path):
+    llm = LLM.model_copy(update={"prepare_confirm_after": 0})  # every new posting needs a yes
+    server = make(db_url, engine, tmp_path, llm=llm)
+    before = count(engine, "job_posting")
+    for n in range(3):
+        refused = call(server, "parse_job", jd_text=JD_EN, company=f"Ghost {n}", title="Role")
+        assert refused.startswith("ERROR") and "confirm=true" in refused
+    assert count(engine, "job_posting") == before
+    assert count(engine, "budget_reservation") == 0
+
+
+def test_steps_that_cannot_run_are_refused_before_any_money_is_set_aside(db_url, engine, tmp_path):
+    flow = Flow()
+    server = make(db_url, engine, tmp_path, flow=flow)
+    not_candidate = add_posting(engine, title="New one", triage="new")
+    unparsed = add_posting(engine, title="Unparsed", triage="shortlisted")
+    for name, pid in (("evaluate_fit", not_candidate), ("generate_resume", not_candidate),
+                      ("evaluate_fit", unparsed), ("generate_resume", unparsed)):  # fmt: skip
+        assert call(server, name, posting_id=pid).startswith("ERROR"), (name, pid)
+    assert count(engine, "budget_reservation") == 0 and flow.calls == 0
+
+
+def test_evaluate_fit_goes_through_the_budget_and_does_not_call_the_model_when_refused(
+    db_url, engine, tmp_path
+):
+    flow = Flow()
+    tiny = LLM.model_copy(update={"daily_llm_budget_usd": Decimal("0.0001")})
+    server = make(db_url, engine, tmp_path, flow=flow)
+    pid = call(server, "parse_job", jd_text=JD_EN, company="Initech", title="Budgeted")[
+        "posting_id"
+    ]
+    calls_before = flow.calls
+    poor = make(db_url, engine, tmp_path, flow=flow, llm=tiny)
+    refused = call(poor, "evaluate_fit", posting_id=pid)
+    assert refused.startswith("ERROR") and "budget" in refused and flow.calls == calls_before
+
+
+def test_generate_resume_runs_under_the_reserved_spend_limit(db_url, engine, tmp_path, monkeypatch):
+    from jobagent.services import resume as resume_service
+
+    pid = add_posting(engine, title="Limited")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+                "recruiter_summary, career_window, recent_years, total_years, model, "
+                "prompt_version, used_private) VALUES (:p, 70, 'apply', 's', 'recent_only', 2, 5, "
+                "'m', 'v', false)"
+            ),
+            {"p": pid},
+        )
+    seen = {}
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        raise resume_service.ResumeError("stopped for the test")
+
+    monkeypatch.setattr(resume_service, "generate_resume", spy)
+    out = call(make(db_url, engine, tmp_path), "generate_resume", posting_id=pid)
+    assert "stopped for the test" in out
+    assert seen["spend_limit"] is not None and seen["spend_limit"] > 0
+    with engine.connect() as conn:  # and the reservation was given back
+        assert (
+            conn.execute(
+                text("SELECT count(*) FROM budget_reservation WHERE released_at IS NULL")
+            ).scalar_one()
+            == 0
+        )
+
+
+def test_approving_a_draft_that_cannot_be_approved_is_an_error_not_a_success(
+    db_url, engine, tmp_path, monkeypatch
+):
+    from jobagent.core.resume import ResumeContent
+    from jobagent.services import resume as resume_service
+
+    blocked = resume_service.ResumeRun(
+        resume_id=1, posting_id=1, status="awaiting_approval", content=None,
+        findings=({"validator": "numbers_grounded", "bullet_index": 0, "level": "block",
+                   "message": "the number 99 is not in the sources"},),
+        layout=None, can_approve=False, failure=None,
+        notice="this version cannot be approved yet: numbers_grounded", cost_usd=Decimal("0"),
+    )  # fmt: skip
+    assert ResumeContent  # (the type the run would carry)
+    monkeypatch.setattr(resume_service, "act_on_resume", lambda *a, **k: blocked)
+    out = call(make(db_url, engine, tmp_path), "approve_resume", resume_id=1)
+    assert out.startswith("ERROR") and "cannot be approved yet" in out
+
+
+def test_only_one_import_runs_at_a_time_and_an_exhausted_day_stops_it(db_url, engine, tmp_path):
+    import threading
+    import time
+
+    started, release = threading.Event(), threading.Event()
+    results = []
+
+    def slow():
+        started.set()
+        release.wait(5)
+        return SimpleNamespace(
+            ingest=SimpleNamespace(
+                status="success", emails_processed=0, new_jobs=0, duplicate_jobs=0
+            ),
+            screening=None, screening_error=None,
+        )  # fmt: skip
+
+    server = make(db_url, engine, tmp_path, run_ingest=slow)
+    worker = threading.Thread(target=lambda: results.append(call(server, "ingest_job_alerts")))
+    worker.start()
+    assert started.wait(5)
+    second = call(server, "ingest_job_alerts")
+    release.set()
+    worker.join(5)
+    assert second.startswith("ERROR") and "already running" in second
+    assert results and results[0]["status"] == "success"
+    time.sleep(0)
+
+    with engine.begin() as conn:  # today's money is all spent
+        conn.execute(
+            text(
+                "INSERT INTO llm_call (at, purpose, model, input_tokens, output_tokens, cost_usd, "
+                "status) VALUES (:at, 'x', 'm', 1, 1, 99, 'ok')"
+            ),
+            {"at": NOW},
+        )
+    ran = []
+    broke = call(
+        make(db_url, engine, tmp_path, run_ingest=lambda: ran.append(1)), "ingest_job_alerts"
+    )
+    assert broke.startswith("ERROR") and "budget" in broke and ran == []
+
+
+def test_a_failed_import_says_why_in_safe_words(db_url, engine, tmp_path):
+    from jobagent.services.daily import SAFE_ERRORS
+
+    safe_error = SAFE_ERRORS[0]("the Gmail token was revoked; run `jobagent gmail auth` again")
+
+    def fail():
+        raise safe_error
+
+    out = call(make(db_url, engine, tmp_path, run_ingest=fail), "ingest_job_alerts")
+    assert out.endswith(
+        "the import failed: the Gmail token was revoked; run `jobagent gmail auth` again"
+    )
+
+
+def test_a_value_the_database_refuses_is_not_called_a_database_outage(db_url, engine, tmp_path):
+    server = make(db_url, engine, tmp_path)
+    for name, args in (
+        ("approve_resume", {"resume_id": 2**70}),
+        ("parse_job", {"jd_text": JD_EN, "company": "Nul\x00l", "title": "Role"}),
+    ):
+        out = call(server, name, **args)
+        assert out.startswith("ERROR") and "not available" not in out, (name, out)
+
+
+def test_every_description_lists_what_the_tool_really_writes(db_url, engine, tmp_path):
+    tools = tools_of(make(db_url, engine, tmp_path))
+    for name in ("parse_job", "evaluate_fit", "generate_resume"):
+        assert "budget_reservation" in tools[name].description, name
+        assert "llm_call" in tools[name].description, name
+    assert "job_requirement" in tools["parse_job"].description
+    assert "replace_jd" in tools["parse_job"].description
+    assert "requirement_match" in tools["evaluate_fit"].description
+    assert "checkpoint" in tools["generate_resume"].description
+    assert "IRREVERSIBLE" in tools["approve_resume"].description
+    assert "snapshots folder" in tools["approve_resume"].description
+    assert "llm_call" in tools["ingest_job_alerts"].description
+    assert "clears the date" in tools["log_application"].description
+
+
+def test_annotations_say_which_tools_may_be_repeated_and_which_reach_outside(
+    db_url, engine, tmp_path
+):
+    tools = tools_of(make(db_url, engine, tmp_path))
+    assert tools["log_application"].annotations.idempotent_hint is True
+    for name in NINE - {"log_application"} - READS:
+        assert tools[name].annotations.idempotent_hint is False, name
+    for name in READS:
+        assert tools[name].annotations.open_world_hint is False, name
+    for name in ("parse_job", "evaluate_fit", "generate_resume", "ingest_job_alerts"):
+        assert tools[name].annotations.open_world_hint is True, name
+
+
+def test_the_three_read_tools_write_nothing_at_all(db_url, engine, tmp_path):
+    add_posting(engine, title="Shown", score=80)
+    tables = ("job_posting", "job_screening", "llm_call", "budget_reservation", "fit_assessment",
+              "resume_version", "application", "ingest_run", "experience_item")  # fmt: skip
+    server = make(db_url, engine, tmp_path)
+    before = {t: count(engine, t) for t in tables}
+    call(server, "search_experience", query="python api", k=5)
+    call(server, "list_daily_jobs", days=30, include_filtered=True)
+    call(server, "gap_report")
+    assert {t: count(engine, t) for t in tables} == before
+
+
+def test_list_daily_jobs_hides_the_filtered_ones_unless_asked(db_url, engine, tmp_path):
+    shown = add_posting(engine, title="Passes", score=70)
+    hidden = add_posting(engine, title="Filtered", score=95)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE job_screening SET hard_filter_passed = false WHERE posting_id = :p"),
+            {"p": hidden},
+        )
+    server = make(db_url, engine, tmp_path)
+    plain = call(server, "list_daily_jobs", days=30)
+    assert [j["id"] for j in plain["jobs"]] == [shown] and plain["hidden_by_filters"] == 1
+    everything = call(server, "list_daily_jobs", days=30, include_filtered=True)
+    assert {j["id"] for j in everything["jobs"]} == {shown, hidden}
+
+
+def test_manual_postings_are_created_once_even_when_asked_at_the_same_time(db_url, engine):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from jobagent.services import jobs
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(
+            pool.map(
+                lambda _: jobs.create_manual_posting(engine, company="Racer", title="Role"),
+                range(8),
+            )
+        )
+    assert len({pid for pid, _ in results}) == 1
+    assert sum(created for _, created in results) == 1
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT triage_status, source FROM job_posting WHERE id = :i"),
+            {"i": results[0][0]},
+        ).one()
+    assert tuple(row) == ("shortlisted", "manual")
+
+
+def test_the_gap_report_uses_the_newest_assessment_and_respects_private_use(
+    db_url, engine, tmp_path
+):
+    pid = add_posting(engine, title="Assessed")
+
+    def assessment(used_private, verdicts):
+        with engine.begin() as conn:
+            aid = conn.execute(
+                text(
+                    "INSERT INTO fit_assessment (posting_id, overall_score, recommendation, "
+                    "recruiter_summary, career_window, recent_years, total_years, model, "
+                    "prompt_version, used_private) VALUES (:p, 70, 'apply', 's', 'recent_only', "
+                    "2, 5, 'm', 'v', :u) RETURNING id"
+                ),
+                {"p": pid, "u": used_private},
+            ).scalar_one()
+            for req, verdict in verdicts.items():
+                rid = conn.execute(
+                    text(
+                        "INSERT INTO job_requirement "
+                        "(posting_id, text, source_span, type, category) "
+                        "VALUES (:p, :t, :t, 'hard', 'language') RETURNING id"
+                    ),
+                    {"p": pid, "t": req},
+                ).scalar_one()
+                conn.execute(
+                    text(
+                        "INSERT INTO requirement_match (assessment_id, requirement_id, verdict, "
+                        "evidence_item_ids, reason) VALUES (:a, :r, :v, :e, 'r')"
+                    ),
+                    {"a": aid, "r": rid, "v": verdict, "e": [] if verdict == "gap" else ["x-y"]},
+                )
+
+    assessment(False, {"OldGap": "gap"})  # an older assessment: it must not count
+    assessment(False, {"NewGap": "gap", "Fine": "met"})
+    normal = call(make(db_url, engine, tmp_path), "gap_report")
+    assert [g["requirement"] for g in normal["top_gaps"]] == ["NewGap"]
+    assert normal["verdicts"] == {"met": 1, "partial": 0, "gap": 1}
+
+    assessment(True, {"PrivateGap": "gap"})  # the newest one was made with private items in view
+    demo = call(make(db_url, engine, tmp_path, demo=True), "gap_report")
+    assert demo["assessed_postings"] == 0 and demo["top_gaps"] == []  # left out entirely
+    assert "PrivateGap" not in json.dumps(demo)
+    seen = call(make(db_url, engine, tmp_path), "gap_report")
+    assert [g["requirement"] for g in seen["top_gaps"]] == ["PrivateGap"]
+
+
+def test_the_command_fails_with_a_short_message_and_no_password(tmp_path):
+    import subprocess
+
+    def start(**env):
+        base = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "JOBAGENT_DEMO_MODE": "true"}
+        return subprocess.run(
+            [sys.executable, "-c", "from jobagent.cli.main import app; app()", "mcp"],
+            input="", capture_output=True, text=True, timeout=60, env={**base, **env},
+        )  # fmt: skip
+
+    down = start(JOBAGENT_DATABASE_URL="postgresql://someone:SECRETPW@127.0.0.1:1/x")
+    bad = start(
+        JOBAGENT_DATABASE_URL="postgresql://u:pw@127.0.0.1:5432/x",
+        JOBAGENT_GMAIL_NEWER_THAN_DAYS="99",
+    )
+    for run in (down, bad):
+        assert run.returncode == 1 and run.stdout == ""
+        assert run.stderr.startswith("Error:") and "Traceback" not in run.stderr
+        assert "SECRETPW" not in run.stderr

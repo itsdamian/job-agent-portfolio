@@ -15,11 +15,17 @@ from datetime import UTC, datetime
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from sqlalchemy.exc import SQLAlchemyError
 
 from jobagent.mcp.tools import McpDeps, Tools
 from jobagent.services import daily, rules
 from jobagent.services.runtime import build_runtime
-from jobagent.settings import load_gmail_settings, load_llm_settings, load_settings
+from jobagent.settings import (
+    SettingsError,
+    load_gmail_settings,
+    load_llm_settings,
+    load_settings,
+)
 
 INSTRUCTIONS = (
     "Tools over a personal job-search database. Experience items are the only source of truth for "
@@ -61,8 +67,11 @@ def build_server(deps: McpDeps) -> MCPServer:
         name="parse_job",
         description=(
             "Parse a full job description into checked requirements and store it. WRITES: "
-            "job_posting (the posting and its jd text) and job_requirement. Pass posting_id for "
-            "an existing posting, or company and title to create one. SPENDS model tokens."
+            "job_posting (creates the posting from company and title if needed, marks it a "
+            "candidate, stores the jd text), job_requirement (replaces the posting's requirements "
+            "and its earlier assessments when the text changes), budget_reservation and llm_call "
+            "rows. A posting that already has a different job description is only replaced with "
+            "replace_jd=true; a dismissed posting is refused. SPENDS model tokens."
         ),
         annotations=_write(idempotent=False, open_world=True),
     )
@@ -71,8 +80,9 @@ def build_server(deps: McpDeps) -> MCPServer:
         name="evaluate_fit",
         description=(
             "Assess how well the experience fits a parsed posting and return the gap matrix "
-            "(per requirement: met, partial or gap, with evidence ids). WRITES: fit_assessment "
-            "and requirement_match. SPENDS model tokens. Run parse_job first."
+            "(per requirement: met, partial or gap, with evidence ids). WRITES: fit_assessment, "
+            "requirement_match, budget_reservation and llm_call rows. SPENDS model tokens. Run "
+            "parse_job first."
         ),
         annotations=_write(idempotent=False, open_world=True),
     )
@@ -82,7 +92,9 @@ def build_server(deps: McpDeps) -> MCPServer:
         description=(
             "Draft a one-page resume for an assessed posting and stop before approval: returns "
             "the bullets (each with its source item ids), the validation findings and whether it "
-            "can be approved. WRITES: resume_version (a draft). SPENDS model tokens."
+            "can be approved. WRITES: resume_version (a draft), the resume graph's checkpoint "
+            "tables (checkpoints, checkpoint_blobs, checkpoint_writes), budget_reservation and "
+            "llm_call rows. SPENDS model tokens. Needs evaluate_fit first."
         ),
         annotations=_write(idempotent=False, open_world=True),
     )
@@ -90,9 +102,11 @@ def build_server(deps: McpDeps) -> MCPServer:
         tools.approve_resume,
         name="approve_resume",
         description=(
-            "Approve a draft that passed every check: renders the PDF and DOCX and freezes them "
-            "as an immutable snapshot. WRITES: resume_version (becomes approved, cannot change "
-            "again) and the files in the snapshots folder. Ask the person first."
+            "IRREVERSIBLE. Approve a draft that passed every check: renders the PDF and DOCX and "
+            "freezes them as an immutable snapshot. WRITES: resume_version (becomes approved and "
+            "can never change or be deleted), the resume graph's checkpoint tables, and three "
+            "files in the snapshots folder. No model call. Ask the person first. Refused when the "
+            "draft has a blocking finding or does not fit the page."
         ),
         annotations=_write(idempotent=False),
     )
@@ -102,7 +116,9 @@ def build_server(deps: McpDeps) -> MCPServer:
         description=(
             "Record that a posting was applied to (or take it back), with the date, a note and "
             "the resume used. The AI score of that day is frozen with the record. WRITES: "
-            "application. The system never sends an application."
+            "application (status, applied_on, note, resume_version_id; going back to "
+            "'preparing' clears the date and the frozen score, and fields you leave out are "
+            "replaced by nothing). The system never sends an application."
         ),
         annotations=_write(idempotent=True),
     )
@@ -120,8 +136,10 @@ def build_server(deps: McpDeps) -> MCPServer:
         name="ingest_job_alerts",
         description=(
             "Import job-alert emails from Gmail now and screen the new postings. WRITES: "
-            "alert_email, job_posting, job_screening, ingest_run. Reads the person's Gmail "
-            "(needs the token) and may call the model for screening reasons."
+            "alert_email, job_posting, job_screening, ingest_run, llm_call (screening reasons use "
+            "the small model), and the raw email files under the data folder. Reads the person's "
+            "Gmail (needs the token). One import at a time; refused when today's model budget is "
+            "used up."
         ),
         annotations=_write(idempotent=False, open_world=True),
     )
@@ -163,8 +181,20 @@ def default_deps() -> McpDeps:
     )
 
 
+class StartupError(Exception):
+    """The server cannot start; the message is for the person and is safe to print."""
+
+
 def serve(make_deps: Callable[[], McpDeps] = default_deps) -> None:
     """Run the server on standard input and output until the client disconnects. Logs go to
-    standard error: standard output carries the protocol and nothing else may write to it."""
+    standard error: standard output carries the protocol and nothing else may write to it.
+    Raises ``StartupError`` (a short message, no traceback) when it cannot start."""
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
-    build_server(make_deps()).run(transport="stdio")
+    try:
+        deps = make_deps()
+    except SettingsError as exc:
+        raise StartupError(str(exc)) from None
+    except SQLAlchemyError as exc:
+        # the driver's text can hold the connection string: say only what kind of failure it was
+        raise StartupError(f"cannot reach the database ({type(exc).__name__})") from None
+    build_server(deps).run(transport="stdio")

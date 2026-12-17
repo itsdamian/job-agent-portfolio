@@ -48,9 +48,13 @@ def mcp_command() -> None:
     except SettingsError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    from jobagent.mcp.server import serve
+    from jobagent.mcp.server import StartupError, serve
 
-    serve()
+    try:
+        serve()
+    except StartupError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 resume_app = typer.Typer(help="Tailored one-page resumes.", no_args_is_help=True)

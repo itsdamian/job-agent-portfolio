@@ -10,6 +10,7 @@ Errors are turned into short messages by ``safe``: never a key, a path or a host
 
 import functools
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -19,10 +20,10 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 
 from jobagent.core.fit import AssessmentError
-from jobagent.services import applications, assess, gaps, jd, jobs, prepare
+from jobagent.services import applications, assess, budget, daily, gaps, jd, jobs, prepare, status
 from jobagent.services import experience as experience_service
 from jobagent.services import resume as resume_service
 from jobagent.services.runtime import (
@@ -85,6 +86,8 @@ def safe[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
             raise ToolError("the embedding service is not available") from None
         except PromptError:
             raise ToolError("a required prompt file is missing or unusable") from None
+        except (DataError, IntegrityError):
+            raise ToolError("the database refused the request: a value is not acceptable") from None
         except SQLAlchemyError:
             raise ToolError("the database is not available") from None
         except (
@@ -241,6 +244,7 @@ class Tools:
 
     def __init__(self, deps: McpDeps) -> None:
         self.d = deps
+        self._import_lock = threading.Lock()
 
     # -- reads -------------------------------------------------------------------------------
 
@@ -320,6 +324,10 @@ class Tools:
         posting_id: int | None = None,
         company: Annotated[str | None, Field(max_length=200)] = None,
         title: Annotated[str | None, Field(max_length=200)] = None,
+        replace_jd: Annotated[
+            bool,
+            Field(description="Allow replacing a different job description the posting has."),
+        ] = False,
         confirm: Confirm = False,
     ) -> ParsedJob:
         created = False
@@ -329,17 +337,33 @@ class Tools:
             posting_id, created = jobs.create_manual_posting(
                 self.d.engine, company=company, title=title
             )
-        else:
-            jobs.get_job(self.d.engine, posting_id)  # not found: a clear message
-        with prepare.reserved(
-            self.d.settings, self.d.llm_settings, self.d.engine, posting_id,
-            {"parse_jd"}, confirm=confirm, now=self.d.now(),
-        ):  # fmt: skip
-            result = jd.submit_jd(
-                self.d.settings, self.d.llm_settings, self.d.provider, self.d.library,
-                self.d.get_embedder(), posting_id, jd_text, as_of=self.d.as_of(),
-                assess=False, include_private=self.d.private_ok, engine=self.d.engine,
-            )  # fmt: skip
+        try:
+            state = jobs.posting_state(self.d.engine, posting_id)
+            if state.triage == "dismissed":
+                raise ToolError(
+                    "this posting was dismissed; put it back in the candidates in the web app first"
+                )
+            text_now = jd.clean_jd(jd_text)
+            if state.jd_text and jd.clean_jd(state.jd_text) != text_now and not replace_jd:
+                raise ToolError(
+                    "this posting already has a different job description; call again with "
+                    "replace_jd=true to replace it (its requirements and assessments are "
+                    "discarded with it)"
+                )
+            with prepare.reserved(
+                self.d.settings, self.d.llm_settings, self.d.engine, posting_id,
+                {"parse_jd"}, confirm=confirm, now=self.d.now(),
+            ):  # fmt: skip
+                jobs.make_candidate(self.d.engine, posting_id)
+                result = jd.submit_jd(
+                    self.d.settings, self.d.llm_settings, self.d.provider, self.d.library,
+                    self.d.get_embedder(), posting_id, jd_text, as_of=self.d.as_of(),
+                    assess=False, include_private=self.d.private_ok, engine=self.d.engine,
+                )  # fmt: skip
+        except BaseException:
+            if created:  # a refused request leaves no empty posting behind
+                jobs.discard_new_manual_posting(self.d.engine, posting_id)
+            raise
         return ParsedJob(
             posting_id=posting_id,
             created=created,
@@ -359,7 +383,15 @@ class Tools:
 
     @safe
     def evaluate_fit(self, posting_id: int, confirm: Confirm = False) -> FitOut:
-        jobs.get_job(self.d.engine, posting_id)
+        state = jobs.posting_state(self.d.engine, posting_id)
+        # refused before any money is set aside, like the web flow does
+        if state.triage != "shortlisted":
+            raise ToolError("add the posting to the candidates first (parse_job does that)")
+        if state.parse_status != "parsed":
+            raise ToolError(
+                f"the job description is {state.parse_status}; run parse_job first "
+                "(a parse that needs review must be accepted in the web app)"
+            )
         with prepare.reserved(
             self.d.settings, self.d.llm_settings, self.d.engine, posting_id,
             prepare.ASSESS_ONLY, confirm=confirm, now=self.d.now(),
@@ -395,7 +427,11 @@ class Tools:
 
     @safe
     def generate_resume(self, posting_id: int, confirm: Confirm = False) -> ResumeOut:
-        jobs.get_job(self.d.engine, posting_id)
+        state = jobs.posting_state(self.d.engine, posting_id)
+        if state.triage != "shortlisted":
+            raise ToolError("add the posting to the candidates first (parse_job does that)")
+        if not state.has_assessment:
+            raise ToolError("the posting has no fit assessment yet; run evaluate_fit first")
         with prepare.reserved(
             self.d.settings, self.d.llm_settings, self.d.engine, posting_id,
             prepare.RESUME_ONLY, confirm=confirm, now=self.d.now(),
@@ -412,6 +448,12 @@ class Tools:
             self.d.settings, self.d.llm_settings, self.d.provider, self.d.library, self.d.engine,
             resume_id, action="approve", now=self.d.now(),
         )  # fmt: skip
+        if run.status != "approved":
+            blocking = [f["message"] for f in run.findings if f["level"] == "block"]
+            raise ToolError(
+                "this draft cannot be approved yet: "
+                + (run.notice or "; ".join(blocking) or run.status)[:400]
+            )
         snap = run.snapshot
         return ApprovedOut(
             resume_id=resume_id,
@@ -442,7 +484,25 @@ class Tools:
 
     @safe
     def ingest_job_alerts(self) -> IngestOut:
-        result = self.d.run_ingest()
+        if status.import_is_running(self.d.engine) or not self._import_lock.acquire(blocking=False):
+            raise ToolError("an import is already running; try again when it has finished")
+        try:
+            usage = budget.usage_today(
+                self.d.engine,
+                self.d.llm_settings,
+                now=self.d.now(),
+                timezone=self.d.settings.timezone,
+            )
+            if usage.remaining_usd <= 0:
+                # screening reasons use the small model, which is not reserved per import (a day's
+                # worth costs cents); an exhausted day still stops it
+                raise ToolError("today's model budget is used up; the import was not started")
+            try:
+                result = self.d.run_ingest()
+            except daily.SAFE_ERRORS as exc:
+                raise ToolError(f"the import failed: {str(exc)[:300]}") from None
+        finally:
+            self._import_lock.release()
         ingest, screening = result.ingest, result.screening
         return IngestOut(
             status=ingest.status,

@@ -296,6 +296,8 @@ def create_manual_posting(engine: Engine, *, company: str, title: str) -> tuple[
         raise ValueError("company and title are at most 200 characters")
     key = dedupe_key(company, title) or f"{company}|{title}".casefold()
     with engine.begin() as conn:
+        # the key is not unique in the table: one creator per key at a time
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"manual:{key}"})
         existing = conn.execute(
             text("SELECT id FROM job_posting WHERE dedupe_key = :k ORDER BY id LIMIT 1"), {"k": key}
         ).scalar()
@@ -309,3 +311,60 @@ def create_manual_posting(engine: Engine, *, company: str, title: str) -> tuple[
             {"c": company, "t": title, "k": key},
         ).scalar_one()
     return int(new), True
+
+
+def discard_new_manual_posting(engine: Engine, posting_id: int) -> None:
+    """Remove a posting this process just created and has not used (no job description, nothing
+    attached): a refused request must not leave an empty candidate behind."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "DELETE FROM job_posting WHERE id = :i AND source = 'manual' AND jd_text IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM resume_version WHERE posting_id = :i)"
+            ),
+            {"i": posting_id},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PostingState:
+    triage: str
+    jd_text: str | None
+    parse_status: str
+    has_assessment: bool
+
+
+def posting_state(engine: Engine, posting_id: int) -> PostingState:
+    """What the tools need to decide whether a step may run on a posting."""
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT triage_status, jd_text, jd_parse_status, EXISTS (SELECT 1 FROM "
+                "fit_assessment a WHERE a.posting_id = p.id) FROM job_posting p WHERE p.id = :i"
+            ),
+            {"i": posting_id},
+        ).first()
+    if row is None:
+        raise JobNotFoundError(f"no job posting with id {posting_id}")
+    return PostingState(row[0], row[1], row[2], bool(row[3]))
+
+
+def make_candidate(engine: Engine, posting_id: int) -> None:
+    """A posting a person chose to work on becomes a candidate. One they dismissed stays
+    dismissed: it has to be put back deliberately (in the web app)."""
+    with engine.begin() as conn:
+        state = conn.execute(
+            text("SELECT triage_status FROM job_posting WHERE id = :i FOR UPDATE"),
+            {"i": posting_id},
+        ).scalar()
+        if state is None:
+            raise JobNotFoundError(f"no job posting with id {posting_id}")
+        if state == "dismissed":
+            raise ValueError(
+                "this posting was dismissed; put it back in the candidates in the web app first"
+            )
+        if state != "shortlisted":
+            conn.execute(
+                text("UPDATE job_posting SET triage_status = 'shortlisted' WHERE id = :i"),
+                {"i": posting_id},
+            )
