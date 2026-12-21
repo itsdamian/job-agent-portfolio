@@ -494,3 +494,9 @@ def test_a_client_file_with_another_name_inside_the_data_folder_is_still_used(pr
 def test_a_tiny_memory_reading_prints_a_leading_zero(project):
     out = project.run("--yes", FAKE_DOCKER_MEM=str(800 * 1024**2))
     assert "about 0.7 GiB" in out.stderr or "about 0.8 GiB" in out.stderr
+
+
+def test_too_little_free_disk_stops_before_anything_is_written(project):
+    out = project.run("--yes", FAKE_DF_KB=str(3 * 1024 * 1024))
+    assert out.returncode == 1 and "Only about 3 GiB of disk is free" in out.stderr
+    assert not project.env_file.exists()

@@ -72,6 +72,13 @@ def project(tmp_path):
     docker = bin_dir / "docker"
     docker.write_text(FAKE_DOCKER)
     docker.chmod(0o755)
+    # the free disk space must not depend on the machine running the tests
+    df = bin_dir / "df"
+    df.write_text(
+        '#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\n'
+        'echo "fake 1 1 ${FAKE_DF_KB:-900000000} 1% /"\n'
+    )
+    df.chmod(0o755)
     log = tmp_path / "docker.log"
     log.write_text("")
     return Project(root, bin_dir, log)
