@@ -164,7 +164,7 @@ def test_data_is_never_touched(project):
 
 
 def test_without_docker_it_says_how_to_install_it_and_writes_nothing(project, shell):
-    (project.bin_dir / "docker").unlink()
+    project.without_any_docker()
     out = project.run("--yes", shell=shell)
     assert out.returncode == 1
     assert "Docker is not installed" in out.stderr and "docs.docker.com" in out.stderr

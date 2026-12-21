@@ -2,6 +2,7 @@
 """Gmail client against a scripted Gmail API (Task 22). Fake mail only; no network."""
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -1463,8 +1464,12 @@ def test_the_cli_exposes_the_options_and_the_check_command(tmp_path, monkeypatch
 
     from jobagent.cli.main import app
 
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "200")
     runner = CliRunner()
-    help_text = runner.invoke(app, ["gmail", "auth", "--help"]).output
+    help_text = re.sub(
+        r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["gmail", "auth", "--help"]).output
+    )
     for option in ("--host", "--port", "--no-browser"):
         assert option in help_text
 

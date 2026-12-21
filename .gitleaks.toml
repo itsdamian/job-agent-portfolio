@@ -62,4 +62,5 @@ targetRules = ["anthropic-api-key"]
 regexes = [
   '''^sk-ant-not-a-real-key-0123456789$''',
   '''^sk-ant-api03-SECRETSECRETSECRET$''',
+  '''^sk-ant-test-0123456789abcdef$''',
 ]

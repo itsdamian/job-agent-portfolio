@@ -26,8 +26,12 @@ die() {
 # a half-written .env behind (the real file is only replaced by an atomic rename at the end).
 TMP_FILES=""
 register_tmp() { TMP_FILES="$TMP_FILES $1"; }
+SAVED_STTY=""
 cleanup() {
-  local f
+  # A Ctrl-C during `IFS= read` can leave IFS empty in newer bash, which would stop the list below
+  # from being split into files.
+  local IFS=$' \t\n' f
+  if [ -n "$SAVED_STTY" ]; then stty "$SAVED_STTY" 2>/dev/null || true; fi
   for f in $TMP_FILES; do rm -f "$f" 2>/dev/null || true; done
 }
 export ENV_COMMITTED=0
@@ -88,8 +92,13 @@ ask_secret() {
     return
   fi
   if is_interactive; then
+    # an interrupt during a hidden read can leave the terminal without echo (bash 3.2): remember it
+    # (before the prompt is shown, so that what is typed right away is never echoed)
+    SAVED_STTY="$(stty -g 2>/dev/null || true)"
     printf '    %s (hidden, Enter to skip): ' "$question" >&2
     IFS= read -r -s answer || answer=""
+    if [ -n "$SAVED_STTY" ]; then stty "$SAVED_STTY" 2>/dev/null || true; fi
+    SAVED_STTY=""
     printf '\n' >&2
     printf -v "$var" '%s' "$answer"
   else

@@ -80,6 +80,7 @@ def project(tmp_path):
 class Project:
     def __init__(self, root: Path, bin_dir: Path, log: Path) -> None:
         self.root, self.bin_dir, self.log = root, bin_dir, log
+        self.system_path = "/usr/bin:/bin:/usr/sbin:/sbin"
         self.ports = {
             "POSTGRES_HOST_PORT": str(free_port()),
             "WEB_HOST_PORT": str(free_port()),
@@ -87,13 +88,25 @@ class Project:
             "JOBAGENT_SETUP_AUTH_PORT": str(free_port()),
         }
 
+    def without_any_docker(self) -> None:
+        """A PATH with the usual tools but no `docker` at all (a CI runner has the real one)."""
+        tools = self.bin_dir.parent / "tools"
+        tools.mkdir()
+        for folder in self.system_path.split(":"):
+            for entry in Path(folder).glob("*"):
+                if entry.name.startswith("docker") or (tools / entry.name).exists():
+                    continue
+                (tools / entry.name).symlink_to(entry)
+        (self.bin_dir / "docker").unlink(missing_ok=True)
+        self.system_path = str(tools)
+
     @property
     def env_file(self) -> Path:
         return self.root / ".env"
 
     def env(self, **extra: str) -> dict[str, str]:
         base = {
-            "PATH": f"{self.bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": f"{self.bin_dir}:{self.system_path}",
             "HOME": str(self.root.parent),
             "FAKE_DOCKER_LOG": str(self.log),
             "TZ": "Asia/Taipei",
