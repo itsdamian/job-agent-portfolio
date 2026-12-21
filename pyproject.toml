@@ -84,6 +84,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+# the pretend `docker` in this file is a shell script written out as text
+"tests/scripts/conftest.py" = ["E501"]
+
 # Architecture rules (plan D1), enforced by tests/architecture/. Layer contracts are
 # allowlists over direct imports; see tests/architecture/allowlist_contract.py.
 [tool.importlinter]

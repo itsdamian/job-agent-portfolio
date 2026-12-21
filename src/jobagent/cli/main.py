@@ -382,15 +382,48 @@ def experience_search(
 
 
 @gmail_app.command("auth")
-def gmail_auth() -> None:
+def gmail_auth(
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host",
+            help="Address the local login page listens on. Use 0.0.0.0 inside a container "
+            "(with the port published to the host); Google always redirects to localhost.",
+        ),
+    ] = "localhost",
+    port: Annotated[
+        int,
+        typer.Option("--port", min=0, max=65535, help="Port to listen on (0: any free port)."),
+    ] = 0,
+    no_browser: Annotated[
+        bool,
+        typer.Option(
+            "--no-browser", help="Do not open a browser; print the address to open instead."
+        ),
+    ] = False,
+) -> None:
     """Authorise read-only (gmail.readonly) access in your browser and store the token."""
     from jobagent.services import gmail
 
     try:
-        gmail.authorize(load_gmail_settings())
+        settings = load_gmail_settings()
+        gmail.authorize(settings, bind_addr=host, port=port, open_browser=not no_browser)
+        gmail.check_token_scopes(settings)
     except (SettingsError, gmail.GmailError) as exc:
         raise _fail(str(exc)) from None
     typer.echo("Gmail authorised (read-only). Token stored in the data directory.")
+
+
+@gmail_app.command("check")
+def gmail_check() -> None:
+    """Check that the stored Gmail token exists and can only read mail (gmail.readonly)."""
+    from jobagent.services import gmail
+
+    try:
+        gmail.check_token_scopes(load_gmail_settings())
+    except (SettingsError, gmail.GmailError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo("Gmail token OK: gmail.readonly only.")
 
 
 # ---- resume ----------------------------------------------------------------------------------

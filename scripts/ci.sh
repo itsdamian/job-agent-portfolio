@@ -157,8 +157,8 @@ run_compose() {
 run_lint_ci() {
   step "actionlint"
   docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -no-color
-  step "shellcheck scripts/*.sh"
-  docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" scripts/*.sh
+  step "shellcheck scripts/*.sh scripts/lib/*.sh"
+  docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" scripts/*.sh scripts/lib/*.sh
 }
 
 run_secrets() {

@@ -272,8 +272,20 @@ def build_service(credentials: "Credentials") -> Any:
     return build("gmail", "v1", credentials=credentials, cache_discovery=False)
 
 
-def run_auth_flow(client_secret_file: str, store: FileStore) -> None:
-    """Desktop OAuth: open the browser, ask for gmail.readonly only, store the token."""
+def run_auth_flow(
+    client_secret_file: str,
+    store: FileStore,
+    *,
+    bind_addr: str = "localhost",
+    port: int = 0,
+    open_browser: bool = True,
+) -> None:
+    """Desktop OAuth: ask for gmail.readonly only, store the token.
+
+    The redirect always goes to ``localhost:<port>`` (Google accepts only that for a desktop
+    client). Inside a container, listen on ``0.0.0.0`` at a fixed port that is published to the
+    host, and pass ``open_browser=False``: the address to open is printed instead.
+    """
     import requests
     from oauthlib.oauth2.rfc6749.errors import OAuth2Error
 
@@ -293,7 +305,14 @@ def run_auth_flow(client_secret_file: str, store: FileStore) -> None:
     credentials = None
     failure: GmailError | None = None
     try:
-        credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent")
+        credentials = flow.run_local_server(
+            host="localhost",
+            bind_addr=bind_addr,
+            port=port,
+            open_browser=open_browser,
+            access_type="offline",
+            prompt="consent",
+        )
     except Warning:
         # oauthlib raises a bare Warning (carrying the token) when the granted scope differs
         # from the requested one; only the fact is kept.
@@ -319,6 +338,20 @@ def run_auth_flow(client_secret_file: str, store: FileStore) -> None:
     if set(granted or ()) != set(SCOPES):
         raise GmailAuthError("Google granted scopes other than gmail.readonly; token not saved")
     store.put(TOKEN_KEY, credentials.to_json().encode("utf-8"))
+
+
+def token_scopes(store: FileStore) -> set[str]:
+    """The scopes recorded in the stored token (the ones requested at sign-in; Google's library
+    refuses a sign-in that was granted something else), for a check that the token can only read
+    mail. Raises GmailAuthError when there is no readable token."""
+    try:
+        data = json.loads(store.get(TOKEN_KEY))
+        scopes = data.get("scopes")
+    except (FileStoreError, ValueError, AttributeError):
+        scopes = None
+    if not isinstance(scopes, list) or not all(isinstance(x, str) for x in scopes):
+        raise GmailAuthError("there is no usable Gmail token; run `jobagent gmail auth`")
+    return set(scopes)
 
 
 # --- reading mail --------------------------------------------------------------------------

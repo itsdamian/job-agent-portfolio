@@ -146,8 +146,9 @@ def test_authorize_needs_the_client_file_setting(tmp_path):
 def test_authorize_runs_the_flow_with_the_configured_file_and_store(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_flow(client_file, store):
+    def fake_flow(client_file, store, **options):
         seen["file"] = client_file
+        seen["options"] = options
         store.put(TOKEN_KEY, b"{}")
 
     monkeypatch.setattr(gmail_service, "run_auth_flow", fake_flow)
@@ -156,7 +157,11 @@ def test_authorize_runs_the_flow_with_the_configured_file_and_store(tmp_path, mo
     gmail_service.authorize(settings)
 
     assert seen["file"] == str(tmp_path / "client.json")
+    assert seen["options"] == {"bind_addr": "localhost", "port": 0, "open_browser": True}
     assert LocalFileStore(tmp_path).exists(TOKEN_KEY)
+
+    gmail_service.authorize(settings, bind_addr="0.0.0.0", port=8765, open_browser=False)
+    assert seen["options"] == {"bind_addr": "0.0.0.0", "port": 8765, "open_browser": False}
 
 
 # --- CLI -----------------------------------------------------------------------------------
@@ -165,17 +170,22 @@ runner = CliRunner()
 
 
 def test_cli_auth_reports_success_without_printing_the_token(monkeypatch):
-    monkeypatch.setattr(gmail_service, "authorize", lambda settings: None)
+    seen = {}
+    monkeypatch.setattr(
+        gmail_service, "authorize", lambda settings, **options: seen.update(options)
+    )
+    monkeypatch.setattr(gmail_service, "check_token_scopes", lambda settings: None)
 
     result = runner.invoke(app, ["gmail", "auth"])
 
     assert result.exit_code == 0
+    assert seen == {"bind_addr": "localhost", "port": 0, "open_browser": True}
     assert "read-only" in result.output
     assert "token" in result.output.lower()
 
 
 def test_cli_auth_failure_is_one_line_and_exit_1(monkeypatch):
-    def fail(settings):
+    def fail(settings, **options):
         raise GmailConfigError("JOBAGENT_GMAIL_CLIENT_SECRET_FILE is not set; point it at x")
 
     monkeypatch.setattr(gmail_service, "authorize", fail)
@@ -203,3 +213,34 @@ def test_cli_lists_the_gmail_command():
 
     assert result.exit_code == 0
     assert "auth" in result.output
+
+
+def test_cli_auth_passes_the_container_options_through(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        gmail_service, "authorize", lambda settings, **options: seen.update(options)
+    )
+    monkeypatch.setattr(gmail_service, "check_token_scopes", lambda settings: None)
+
+    result = runner.invoke(
+        app, ["gmail", "auth", "--host", "0.0.0.0", "--port", "8765", "--no-browser"]
+    )
+
+    assert result.exit_code == 0
+    assert seen == {"bind_addr": "0.0.0.0", "port": 8765, "open_browser": False}
+
+
+def test_cli_auth_fails_when_the_stored_token_is_not_read_only(monkeypatch):
+    from jobagent.ingest.gmail import GmailAuthError
+
+    monkeypatch.setattr(gmail_service, "authorize", lambda settings, **options: None)
+
+    def too_broad(settings):
+        raise GmailAuthError("the Gmail token has permissions other than gmail.readonly")
+
+    monkeypatch.setattr(gmail_service, "check_token_scopes", too_broad)
+
+    result = runner.invoke(app, ["gmail", "auth"])
+
+    assert result.exit_code == 1 and "other than gmail.readonly" in result.output
+    assert "authorised" not in result.output

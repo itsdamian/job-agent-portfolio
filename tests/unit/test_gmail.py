@@ -1391,3 +1391,88 @@ def test_a_failed_dkim_result_does_not_end_the_run_of_dkim_results():
 )
 def test_identity_and_signing_domain_must_agree(header, domains):
     assert dkim_pass_domains([header]) == domains
+
+
+# ---- container login: address, port, no browser, and the scope check (P9-4) ------------------
+
+
+def test_the_login_server_address_port_and_browser_are_passed_through(client_file, tmp_path):
+    store = LocalFileStore(tmp_path / "data")
+
+    run_auth_flow(client_file, store, bind_addr="0.0.0.0", port=8765, open_browser=False)
+
+    kwargs = _RealShapeFlow.run_kwargs
+    assert kwargs["bind_addr"] == "0.0.0.0" and kwargs["port"] == 8765
+    assert kwargs["open_browser"] is False
+    assert kwargs["host"] == "localhost"  # Google only redirects a desktop client to localhost
+
+
+def test_the_defaults_still_open_a_browser_on_a_free_local_port(client_file, tmp_path):
+    run_auth_flow(client_file, LocalFileStore(tmp_path / "data"))
+
+    kwargs = _RealShapeFlow.run_kwargs
+    assert kwargs["bind_addr"] == "localhost" and kwargs["port"] == 0
+    assert kwargs["open_browser"] is True
+
+
+def _store_with(tmp_path, token: object) -> LocalFileStore:
+    store = LocalFileStore(tmp_path / "data")
+    store.put(TOKEN_KEY, json.dumps(token).encode() if not isinstance(token, bytes) else token)
+    return store
+
+
+def test_token_scopes_reports_what_the_stored_token_was_granted(tmp_path):
+    from jobagent.ingest.gmail import token_scopes
+
+    assert token_scopes(_store_with(tmp_path, {"scopes": [READONLY]})) == {READONLY}
+    extra = {"scopes": [READONLY, "https://www.googleapis.com/auth/gmail.send"]}
+    assert len(token_scopes(_store_with(tmp_path, extra))) == 2
+
+
+@pytest.mark.parametrize(
+    "token",
+    [{}, {"scopes": "gmail.readonly"}, {"scopes": [1]}, b"not json", [1, 2]],
+)
+def test_token_scopes_refuses_a_missing_or_malformed_token(tmp_path, token):
+    from jobagent.ingest.gmail import token_scopes
+
+    with pytest.raises(GmailAuthError, match="no usable Gmail token"):
+        token_scopes(_store_with(tmp_path, token))
+    with pytest.raises(GmailAuthError):
+        token_scopes(LocalFileStore(tmp_path / "empty"))  # no file at all
+
+
+def test_the_check_passes_only_for_a_readonly_token(tmp_path):
+    from jobagent.services import gmail as service
+    from jobagent.settings import GmailSettings
+
+    settings = GmailSettings(data_dir=tmp_path / "data")
+    _store_with(tmp_path, {"scopes": [READONLY]})
+    service.check_token_scopes(settings)  # no error
+
+    _store_with(tmp_path, {"scopes": [READONLY, "https://mail.google.com/"]})
+    with pytest.raises(GmailAuthError, match="other than gmail.readonly"):
+        service.check_token_scopes(settings)
+    _store_with(tmp_path, {"scopes": []})
+    with pytest.raises(GmailAuthError):
+        service.check_token_scopes(settings)
+
+
+def test_the_cli_exposes_the_options_and_the_check_command(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from jobagent.cli.main import app
+
+    runner = CliRunner()
+    help_text = runner.invoke(app, ["gmail", "auth", "--help"]).output
+    for option in ("--host", "--port", "--no-browser"):
+        assert option in help_text
+
+    monkeypatch.setenv("JOBAGENT_DATA_DIR", str(tmp_path / "data"))
+    assert runner.invoke(app, ["gmail", "check"]).exit_code == 1  # no token yet
+    _store_with(tmp_path, {"scopes": [READONLY]})
+    ok = runner.invoke(app, ["gmail", "check"])
+    assert ok.exit_code == 0 and "gmail.readonly only" in ok.output
+    _store_with(tmp_path, {"scopes": [READONLY, "https://mail.google.com/"]})
+    bad = runner.invoke(app, ["gmail", "check"])
+    assert bad.exit_code == 1 and "other than gmail.readonly" in bad.output
