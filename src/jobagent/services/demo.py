@@ -60,7 +60,7 @@ def read_jobs(path: Path) -> list[AlertJob]:
             AlertJob(
                 title=e["title"],
                 company=e["company"],
-                url=f"https://jobs.example.com/{number}",
+                url=f"https://example.com/jobs/{number}",
                 location=e.get("location"),
                 salary_text=e.get("salary"),
                 snippet=e.get("snippet"),
@@ -91,7 +91,8 @@ def load_demo_postings(
     own_engine = engine is None
     engine = engine or make_engine(settings.database_url)
     try:
-        # the import's lock: a real import must not fill the list between the check and the insert
+        # the import's lock, held until the samples are screened: an import must neither fill the
+        # list between the check and the insert, nor pick up unscreened samples (with a real model)
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock:
             if not repo.try_lock(lock):
                 raise DemoError("an import is running; try again when it has finished")
@@ -101,7 +102,7 @@ def load_demo_postings(
                         raise DemoError(
                             "there are postings already: sample postings go into an empty list only"
                         )
-                    if not experience_repo.list_active_items(conn, include_private=True):
+                    if not experience_repo.list_active_items(conn, include_private=False):
                         raise DemoError(
                             "no experience imported yet: run `jobagent experience import` first, "
                             "or the sample postings get meaningless scores"
@@ -109,17 +110,23 @@ def load_demo_postings(
                     ids = [
                         repo.insert_posting(conn, replace(job, alert_email_id=None)) for job in jobs
                     ]
+                try:
+                    summary = screen_postings(
+                        settings,
+                        llm_settings,
+                        _NoModel(),
+                        prompt_library(llm_settings),
+                        embedder,
+                        ids,
+                        engine=engine,
+                    )
+                except BaseException:
+                    # an unscreened sample left behind would later be screened with a real model
+                    with engine.begin() as conn:
+                        repo.delete_postings(conn, ids)
+                    raise
             finally:
                 repo.unlock(lock)
-        summary = screen_postings(
-            settings,
-            llm_settings,
-            _NoModel(),
-            prompt_library(llm_settings),
-            embedder,
-            ids,
-            engine=engine,
-        )
         return DemoResult(len(ids), summary.filtered_out)
     finally:
         if own_engine:

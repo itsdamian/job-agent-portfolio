@@ -8,6 +8,7 @@ from jobagent.services import database, demo
 from jobagent.services import experience as experience_service
 from jobagent.settings import LLMSettings, Settings
 from jobagent.storage.db import make_engine
+from jobagent.storage.repos import ingest as ingest_repo
 from tests.integration.conftest import create_database
 
 
@@ -74,6 +75,31 @@ def test_a_list_with_postings_is_left_alone(db_url, engine):
 def test_without_experience_nothing_is_loaded(db_url, engine):
     with pytest.raises(demo.DemoError, match="experience import"):
         load(db_url, engine)
+
+    assert count(engine, "SELECT count(*) FROM job_posting") == 0
+
+
+def test_an_interrupted_screening_leaves_nothing_behind(db_url, engine, monkeypatch):
+    import_experience(db_url)
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(demo, "screen_postings", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        load(db_url, engine)
+
+    assert count(engine, "SELECT count(*) FROM job_posting") == 0
+
+
+def test_nothing_is_loaded_while_an_import_runs(db_url, engine):
+    import_experience(db_url)
+
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as running:
+        assert ingest_repo.try_lock(running)
+        with pytest.raises(demo.DemoError, match="import is running"):
+            load(db_url, engine)
+        ingest_repo.unlock(running)
 
     assert count(engine, "SELECT count(*) FROM job_posting") == 0
 

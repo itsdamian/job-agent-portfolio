@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, func, insert, select, text, update
+from sqlalchemy import Connection, delete, func, insert, select, text, update
 
 from jobagent.storage.tables import alert_email, ingest_run, job_posting
 
@@ -203,6 +203,10 @@ def bump_seen(conn: Connection, posting_id: int) -> None:
 
 def has_postings(conn: Connection) -> bool:
     return conn.execute(select(job_posting.c.id).limit(1)).first() is not None
+
+
+def delete_postings(conn: Connection, ids: Sequence[int]) -> None:
+    conn.execute(delete(job_posting).where(job_posting.c.id.in_(ids)))
 
 
 def insert_posting(conn: Connection, posting: NewPosting) -> int:
