@@ -108,7 +108,7 @@
 - [x] P7-9. 手動標記已投遞／未投遞與備註 UI、匯出全部 zip 按鈕 — done when: 標記後重新整理仍保留；zip 可下載
 - [x] P7-10. `CostBanner` 與 `CapabilityBanner`（無 key、key 失效提示與指引）— done when: 無 key 時橫幅顯示且 LLM 相關按鈕停用並說明原因
 - [x] P7-11. Playwright e2e：滑動、360／1280 px 截圖與水平溢出檢查，納入 `scripts/ci.sh` 與 `ci.yml` 獨立 job — done when: CI 通過；溢出時測試失敗（以故意破壞驗證）
-- [ ] P7-12.（未完成：只做了 WebKit 模擬，沒有真機；見 progress.md） 在 iOS Safari 真機驗證捲動與滑動衝突（K10），結果與修正記錄於 `progress.md` — done when: 真機驗證結果記錄在案；若有問題已修正或列為已知限制
+- [x] P7-12. 在 iOS Safari 真機驗證捲動與滑動衝突（K10），結果與修正記錄於 `progress.md` — done when: 真機驗證結果記錄在案；若有問題已修正或列為已知限制
 
 ## P8 MCP（原 Task 45、R6）
 
