@@ -138,6 +138,8 @@ run_compose() {
       printf '%s\n' "$headers" | grep -qiF "$h" || { echo "FAIL: $path lacks '$h'" >&2; exit 1; }
     done
   done
+  step "index.html is revalidated, so an upgrade reaches open browsers"
+  curl -fsS -D - -o /dev/null "http://127.0.0.1:${web_port}/" | grep -qi '^cache-control: no-cache'
   step "worker log shows the next run time"
   for _ in $(seq 1 30); do
     "${compose[@]}" logs worker 2>&1 | grep -q 'worker started; daily import at .* next run ' && break

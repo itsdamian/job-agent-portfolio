@@ -19,7 +19,8 @@ from sqlalchemy import Engine, text
 from jobagent.core.pricing import PriceTable
 from jobagent.llm.base import LLMError, LLMProvider
 from jobagent.llm.prompts import PromptLibrary
-from jobagent.retrieval.embedder import Embedder
+from jobagent.retrieval.compat import EmbeddingMismatchError
+from jobagent.retrieval.embedder import Embedder, EmbedderError
 from jobagent.services import assess as assess_service
 from jobagent.services import budget, jd
 from jobagent.services import resume as resume_service
@@ -273,6 +274,10 @@ def _begin_locked(
 
 
 def _message(exc: Exception) -> str:
+    if isinstance(exc, EmbeddingMismatchError):
+        return str(exc)[:500]  # model names and the rebuild command, nothing private
+    if isinstance(exc, EmbedderError):
+        return "the embedding service is not available"
     if isinstance(exc, LLMError):
         return f"the language model call failed ({type(exc).__name__})"
     if isinstance(exc, (resume_service.ResumeError, assess_service.AssessmentError, ValueError)):

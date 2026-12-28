@@ -18,7 +18,8 @@ from jobagent.agents.claim import BulletVerdict, ClaimVerdicts, StatementVerdict
 from jobagent.agents.resume import DraftBullet, DraftEntry, DraftOutput
 from jobagent.llm import PromptLibrary
 from jobagent.llm.base import LLMConnectionError, LLMUsage, StructuredResult
-from jobagent.retrieval.embedder import FakeEmbedder
+from jobagent.retrieval.compat import EmbeddingMismatchError
+from jobagent.retrieval.embedder import EmbedderConnectionError, FakeEmbedder
 from jobagent.services import budget, database, prepare
 from jobagent.services import experience as experience_service
 from jobagent.settings import LLMSettings, Settings
@@ -281,3 +282,10 @@ def test_estimate_counts_only_the_remaining_steps():
     assert prepare.estimate(LLM, ["resume"]) < full
     assert prepare.estimate(LLM, ["resume"]) > 0
     assert budget  # the same guard the rest of the system uses
+
+
+def test_a_step_that_fails_on_the_embedder_says_what_to_do():
+    mismatch = EmbeddingMismatchError("stored vectors differ; run `jobagent embeddings rebuild`")
+    assert "embeddings rebuild" in prepare._message(mismatch)
+    down = EmbedderConnectionError("cannot reach the embedder: ConnectError")
+    assert prepare._message(down) == "the embedding service is not available"
