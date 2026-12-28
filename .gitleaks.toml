@@ -49,7 +49,10 @@ paths = [
 [[allowlists]]
 description = "告警信 fixture 裡有一個假追蹤 token 偶然符合 sk- 形式（只放行這個字面值，不放行整個檔案）"
 targetRules = ["openai-api-key"]
-regexes = ['''^sk\-zuezc_uei_zlacs_aivczr_37\-gbdims$''']
+regexes = [
+  '''^sk\-zuezc_uei_zlacs_aivczr_37\-gbdims$''',
+  '''^sk\-zuezc_uei_zlacs_aivczr_37\-gbdimsn_uni_pbyg\-6\-jzrjiwt_vdfe_0_wbfcu_30482$''',
+]
 
 [[allowlists]]
 description = "測試用假 refresh token"
