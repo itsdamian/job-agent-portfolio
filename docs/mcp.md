@@ -152,8 +152,10 @@ goes to the log on standard error. One exception to "short": when a client sends
 wrong type, the SDK's own validation message quotes that argument back (it is the client's own
 input, not a secret).
 
-## Not done in this document
+## In Claude Code
 
-The task asked for a screenshot of Claude Code calling two tools. That needs a Claude Code session
-with this server registered, which only the owner can do; the transcript above is the same calls
-made with the project's own MCP client over real stdio.
+Claude Code calling two tools against a throwaway database with only invented data (2026-12-28).
+The image is the text of a real interactive session, rendered to PNG; the banner and input box are
+cut off.
+
+![Claude Code calling search_experience and list_daily_jobs](images/mcp-claude-code.png)

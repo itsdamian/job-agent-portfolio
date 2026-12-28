@@ -407,3 +407,22 @@
   GitHub noreply；fixture 與引用它的測試，歷史上每個版本都換成目前的匿名版，所以舊 commit 的測試不保證能通過。
 - 驗證者另外指出：地名字典與範例仍看得出這個工具最初是為哪個地區做的，是否算個資由使用者決定。
 - P10-9（公開前最終稽核）仍要在公開當下重跑。
+
+## P8-6／P7-12 驗證（2026-12-28）
+
+環境：公開 repo 的全新 clone，`scripts/setup.sh --yes --skip-gmail`（light 模式、demo 模式、不放 API key），
+虛構告警信 fixture 經正式匯入與初篩流程灌入 64 筆。
+
+**P8-6 完成。** Claude Code（Haiku）以 `uv run` 啟動的 MCP server 列出 9 個工具，實際呼叫
+`search_experience` 與 `list_daily_jobs`；文件的 Docker 版啟動指令另呼叫 `search_experience` 成功。
+截圖為互動畫面文字轉成的圖（`docs/images/mcp-claude-code.png`）。
+
+**P7-12 未完成。** 這台機器沒有 Xcode（沒有 iOS 模擬器），也沒有真機。改用 Playwright WebKit 的 iPhone 14
+設定連真實 demo 服務：三個分頁沒有橫向溢出；卡片 `touch-action: pan-y`、分數區 `none`；右滑 6 次、左滑、
+上滑、短拖結果正確（用滑鼠指標事件）。另有 1 次右滑沒有送出請求，原因未查明，之後沒有重現。
+**捲動與滑動的觸控衝突（K10）沒有驗到**，仍需真機。
+
+其他觀察：
+- 全新安裝時 `setup.sh`（light 模式）印出「embedding 模型已變更」的警告，實際上沒有資料需要重建。
+- README 說接上 Gmail 前首頁是空的；沒有內建指令可以灌入範例職缺（本次用暫時腳本）。
+- iPhone 14 尺寸、沒有 API key 時，提示框與匯入狀態佔掉大部分首屏，卡片下半部要捲動才看得到。
