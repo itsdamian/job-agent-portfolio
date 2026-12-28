@@ -23,6 +23,8 @@ Prices and model behaviour change; treat these as an order of magnitude.
 - `JOBAGENT_DAILY_LLM_BUDGET_USD` (default 3): a preparation does not start if today's spend plus
   its worst-case estimate (about US$0.41 with the defaults, about 1.11 with Opus) would pass it.
 - `JOBAGENT_PREPARE_CONFIRM_AFTER` (default 3): later preparations on the same day ask first.
+- Screening spend counts toward the day but is not stopped by these limits, and the CLI
+  `jobagent resume generate` does not check them.
 - Every call is recorded; the web page shows today's spend. `JOBAGENT_PRICE_OVERRIDES` updates the
   built-in prices.
 - Set a spending limit in your vendor console too: these checks live in this program.

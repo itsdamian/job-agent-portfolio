@@ -56,6 +56,9 @@ docker compose exec app jobagent preference init
 換成自己的資料時，改 `data/experience/` 裡的 YAML（格式寫在 `seed/demo/experience.yaml` 開頭），
 用 `docker compose exec app jobagent experience lint data/experience` 檢查後再匯入。
 
+在接上 Gmail 之前首頁是空的；可以先用
+`docker compose exec app jobagent experience search "Kafka"` 試檢索。
+
 職缺從 Gmail 來：把通知信加上標籤（預設 `job-alerts`），按網頁上的「立即匯入」或等每天的排程。
 
 ## 功能與需要的東西
@@ -72,12 +75,14 @@ docker compose exec app jobagent preference init
 ## 費用
 
 用 Anthropic API，依用量計費。實測（2026-12，demo 資料）準備一份履歷約 US$0.2，預設每日上限
-US$3，超過就不再開始新的一筆。詳見 [docs/cost.md](docs/cost.md)。
+US$3：今天的花費加上估算會超過時，不再開始新的「準備投遞」（每日初篩的花費會計入，但不會被擋）。
+用 Opus 當主模型時每筆最壞估 US$1.11，大約 2 到 3 筆就碰到上限。詳見 [docs/cost.md](docs/cost.md)。
 
 ## 隱私
 
 - 經歷、信件、履歷都在你的機器上（`data/` 與 Docker volume），`data/` 不進版控也不進映像。
-- **會送到 Anthropic 的內容**：初篩時的職缺摘要與命中的經歷條目；準備投遞時的職缺全文與相關經歷條目
+- **會送到 Anthropic 的內容**（評審模型若設為 OpenAI，宣稱與引用的條目也會送到 OpenAI）：初篩時的職缺
+  職稱、公司、地點、摘要，以及命中條目的 id 與標籤；準備投遞時的職缺全文與相關經歷條目
   （一次最多數十條）。**預設（非 demo 模式）下，`visibility: private` 的條目也會用於評估並送出**；
   `private` 只在 demo 模式（`JOBAGENT_DEMO_MODE=true`）下隱藏。
 - Gmail 只要求唯讀權限，只下載指定標籤中指定寄件網域的信。
@@ -88,6 +93,8 @@ US$3，超過就不再開始新的一筆。詳見 [docs/cost.md](docs/cost.md)�
 ## 環境變數
 
 `scripts/setup.sh` 會寫好必要的值；完整註解在 [.env.example](.env.example)。「必填」之外都有預設值。
+標 † 的變數 `docker compose` **不會傳進容器**，寫在 `.env` 沒有作用，只在主機上直接執行
+`uv run jobagent ...` 時有效。容器內的 `JOBAGENT_DATA_DIR` 固定是 `/app/data`。
 
 | 名稱 | 用途 | 預設 |
 |---|---|---|
@@ -101,11 +108,11 @@ US$3，超過就不再開始新的一筆。詳見 [docs/cost.md](docs/cost.md)�
 | `JOBAGENT_DAILY_LLM_BUDGET_USD` | 每日花費上限 | `3` |
 | `JOBAGENT_PREPARE_CONFIRM_AFTER` | 當天第幾筆之後要再確認 | `3` |
 | `JOBAGENT_PRICE_OVERRIDES` | 覆寫模型單價（JSON） | 空 |
-| `JOBAGENT_PROMPTS_DIR` | 提示詞目錄 | `prompts` |
+| `JOBAGENT_PROMPTS_DIR` | † 提示詞目錄 | `prompts` |
 | `JOBAGENT_TIMEZONE` | 排程時區 | `Asia/Taipei` |
 | `JOBAGENT_INGEST_TIME` | 每日匯入時間 | `06:30` |
 | `JOBAGENT_INGEST_CATCH_UP_HOURS` | 啟動時距上次匯入超過幾小時就補跑 | `20` |
-| `JOBAGENT_SCREEN_RELEVANCE_WEIGHT` | 初篩分數中「經歷相關度」的比重 | `0.6` |
+| `JOBAGENT_SCREEN_RELEVANCE_WEIGHT` | † 初篩分數中「經歷相關度」的比重 | `0.6` |
 | `JOBAGENT_AUTH_MODE` | `none` 或 `token` | `none` |
 | `JOBAGENT_API_TOKEN` | `token` 模式的 Bearer token | 空 |
 | `JOBAGENT_DEMO_MODE` | 隱藏 private 條目 | `false` |
@@ -114,15 +121,15 @@ US$3，超過就不再開始新的一筆。詳見 [docs/cost.md](docs/cost.md)�
 | `JOBAGENT_HOST_DATA_DIR` | 掛進容器的主機目錄 | `./data` |
 | `JOBAGENT_UID` | Linux：容器使用者 id | `1000` |
 | `JOBAGENT_GID` | Linux：容器群組 id | `1000` |
-| `JOBAGENT_EXPERIENCE_DIR` | 經歷 YAML 目錄 | `data/experience` |
-| `JOBAGENT_EXPERIENCE_MAX_TEXT_CHARS` | 單一條目的字數上限 | `300` |
-| `JOBAGENT_PREFERENCE_FILE` | 求職方向 YAML（只用來初始化） | `data/preference.yaml` |
-| `JOBAGENT_PROFILE_FILE` | 履歷上的姓名與聯絡方式 | `data/profile.yaml` |
-| `JOBAGENT_FONT_DIR` | 履歷字型目錄（映像內已附） | `/usr/local/share/fonts/noto-sans-tc` |
-| `JOBAGENT_TYPST_BIN` | Typst 執行檔（映像內已附） | `typst` |
+| `JOBAGENT_EXPERIENCE_DIR` | † 經歷 YAML 目錄 | `data/experience` |
+| `JOBAGENT_EXPERIENCE_MAX_TEXT_CHARS` | † 單一條目的字數上限 | `300` |
+| `JOBAGENT_PREFERENCE_FILE` | † 求職方向 YAML（只用來初始化） | `data/preference.yaml` |
+| `JOBAGENT_PROFILE_FILE` | † 履歷上的姓名與聯絡方式 | `data/profile.yaml` |
+| `JOBAGENT_FONT_DIR` | † 履歷字型目錄（映像內已附） | `/usr/local/share/fonts/noto-sans-tc` |
+| `JOBAGENT_TYPST_BIN` | † Typst 執行檔（映像內已附） | `typst` |
 | `JOBAGENT_EMBEDDER_URL` | embedder 位址（compose 內已設） | 無 |
-| `JOBAGENT_EMBEDDER_TIMEOUT` | 每個 embedding 請求的秒數 | `180` |
-| `JOBAGENT_EMBEDDER_BATCH_SIZE` | 每個請求的文字數 | `16` |
+| `JOBAGENT_EMBEDDER_TIMEOUT` | † 每個 embedding 請求的秒數 | `180` |
+| `JOBAGENT_EMBEDDER_BATCH_SIZE` | † 每個請求的文字數 | `16` |
 | `JOBAGENT_EMBEDDER_MODEL` | embedding 模型 | `BAAI/bge-m3` |
 | `JOBAGENT_EMBEDDER_MODEL_REVISION` | 模型的固定版本 | 見 `.env.example` |
 | `JOBAGENT_EMBEDDER_QUERY_PREFIX` | 查詢前綴（E5 需要） | 空 |
@@ -134,7 +141,7 @@ US$3，超過就不再開始新的一筆。詳見 [docs/cost.md](docs/cost.md)�
 | `JOBAGENT_GMAIL_NEWER_THAN_DAYS` | 只讀最近幾天 | `3` |
 | `JOBAGENT_GMAIL_SENDER_DOMAINS` | 允許的寄件網域 | `linkedin.com,indeed.com` |
 | `JOBAGENT_GMAIL_REQUIRE_DKIM` | 要求 DKIM 通過 | `true` |
-| `JOBAGENT_GMAIL_CLIENT_SECRET_FILE` | OAuth client JSON（授權時用） | 空 |
+| `JOBAGENT_GMAIL_CLIENT_SECRET_FILE` | † OAuth client JSON（授權時用） | 空 |
 | `JOBAGENT_GMAIL_TOKEN_JSON` | 以環境變數提供 token（雲端主機） | 空 |
 | `JOBAGENT_LANGFUSE_PUBLIC_KEY` | 只用來初始化選用的 Langfuse | 空 |
 | `JOBAGENT_LANGFUSE_SECRET_KEY` | 同上 | 空 |

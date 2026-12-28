@@ -9,7 +9,7 @@ each package declares. No dependency's source is copied into this repository.
 - **psycopg, psycopg-binary, psycopg-pool** are LGPL-3.0-only. They are used as unmodified,
   replaceable Python packages; if you redistribute an image, keep their licence and let the
   recipient replace them.
-- **certifi, tqdm, orjson** (and the build tool `lightningcss`, the test tool `axe-core`) include
+- **certifi, tqdm, meteorjson** (and the build tool `lightningcss`, the test tool `axe-core`) include
   MPL-2.0 files, used unmodified.
 - **Optional `observability` profile only:** the MinIO image is AGPL-3.0 and Redis 7.4 is
   RSALv2/SSPLv1. Nothing of theirs is linked into this project and the default stack does not start
@@ -147,6 +147,7 @@ Including everything they pull in, the development packages declare: MIT (161), 
 | proto-plus | 1.29.0 | Apache Software License |
 | protobuf | 7.36.2 | 3-Clause BSD License |
 | psycopg | 3.3.6 | LGPL-3.0-only |
+| psycopg-binary | 3.3.6 | LGPL-3.0-only |
 | psycopg-pool | 3.3.4 | LGPL-3.0-only |
 | pyasn1 | 0.6.4 | BSD-2-Clause |
 | pyasn1-modules | 0.4.2 | BSD License |
@@ -210,7 +211,6 @@ Including everything they pull in, the development packages declare: MIT (161), 
 | iniconfig | 2.3.1 | MIT |
 | pluggy | 1.6.0 | MIT License |
 | psutil | 7.2.2 | BSD-3-Clause |
-| psycopg-binary | 3.3.6 | LGPL-3.0-only |
 | pypdf | 7.3.1 | BSD-3-Clause |
 | pytest | 9.1.1 | MIT |
 | pytest-randomly | 5.0.0 | MIT |
