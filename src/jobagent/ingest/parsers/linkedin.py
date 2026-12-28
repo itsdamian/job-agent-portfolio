@@ -43,7 +43,7 @@ _SEPARATOR = re.compile(r"^-{10,}$")
 _EXTRA = re.compile(
     r"^(?:apply with resume (?:&|and) profile|easy apply|be an early applicant|actively "
     r"(?:recruiting|hiring)|this company is actively hiring|fast growing|top applicant|promoted"
-    r"|\d+ (?:school alumni|alumni|connections?|people (?:clicked|applied)[^\n]*)"
+    r"|\d+ (?:school alum(?:ni)?|alumni|connections?|people (?:clicked|applied)[^\n]*)"
     r"|viewed|verified|saved|applied|new|reposted|closed|expired"
     r"|(?:posted|viewed|saved|applied|reposted)\s+"
     r"(?:\d+\s+\w+\s+ago|on\s[^\n]*|today|yesterday|just now)"
