@@ -21,7 +21,7 @@ each package declares. No dependency's source is copied into this repository.
 |---|---|---|
 | Noto Sans TC (Noto CJK) | SIL OFL 1.1 | downloaded into the app image, licence file next to the fonts |
 | jieba "big" dictionary | MIT (fxsjy/jieba) | `src/jobagent/retrieval/resources/` |
-| English stop-word list | origin not recorded (a common list, as used by NLTK) | `src/jobagent/core/lexicon/` |
+| English stop-word list | PostgreSQL License (PostgreSQL's `english.stop`) | `src/jobagent/core/lexicon/` |
 | `BAAI/bge-m3` | MIT | downloaded at run time |
 | `intfloat/multilingual-e5-small` | MIT | downloaded at run time (light mode) |
 | Typst CLI | Apache-2.0 | downloaded into the app image |
