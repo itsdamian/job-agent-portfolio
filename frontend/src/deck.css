@@ -608,6 +608,15 @@
   color: var(--dk-go-ink);
   font-weight: 600;
 }
+.dk-chip-more {
+  color: var(--dk-ink-3);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  min-width: 44px;
+  justify-content: center;
+  cursor: pointer;
+}
 .dk-filtered-note {
   padding: 9px 12px;
   border-radius: 12px;

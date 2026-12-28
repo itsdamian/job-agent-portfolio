@@ -1,5 +1,9 @@
+import { useState } from 'react'
 import type { Job } from '../api/types'
 import { highlightTags } from './highlightTags'
+
+/** A long list pushes the location and salary off a phone's screen; the rest is one tap away. */
+const TAGS_SHOWN = 6
 
 /**
  * The top of a card: a score stub and what the job asks of you, using only fields the list already
@@ -10,6 +14,10 @@ export function Highlights({ job }: { job: Job }) {
   const screening = job.screening
   const filtered = screening !== null && !screening.hard_filter_passed
   const tags = highlightTags(job)
+  // the posting whose tags are all shown: the next card starts collapsed again
+  const [expanded, setExpanded] = useState<number | null>(null)
+  const shown = expanded === job.id ? tags : tags.slice(0, TAGS_SHOWN)
+  const hidden = tags.length - shown.length
 
   return (
     <>
@@ -43,11 +51,23 @@ export function Highlights({ job }: { job: Job }) {
           <div>
             <div className="dk-tag-title">命中你的經歷</div>
             <ul className="dk-tags" aria-label="命中你的經歷">
-              {tags.map((tag) => (
+              {shown.map((tag) => (
                 <li key={tag} className="dk-chip dk-chip-hit">
                   {tag}
                 </li>
               ))}
+              {hidden > 0 && (
+                <li>
+                  <button
+                    type="button"
+                    className="dk-chip dk-chip-more"
+                    aria-label={`顯示另外 ${hidden} 個標籤`}
+                    onClick={() => setExpanded(job.id)}
+                  >
+                    +{hidden}
+                  </button>
+                </li>
+              )}
             </ul>
           </div>
         )}
