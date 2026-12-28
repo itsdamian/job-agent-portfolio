@@ -1,0 +1,60 @@
+# Invented job postings for `jobagent demo load`: try the app before connecting Gmail.
+# Every company and posting here is fictional. Fields: title, company (required), location,
+# salary, snippet.
+- title: Backend Engineer
+  company: Northwind Logistics
+  location: Taipei
+  salary: NT$100,000-130,000 / month
+  snippet: Python and FastAPI services for shipment tracking; Kafka event streaming and PostgreSQL.
+- title: Platform Engineer
+  company: Harbor Cloud Services
+  location: Remote
+  salary: NT$110,000-140,000 / month
+  snippet: Run Kubernetes clusters with Helm and Terraform; Prometheus and Grafana observability.
+- title: Senior Backend Engineer
+  company: Cedar Health Systems
+  location: New Taipei
+  snippet: Booking platform in Python; transactional outbox with Kafka, OAuth2 API design.
+- title: DevOps Engineer
+  company: Paper Kite Labs
+  location: Taipei
+  salary: NT$95,000-120,000 / month
+  snippet: CI/CD with GitHub Actions and GitLab CI, Docker images, GitOps with Argo CD.
+- title: 後端工程師
+  company: 青松物流科技
+  location: 台北市
+  salary: 月薪 90,000-115,000
+  snippet: 以 Python 開發物流系統後端服務，使用 PostgreSQL、Redis 與 RabbitMQ。
+- title: Software Engineer, Search
+  company: Lantern Data
+  location: Remote
+  snippet: Retrieval over documents with PostgreSQL and pgvector; evaluation of LLM answers.
+- title: AI Application Engineer
+  company: Juniper Desk
+  location: Taipei
+  snippet: LLM workflows with LangGraph and FastAPI, RAG quality measurement, Python.
+- title: Full Stack Engineer
+  company: Marigold Commerce
+  location: Taipei
+  salary: NT$85,000-105,000 / month
+  snippet: React and TypeScript front end with a Python API.
+- title: Site Reliability Engineer
+  company: Bluefin Networks
+  location: Singapore
+  snippet: On-call, incident response, Kubernetes and Terraform.
+- title: Data Analyst
+  company: Orchard Insights
+  location: Taichung
+  snippet: Dashboards, spreadsheets and monthly business reporting.
+- title: Android Developer
+  company: Pebble Mobile
+  location: Kaohsiung
+  snippet: Kotlin and Jetpack Compose for a consumer app.
+- title: Sales Engineer
+  company: Granite Software
+  location: Taipei
+  snippet: Demonstrate our platform to customers and answer technical questions.
+- title: Backend Engineer
+  company: Example Staffing Agency
+  location: Taipei
+  snippet: Python role at an undisclosed client.

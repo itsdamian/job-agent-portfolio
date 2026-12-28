@@ -190,7 +190,7 @@ def _process_email(
             jobs, dropped = list(parsed.jobs), int(parsed.dropped)
             applied = sum(1 for j in jobs if getattr(j, "listed_as", None) == "applied")
             jobs = [j for j in jobs if getattr(j, "listed_as", None) != "applied"]
-            prepared = _prepare(jobs, source_name)
+            prepared = prepare_jobs(jobs, source_name)
             dropped += len(jobs) - len(prepared)
         except Exception:  # EmlError, a parser bug, data of the wrong shape: this email fails
             failed = True
@@ -244,7 +244,7 @@ def _process_email(
         counter["already_applied"] += applied
 
 
-def _prepare(jobs: Sequence[AlertJob], source_name: str) -> list[repo.NewPosting]:
+def prepare_jobs(jobs: Sequence[AlertJob], source_name: str) -> list[repo.NewPosting]:
     """Normalise what the parser returned; entries without a usable link, company or title
     are left out (the email then counts as partial)."""
     prepared = []

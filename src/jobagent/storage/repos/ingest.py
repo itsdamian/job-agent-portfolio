@@ -148,7 +148,7 @@ class NewPosting:
     salary_text: str | None
     snippet: str | None
     dedupe_key: str
-    alert_email_id: int
+    alert_email_id: int | None  # None: not from an email (the sample postings)
 
 
 def find_duplicate(
@@ -199,6 +199,10 @@ def bump_seen(conn: Connection, posting_id: int) -> None:
         .where(job_posting.c.id == posting_id)
         .values(seen_count=job_posting.c.seen_count + 1)
     )
+
+
+def has_postings(conn: Connection) -> bool:
+    return conn.execute(select(job_posting.c.id).limit(1)).first() is not None
 
 
 def insert_posting(conn: Connection, posting: NewPosting) -> int:

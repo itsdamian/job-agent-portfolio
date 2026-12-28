@@ -426,3 +426,7 @@
 - 全新安裝時 `setup.sh`（light 模式）印出「embedding 模型已變更」的警告，實際上沒有資料需要重建。
 - README 說接上 Gmail 前首頁是空的；沒有內建指令可以灌入範例職缺（本次用暫時腳本）。
 - iPhone 14 尺寸、沒有 API key 時，提示框與匯入狀態佔掉大部分首屏，卡片下半部要捲動才看得到。
+
+## demo load
+
+`jobagent demo load` 把 `seed/demo/postings.yaml`（虛構）放進空的職缺清單並初篩，不呼叫模型；解決上面「沒有指令可灌範例職缺」。

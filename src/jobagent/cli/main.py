@@ -38,6 +38,8 @@ preference_app = typer.Typer(help="Job-search preferences (job_preference).", no
 app.add_typer(preference_app, name="preference")
 gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
 app.add_typer(gmail_app, name="gmail")
+demo_app = typer.Typer(help="Try the app without your own data.", no_args_is_help=True)
+app.add_typer(demo_app, name="demo")
 
 
 @app.command("mcp")
@@ -201,6 +203,20 @@ def db_current() -> None:
     except _db_errors() as exc:
         raise _fail(str(exc)) from None
     typer.echo(revision or "base")
+
+
+@demo_app.command("load")
+def demo_load() -> None:
+    """Fill an empty job list with invented postings (no Gmail, no model calls, no cost)."""
+    from jobagent.services import demo
+
+    try:
+        result = demo.load_demo_postings(load_settings(), load_llm_settings())
+    except (SettingsError, demo.DemoError) as exc:
+        raise _fail(str(exc)) from None
+    except _db_errors() as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"loaded {result.loaded} sample postings ({result.filtered_out} filtered out)")
 
 
 @experience_app.command("lint")

@@ -51,13 +51,15 @@ cp seed/demo/experience.yaml data/experience/
 cp seed/demo/preference.yaml seed/demo/profile.yaml data/
 docker compose exec app jobagent experience import
 docker compose exec app jobagent preference init
+docker compose exec app jobagent demo load      # 選用：放進虛構的範例職缺
 ```
 
 換成自己的資料時，改 `data/experience/` 裡的 YAML（格式寫在 `seed/demo/experience.yaml` 開頭），
 用 `docker compose exec app jobagent experience lint data/experience` 檢查後再匯入。
 
-在接上 Gmail 之前首頁是空的；可以先用
-`docker compose exec app jobagent experience search "Kafka"` 試檢索。
+還沒接 Gmail 也能試用：`jobagent demo load` 放入十幾筆虛構職缺並完成初篩，網頁上就有卡片可滑。它不呼叫
+模型、不花錢。只能放進空的職缺清單，而且沒有移除指令；要清掉只能 `docker compose down -v`
+（**整個資料庫一起刪除**），所以只用在試用的環境。
 
 職缺從 Gmail 來：把通知信加上標籤（預設 `job-alerts`），按網頁上的「立即匯入」或等每天的排程。
 
