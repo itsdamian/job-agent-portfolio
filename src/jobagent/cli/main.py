@@ -30,6 +30,8 @@ db_app = typer.Typer(help="Manage the database schema.", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 experience_app = typer.Typer(help="Work with the experience YAML files.", no_args_is_help=True)
 app.add_typer(experience_app, name="experience")
+embeddings_app = typer.Typer(help="The model behind the stored vectors.", no_args_is_help=True)
+app.add_typer(embeddings_app, name="embeddings")
 preference_app = typer.Typer(help="Job-search preferences (job_preference).", no_args_is_help=True)
 app.add_typer(preference_app, name="preference")
 gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
@@ -253,6 +255,49 @@ def experience_import(
         f"deactivated {result.deactivated}, deleted {result.deleted} "
         f"(embedded {result.embedded})"
     )
+
+
+@embeddings_app.command("status")
+def embeddings_status() -> None:
+    """Show which model made the stored vectors and which one the embedder runs now."""
+    from jobagent.services import embeddings
+
+    try:
+        state = embeddings.status(load_settings())
+    except (SettingsError, embeddings.EmbeddingsDatabaseError) as exc:
+        raise _fail(str(exc)) from None
+    stored = embeddings.describe(state.stored) if state.stored else "none recorded"
+    typer.echo(f"stored:   {stored}; {state.embedded} of {state.items} items have a vector")
+    if state.current is None:
+        raise _fail(f"embedder: {state.current_error}")
+    typer.echo(f"embedder: {embeddings.describe(state.current)}")
+    if not state.compatible:
+        typer.echo("MISMATCH: retrieval and import are refused until you run")
+        typer.echo("  jobagent embeddings rebuild --confirm")
+        raise typer.Exit(code=1)
+    typer.echo("compatible")
+
+
+@embeddings_app.command("rebuild")
+def embeddings_rebuild(
+    confirm: Annotated[
+        bool, typer.Option("--confirm", help="Required: replace every stored vector.")
+    ] = False,
+) -> None:
+    """Re-embed all experience items with the running model (one transaction)."""
+    from jobagent.services import embeddings
+
+    if not confirm:
+        raise _fail(
+            "this replaces every stored vector; back up the database, then run it with --confirm"
+        )
+    try:
+        info, count = embeddings.rebuild(load_settings())
+    except embeddings.EmbedderError as exc:
+        raise _fail(f"embedder: {exc}; nothing changed") from None
+    except (SettingsError, embeddings.RebuildError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Re-embedded {count} item(s) with {embeddings.describe(info)}.")
 
 
 def _preference_errors() -> tuple[type[Exception], ...]:

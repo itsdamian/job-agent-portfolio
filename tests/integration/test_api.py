@@ -65,7 +65,7 @@ class Started:
         self.count += 1
 
 
-def make_client(db_url, engine, provider=None, *, started=None, **settings_kw):
+def make_client(db_url, engine, provider=None, *, started=None, get_embedder=None, **settings_kw):
     started = started or Started()
     settings = Settings(database_url=db_url, **settings_kw)
     deps = ApiDeps(
@@ -73,7 +73,7 @@ def make_client(db_url, engine, provider=None, *, started=None, **settings_kw):
         llm_settings=LLMSettings(),
         provider=provider or Pipeline(answer(*GOOD)),
         library=PromptLibrary(REPO / "prompts"),
-        get_embedder=lambda: FakeEmbedder(),
+        get_embedder=get_embedder or (lambda: FakeEmbedder()),
         engine=engine,
         start_ingest=started,
         now=lambda: NOW,

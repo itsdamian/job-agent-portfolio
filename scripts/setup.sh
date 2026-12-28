@@ -7,7 +7,7 @@
 #   scripts/setup.sh --yes           no questions: defaults plus JOBAGENT_SETUP_* variables
 #
 # Variables (all optional): JOBAGENT_SETUP_ANTHROPIC_API_KEY, _TIMEZONE, _INGEST_TIME,
-# _GMAIL_LABEL, _GMAIL_SENDER_DOMAINS, _GMAIL_CLIENT_SECRET (a path), _AUTH_PORT,
+# _EMBEDDING_MODE (full|light), _GMAIL_LABEL, _GMAIL_SENDER_DOMAINS, _GMAIL_CLIENT_SECRET (a path), _AUTH_PORT,
 # _SKIP_GMAIL=1, _REAUTH=1, _NONINTERACTIVE=1, _WAIT_SECONDS, _SKIP_RESOURCE_CHECK=1.
 # A key passed this way lives in your shell's environment: prefer the hidden prompt.
 set -eo pipefail

@@ -9,12 +9,13 @@ from tests.integration.conftest import create_database
 
 pytestmark = pytest.mark.integration
 
-HEAD = "0011"
+HEAD = "0012"
 
 TABLES = {
     "experience_item",
     "job_preference",
     "alert_email",
+    "embedding_meta",
     "job_posting",
     "job_screening",
     "job_requirement",

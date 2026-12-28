@@ -3,6 +3,8 @@
 
 # Docker reports about 97% of the Docker Desktop setting, so the limits sit a little below 5 and 6 GiB.
 MIN_DOCKER_MEM_MIB=4600   # a 5 GiB setting; the embedder alone is capped at 4 GiB
+LIGHT_MIN_DOCKER_MEM_MIB=2700   # a 3 GiB setting; the light embedder is capped at 1.5 GiB
+LIGHT_WARN_DOCKER_MEM_MIB=3700  # a 4 GiB setting
 WARN_DOCKER_MEM_MIB=5700  # a 6 GiB setting
 MIN_DISK_GIB=10           # images (~4 GB) and the embedding model (~2.3 GB) with some room
 
@@ -57,13 +59,22 @@ preflight_resources() {
   tenths=$((mem_mib * 10 / 1024))
   [ "$tenths" -ge 10 ] || tenths="0$tenths"
   mem_gib="${tenths%?}.${tenths#"${tenths%?}"}"
+  local min="$MIN_DOCKER_MEM_MIB" comfortable="$WARN_DOCKER_MEM_MIB" want=6 cap="4 GiB"
+  local mode="${JOBAGENT_SETUP_EMBEDDING_MODE:-}"
+  if [ -z "$mode" ]; then
+    case "$(env_get JOBAGENT_EMBEDDER_MODEL)" in *e5-small*) mode=light ;; esac
+  fi
+  if [ "$mode" = light ]; then
+    min="$LIGHT_MIN_DOCKER_MEM_MIB" comfortable="$LIGHT_WARN_DOCKER_MEM_MIB" want=4 cap="1.5 GiB"
+  fi
   if [ "$mem_bytes" -gt 0 ]; then
-    if [ "$mem_mib" -lt "$MIN_DOCKER_MEM_MIB" ]; then
-      die "Docker has only about ${mem_gib} GiB of memory; the embedder needs 4 GiB on its own." \
-          "give Docker at least 6 GiB (Docker Desktop: Settings, Resources, Memory) and run again"
+    if [ "$mem_mib" -lt "$min" ]; then
+      local hint="give Docker at least $want GiB (Docker Desktop: Settings, Resources, Memory) and run again"
+      [ "$mode" = light ] || hint="$hint, or use the light model: JOBAGENT_SETUP_EMBEDDING_MODE=light"
+      die "Docker has only about ${mem_gib} GiB of memory; the embedder may use $cap on its own." "$hint"
     fi
-    if [ "$mem_mib" -lt "$WARN_DOCKER_MEM_MIB" ]; then
-      warn "Docker has about ${mem_gib} GiB of memory; 6 GiB or more is comfortable"
+    if [ "$mem_mib" -lt "$comfortable" ]; then
+      warn "Docker has about ${mem_gib} GiB of memory; $want GiB or more is comfortable"
     else
       ok "Docker memory: about ${mem_gib} GiB"
     fi

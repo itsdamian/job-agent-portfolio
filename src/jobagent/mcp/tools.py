@@ -29,6 +29,7 @@ from jobagent.services import resume as resume_service
 from jobagent.services.runtime import (
     Embedder,
     EmbedderError,
+    EmbeddingMismatchError,
     LLMError,
     LLMProvider,
     PromptError,
@@ -82,6 +83,8 @@ def safe[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
             raise ToolError(f"{exc}{_estimate(exc.estimate_usd)}") from None
         except LLMError as exc:
             raise ToolError(f"the language model call failed ({type(exc).__name__})") from None
+        except EmbeddingMismatchError as exc:
+            raise ToolError(str(exc)) from None
         except EmbedderError:
             raise ToolError("the embedding service is not available") from None
         except PromptError:

@@ -18,7 +18,7 @@ from mcp.types import ToolAnnotations
 from sqlalchemy.exc import SQLAlchemyError
 
 from jobagent.mcp.tools import McpDeps, Tools
-from jobagent.services import daily, rules
+from jobagent.services import daily, embeddings, rules
 from jobagent.services.runtime import build_runtime
 from jobagent.settings import (
     SettingsError,
@@ -162,6 +162,7 @@ def default_deps() -> McpDeps:
     gmail_settings = load_gmail_settings()
     runtime = build_runtime(settings, llm_settings)
     rules.ensure_rules(runtime.engine)  # a rule without its function stops the start
+    embeddings.warn_on_mismatch(settings, runtime.engine)
     daily_deps = daily.build_daily_deps(
         settings, llm_settings, gmail_settings, engine=runtime.engine, key_health=runtime.key_health
     )

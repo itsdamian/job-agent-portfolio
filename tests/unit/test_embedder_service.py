@@ -4,11 +4,18 @@ import math
 import sys
 import threading
 import time
+import types
 
 import pytest
 from fastapi.testclient import TestClient
 
-from jobagent.embedder_service.app import EMBEDDING_DIM, EmbedderSettings, create_app
+from jobagent.embedder_service.app import (
+    EmbedderSettings,
+    create_app,
+    load_sentence_transformer,
+)
+
+EMBEDDING_DIM = 1024
 
 
 class FakeModel:
@@ -147,7 +154,15 @@ def test_embed_enforces_batch_and_length_limits():
 
 
 def test_embed_fails_loudly_on_wrong_dimension():
-    with _client(model=FakeModel(dim=768)) as c:
+    class Drifting(FakeModel):
+        """1024 dimensions when probed at load, 768 afterwards."""
+
+        def encode(self, texts):
+            vectors = super().encode(texts)
+            self.dim = 768
+            return vectors
+
+    with _client(model=Drifting()) as c:
         _wait_ready(c)
         resp = c.post("/embed", json={"texts": ["hello"]})
         assert resp.status_code == 500
@@ -178,3 +193,44 @@ def test_api_layer_does_not_import_torch():
         c.post("/embed", json={"texts": ["hello"]})
     assert "torch" not in sys.modules
     assert "sentence_transformers" not in sys.modules
+
+
+def test_healthz_reports_the_models_own_dimension_and_settings():
+    settings = EmbedderSettings(
+        model="some/small", model_revision="abc", passage_prefix="passage: "
+    )
+    with TestClient(create_app(settings, loader=lambda _s: FakeModel(dim=384))) as c:
+        _wait_ready(c)
+        assert c.get("/healthz").json() == {
+            "status": "ok",
+            "model": "some/small",
+            "revision": "abc",
+            "dim": 384,
+            "passage_prefix": "passage: ",
+        }
+
+
+def test_the_prefix_for_the_kind_of_text_is_added_before_encoding():
+    model = FakeModel()
+    with _client(model=model, query_prefix="query: ", passage_prefix="passage: ") as c:
+        _wait_ready(c)
+        c.post("/embed", json={"texts": ["a"]})
+        c.post("/embed", json={"texts": ["a"], "kind": "query"})
+        assert c.post("/embed", json={"texts": ["a"], "kind": "other"}).status_code == 422
+
+    assert model.calls[-2:] == [["passage: a"], ["query: a"]]
+
+
+@pytest.mark.parametrize(("own", "expected"), [(512, 512), (8192, 1024), (None, 1024)])
+def test_the_token_cap_never_exceeds_what_the_model_takes(monkeypatch, own, expected):
+    class StubModel:
+        def __init__(self, *_args, **_kwargs):
+            self.max_seq_length = own
+
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=StubModel)
+    )
+
+    loaded = load_sentence_transformer(EmbedderSettings())
+
+    assert loaded._model.max_seq_length == expected

@@ -161,6 +161,9 @@ services:
       JOBAGENT_EMBEDDER_MODEL_REVISION: ${JOBAGENT_EMBEDDER_MODEL_REVISION:-5617a9f61b028005a4858fdac845db406aefb181}
       JOBAGENT_EMBEDDER_MAX_SEQ_LENGTH: ${JOBAGENT_EMBEDDER_MAX_SEQ_LENGTH:-1024}
       JOBAGENT_EMBEDDER_MAX_BATCH: ${JOBAGENT_EMBEDDER_MAX_BATCH:-64}
+      # Text put in front of queries / documents before embedding (the e5 family needs it).
+      JOBAGENT_EMBEDDER_QUERY_PREFIX: "${JOBAGENT_EMBEDDER_QUERY_PREFIX:-}"
+      JOBAGENT_EMBEDDER_PASSAGE_PREFIX: "${JOBAGENT_EMBEDDER_PASSAGE_PREFIX:-}"
     volumes:
       # Model cache (~2.3 GB) lives in a volume, not the image (R5); downloaded on first start.
       - hf_models:/models

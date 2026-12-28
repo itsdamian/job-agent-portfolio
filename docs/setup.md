@@ -26,7 +26,8 @@ minutes. Later runs take seconds.
    and what to do, and stops before anything is written. The ports (database 5432, web 8080,
    embedder 8001) are checked right after `.env` is written, before anything starts.
 2. **Writes `.env`**: a random database password and API token, your time zone, the import time,
-   the Gmail label and sender domains, and your Anthropic key (typed hidden, never shown or logged).
+   the Gmail label and sender domains, your Anthropic key (typed hidden, never shown or logged)
+   and the embedding model (see [Full and light embedding](#full-and-light-embedding)).
    Every question has a default; press Enter to take it. The file is created readable only by you,
    in a temporary file that replaces `.env` in one step, so Ctrl-C never leaves a half-written file.
 3. **Builds** the app image.
@@ -54,7 +55,7 @@ scripts/setup.sh --yes        # also the default when there is no terminal
 Answers come from the environment (all optional): `JOBAGENT_SETUP_ANTHROPIC_API_KEY`,
 `JOBAGENT_SETUP_TIMEZONE`, `JOBAGENT_SETUP_INGEST_TIME`, `JOBAGENT_SETUP_GMAIL_LABEL`,
 `JOBAGENT_SETUP_GMAIL_SENDER_DOMAINS`, `JOBAGENT_SETUP_GMAIL_CLIENT_SECRET` (a path),
-`JOBAGENT_SETUP_AUTH_PORT`. Other switches: `--skip-gmail`, `--reauth`, `--no-start`
+`JOBAGENT_SETUP_AUTH_PORT`, `JOBAGENT_SETUP_EMBEDDING_MODE` (`full` or `light`). Other switches: `--skip-gmail`, `--reauth`, `--no-start`
 (write `.env` and stop), and `JOBAGENT_SETUP_WAIT_SECONDS`, `JOBAGENT_SETUP_SKIP_RESOURCE_CHECK=1`.
 A key passed in the environment lives in your shell's environment: the hidden prompt is safer.
 
@@ -103,12 +104,44 @@ docker compose down            # stop; keeps ./data and the database volume
 docker compose down -v         # also deletes the database and the downloaded model
 ```
 
+## Full and light embedding
+
+Experience search runs on a local model; no text is sent to a cloud embedding service.
+
+| | full (default) | light |
+|---|---|---|
+| Model | `BAAI/bge-m3`, 1024 dimensions | `intfloat/multilingual-e5-small`, 384 dimensions |
+| Container memory cap | 4 GiB | 1.5 GiB |
+| Observed memory, idle to light use | 1 to 2.1 GiB | about 0.9 GiB |
+| Observed peak, largest batches | not measured | about 1.4 GiB |
+| Longest text read | 1024 tokens | 512 tokens (the model's limit) |
+
+With less than about 5 GiB of memory for Docker, the setup stops before it asks the question:
+run it with `JOBAGENT_SETUP_EMBEDDING_MODE=light`. `jobagent config check --features` does not yet
+report a model mismatch; `jobagent embeddings status` does.
+
+The observed figures come from one machine (Apple Silicon, Docker Desktop) with a small data set.
+How the two compare in search quality has not been measured yet.
+
+Vectors from different models cannot be compared, so a database remembers which model made them.
+After changing the model of a database that already has experience in it, search and import are
+refused until you re-embed:
+
+```bash
+scripts/setup.sh --yes                     # with JOBAGENT_SETUP_EMBEDDING_MODE=light (or full)
+docker compose exec app jobagent embeddings status
+docker compose exec app jobagent embeddings rebuild --confirm
+```
+
+The rebuild is one transaction: if it fails, the old vectors stay as they were.
+
 ## When something fails
 
 | You see | Do |
 |---|---|
 | Docker is not installed / not running | install or start Docker Desktop (Linux: be in the `docker` group) |
-| Docker has only N GiB of memory | Docker Desktop, Settings, Resources, Memory: 6 GiB or more |
+| Docker has only N GiB of memory | Docker Desktop, Settings, Resources, Memory: 6 GiB or more (light mode: 4 GiB) |
+| stored vectors were made by another model | `docker compose exec app jobagent embeddings rebuild --confirm` |
 | ports taken | stop what uses them, or set e.g. `WEB_HOST_PORT=8081` in `.env`, and run again |
 | services did not become healthy | `docker compose logs --tail 50 <service>`; the embedder is the slow one, run again to wait longer |
 | `jobagent config check` warns | `docker compose exec app jobagent config check --features` |

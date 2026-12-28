@@ -31,6 +31,7 @@ from jobagent.services import (
     budget,
     capabilities,
     daily,
+    embeddings,
     jd,
     jobs,
     prepare,
@@ -44,6 +45,7 @@ from jobagent.services.capabilities import KeyHealth
 from jobagent.services.runtime import (
     Embedder,
     EmbedderError,
+    EmbeddingMismatchError,
     LLMError,
     LLMProvider,
     PromptError,
@@ -105,6 +107,7 @@ def default_deps() -> ApiDeps:
     gmail_settings = load_gmail_settings()
     runtime = build_runtime(settings, llm_settings)
     rules.ensure_rules(runtime.engine)  # a rule without its function stops the start
+    embeddings.warn_on_mismatch(settings, runtime.engine)
     daily_deps = daily.build_daily_deps(
         settings, llm_settings, gmail_settings, engine=runtime.engine, key_health=runtime.key_health
     )
@@ -268,6 +271,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
             # spec 4.1: the full flow starts after the posting is added to the candidates
             raise ApiError(409, "not_shortlisted", "add the posting to the candidates first")
         embedder = d.get_embedder()
+        embeddings.ensure_ready(d.engine, embedder)  # before the model is paid for
         with prepare.reserved(
             d.settings, d.llm_settings, d.engine, posting_id, prepare.PARSE_AND_ASSESS,
             confirm=confirm, now=d.now(),
@@ -285,6 +289,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
     ) -> schemas.JobDetailOut:
         jobs.get_job(d.engine, posting_id)  # 404 before anything is reserved
         embedder = d.get_embedder()
+        embeddings.ensure_ready(d.engine, embedder)  # before the model is paid for
         with prepare.reserved(
             d.settings, d.llm_settings, d.engine, posting_id, prepare.ASSESS_ONLY,
             confirm=confirm, now=d.now(),
@@ -377,6 +382,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         if gate is not None and gate.status != "available":
             raise ApiError(409, "feature_unavailable", gate.detail or "resume generation is off")
         embedder = d.get_embedder()  # before anything is reserved: a failure here costs nothing
+        embeddings.ensure_ready(d.engine, embedder)
         started = prepare.begin(
             d.settings, d.llm_settings, d.engine, posting_id,
             confirm=confirm, jd_text=body.jd_text if body else None, now=d.now(),
@@ -637,6 +643,9 @@ def _register_errors(app: FastAPI) -> None:
 
     @app.exception_handler(EmbedderError)
     async def _embedder(_: Request, exc: EmbedderError):
+        if isinstance(exc, EmbeddingMismatchError):
+            # model names and the fix only, nothing private
+            return _error(503, "embedding_mismatch", str(exc))
         return _error(503, "embedder_unavailable", "the embedding service is not available")
 
     @app.exception_handler(SQLAlchemyError)

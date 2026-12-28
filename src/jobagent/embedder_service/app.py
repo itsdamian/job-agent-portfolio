@@ -2,8 +2,11 @@
 
 One process loads the model once; api, worker and mcp call it over HTTP.
 
-- ``POST /embed`` with ``{"texts": [...]}`` returns one L2-normalised 1024-dim vector per text,
-  in input order.
+- ``POST /embed`` with ``{"texts": [...], "kind": "document"|"query"}`` returns one
+  L2-normalised vector per text, in input order. The configured prefix for ``kind`` (some model
+  families, e.g. e5, need one) is added here, so clients never deal with prefixes.
+- The dimension is read from the loaded model, never configured. ``GET /healthz`` reports it
+  with the model, revision and passage prefix: what stored vectors must have been made with.
 - ``GET /healthz`` returns 200 only after the model has loaded (503 while loading, 500 if
   loading failed), so compose's healthcheck gates dependents on a usable model.
 - After a failed load, ``/embed`` also returns 500 (not 503) so clients do not retry; error
@@ -25,7 +28,7 @@ import math
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
-from typing import Protocol
+from typing import Literal, Protocol
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -34,8 +37,6 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 log = logging.getLogger("jobagent.embedder")
-
-EMBEDDING_DIM = 1024
 
 
 class EmbedderSettings(BaseSettings):
@@ -50,6 +51,8 @@ class EmbedderSettings(BaseSettings):
     max_seq_length: int = Field(default=1024, ge=16, le=8192)
     max_batch: int = Field(default=64, ge=1)
     max_chars: int = Field(default=8000, ge=1)
+    query_prefix: str = ""
+    passage_prefix: str = ""
 
 
 class EncoderModel(Protocol):
@@ -66,7 +69,9 @@ class _SentenceTransformerModel:
         self._model = SentenceTransformer(
             settings.model, revision=settings.model_revision, device="cpu"
         )
-        self._model.max_seq_length = settings.max_seq_length
+        # never above what the model itself takes (e5-small: 512 tokens), or long texts crash it
+        own = self._model.max_seq_length
+        self._model.max_seq_length = min(settings.max_seq_length, own or settings.max_seq_length)
 
     def encode(self, texts: list[str]) -> Sequence[Sequence[float]]:
         return self._model.encode(texts, normalize_embeddings=True, convert_to_numpy=True).tolist()
@@ -78,6 +83,7 @@ def load_sentence_transformer(settings: EmbedderSettings) -> EncoderModel:
 
 class EmbedRequest(BaseModel):
     texts: list[str]
+    kind: Literal["document", "query"] = "document"
 
 
 class EmbedResponse(BaseModel):
@@ -90,6 +96,7 @@ class _ModelState:
     def __init__(self) -> None:
         self.model: EncoderModel | None = None
         self.error: str | None = None
+        self.dim = 0  # set together with model
         self.lock = threading.Lock()  # one encode at a time bounds peak memory
 
 
@@ -123,8 +130,12 @@ def create_app(
     def _load() -> None:
         try:
             log.info("loading %s@%s", settings.model, settings.model_revision)
-            state.model = loader(settings)
-            log.info("model ready")
+            model = loader(settings)
+            state.dim = len(model.encode(["dimension probe"])[0])
+            if state.dim < 1:
+                raise ValueError("model returned an empty vector")
+            state.model = model
+            log.info("model ready (%d dimensions)", state.dim)
         except Exception as exc:  # surfaced through /healthz
             # Full traceback goes to the container log only; clients get the exception type,
             # never its message (which can carry cache paths, URLs or tokens).
@@ -152,7 +163,15 @@ def create_app(
             return JSONResponse({"status": "error", "detail": state.error}, status_code=500)
         if state.model is None:
             return JSONResponse({"status": "loading"}, status_code=503)
-        return JSONResponse({"status": "ok", "model": settings.model, "dim": EMBEDDING_DIM})
+        return JSONResponse(
+            {
+                "status": "ok",
+                "model": settings.model,
+                "revision": settings.model_revision,
+                "dim": state.dim,
+                "passage_prefix": settings.passage_prefix,
+            }
+        )
 
     @app.post("/embed")
     def embed(request: EmbedRequest) -> EmbedResponse:
@@ -164,15 +183,16 @@ def create_app(
         if model is None:
             raise HTTPException(503, "model is not loaded yet")
         with state.lock:
-            raw = model.encode(request.texts)
+            prefix = settings.query_prefix if request.kind == "query" else settings.passage_prefix
+            raw = model.encode([prefix + t for t in request.texts])
         if len(raw) != len(request.texts):
             raise HTTPException(500, "model returned a different number of vectors")
         try:
             vectors = [_l2_normalise(v) for v in raw]
         except ValueError as exc:
             raise HTTPException(500, str(exc)) from None
-        if any(len(v) != EMBEDDING_DIM for v in vectors):
-            raise HTTPException(500, f"model did not return {EMBEDDING_DIM}-dim vectors")
-        return EmbedResponse(model=settings.model, dim=EMBEDDING_DIM, embeddings=vectors)
+        if any(len(v) != state.dim for v in vectors):
+            raise HTTPException(500, f"model did not return {state.dim}-dim vectors")
+        return EmbedResponse(model=settings.model, dim=state.dim, embeddings=vectors)
 
     return app

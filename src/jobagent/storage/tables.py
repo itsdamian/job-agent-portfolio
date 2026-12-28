@@ -23,8 +23,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
-EMBEDDING_DIM = 1024
-
 metadata = MetaData()
 
 experience_item = Table(
@@ -44,8 +42,19 @@ experience_item = Table(
     Column("search_text", Text, nullable=False),
     Column("active", Boolean, nullable=False),
     Column("content_hash", Text, nullable=False),
-    Column("embedding", Vector(EMBEDDING_DIM)),
+    Column("embedding", Vector()),  # dimension: embedding_meta
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+embedding_meta = Table(
+    "embedding_meta",
+    metadata,
+    Column("id", SmallInteger, primary_key=True),
+    Column("model", Text, nullable=False),
+    Column("revision", Text, nullable=False),
+    Column("dim", Integer, nullable=False),
+    Column("passage_prefix", Text, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 

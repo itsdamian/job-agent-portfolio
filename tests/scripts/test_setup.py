@@ -239,6 +239,56 @@ def test_options_and_help(project):
     assert stopped.returncode == 0 and not any("compose up" in c for c in project.docker_calls())
 
 
+# ---- embedding mode ----------------------------------------------------------------------------
+
+
+def test_light_mode_writes_the_model_its_prefixes_and_a_lower_memory_cap(project, shell):
+    out = project.run("--yes", shell=shell, JOBAGENT_SETUP_EMBEDDING_MODE="light")
+    assert out.returncode == 0, out.stderr
+    env = project.read_env()
+    assert env["JOBAGENT_EMBEDDER_MODEL"] == "intfloat/multilingual-e5-small"
+    assert env["JOBAGENT_EMBEDDER_MODEL_REVISION"] == "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    assert env["JOBAGENT_EMBEDDER_QUERY_PREFIX"] == '"query: "'
+    assert env["JOBAGENT_EMBEDDER_PASSAGE_PREFIX"] == '"passage: "'
+    assert env["JOBAGENT_EMBEDDER_MEM_LIMIT"] == "1536m"
+
+
+def test_full_mode_is_the_default_and_an_existing_env_keeps_its_model(project):
+    project.run("--yes")
+    env = project.read_env()
+    assert "JOBAGENT_EMBEDDER_MODEL" not in env and env["JOBAGENT_EMBEDDER_MEM_LIMIT"] == "4g"
+
+    before = digest(project.env_file)
+    assert project.run("--yes").returncode == 0
+    assert digest(project.env_file) == before
+
+
+def test_changing_the_mode_of_an_existing_env_says_to_rebuild_and_can_go_back(project):
+    project.run("--yes")
+    out = project.run("--yes", JOBAGENT_SETUP_EMBEDDING_MODE="light")
+    assert "embeddings rebuild --confirm" in out.stderr
+
+    out = project.run("--yes", JOBAGENT_SETUP_EMBEDDING_MODE="full")
+    env = project.read_env()
+    assert env["JOBAGENT_EMBEDDER_MODEL"] == "BAAI/bge-m3"
+    assert env["JOBAGENT_EMBEDDER_MEM_LIMIT"] == "4g"
+    assert env["JOBAGENT_EMBEDDER_QUERY_PREFIX"] == ""
+
+
+def test_an_unknown_mode_stops_before_anything_is_written(project):
+    out = project.run("--yes", JOBAGENT_SETUP_EMBEDDING_MODE="tiny")
+    assert out.returncode == 1 and "full or light" in out.stderr
+    assert not project.env_file.exists()
+
+
+def test_light_mode_passes_on_a_machine_too_small_for_the_full_model(project):
+    small = str(3 * 1024**3)
+    full = project.run("--yes", FAKE_DOCKER_MEM=small)
+    assert full.returncode == 1 and "JOBAGENT_SETUP_EMBEDDING_MODE=light" in full.stderr
+    light = project.run("--yes", FAKE_DOCKER_MEM=small, JOBAGENT_SETUP_EMBEDDING_MODE="light")
+    assert light.returncode == 0, light.stderr
+
+
 # ---- on a terminal -----------------------------------------------------------------------------
 
 
@@ -250,6 +300,7 @@ def test_asks_with_defaults_hides_the_key_and_writes_the_answers(project, shell)
             ("Gmail label that holds", "my-alerts\n"),
             ("Sender domains to read", "\n"),
             ("Anthropic API key", SECRET + "\n"),
+            ("Embedding model", "\n"),  # Enter: full
             ("Press Enter when data/client_secret.json", "s\n"),  # skip Gmail
         ],
         shell=shell,
@@ -323,6 +374,7 @@ def test_the_sign_in_uses_a_fixed_published_port_and_checks_the_token(project):
             ("Gmail label that holds", "\n"),
             ("Sender domains to read", "\n"),
             ("Anthropic API key", "\n"),
+            ("Embedding model", "\n"),
         ],
         FAKE_AUTH_OK="1",
         FAKE_TOKEN_OK="1",
@@ -346,7 +398,7 @@ def test_when_the_sign_in_fails_the_fallback_steps_work(project):
     answers = [
         ("Time zone for the daily import", "\n"), ("Time of day for the import", "\n"),
         ("Gmail label that holds", "\n"), ("Sender domains to read", "\n"),
-        ("Anthropic API key", "\n"),
+        ("Anthropic API key", "\n"), ("Embedding model", "\n"),
     ]  # fmt: skip
     code, shown = project.run_on_terminal(answers, FAKE_AUTH_OK="0")
     assert code == 0, shown  # the app still starts without Gmail
@@ -368,7 +420,7 @@ def test_a_busy_sign_in_port_falls_back_instead_of_hanging(project, busy_port):
     answers = [
         ("Time zone for the daily import", "\n"), ("Time of day for the import", "\n"),
         ("Gmail label that holds", "\n"), ("Sender domains to read", "\n"),
-        ("Anthropic API key", "\n"),
+        ("Anthropic API key", "\n"), ("Embedding model", "\n"),
     ]  # fmt: skip
     code, shown = project.run_on_terminal(answers, JOBAGENT_SETUP_AUTH_PORT=str(busy_port))
     assert code == 0 and f"port {busy_port} is busy" in shown

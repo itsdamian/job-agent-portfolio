@@ -21,7 +21,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from jobagent.services import daily, rules, screening
+from jobagent.services import daily, embeddings, rules, screening
 from jobagent.services.ingest import IngestAlreadyRunningError
 from jobagent.settings import (
     Settings,
@@ -214,6 +214,7 @@ def main() -> None:
     except rules.UnknownRuleFunctionError as exc:
         log.error("%s", exc)
         raise SystemExit(1) from None
+    embeddings.warn_on_mismatch(settings)
     job = GuardedRun(lambda trigger: daily.run_daily(settings, llm_settings, deps, trigger=trigger))
     scheduler = build_scheduler(settings, job)
     add_watchdog(

@@ -2,6 +2,11 @@
 # Everything about .env: fill in only what is missing, never overwrite what the person set, never
 # print a secret. The file is rebuilt in a temporary file next to it and swapped in with one rename.
 
+FULL_MODEL="BAAI/bge-m3"
+FULL_REVISION="5617a9f61b028005a4858fdac845db406aefb181"
+LIGHT_MODEL="intfloat/multilingual-e5-small"
+LIGHT_REVISION="614241f622f53c4eeff9890bdc4f31cfecc418b3"
+
 ENV_FILE=""
 ENV_TEMPLATE=""
 ENV_STAGE=""        # the file being prepared
@@ -158,7 +163,38 @@ env_configure() {
     fi
     ANTHROPIC_API_KEY=""
   fi
+
+  env_embedding_mode
 }
+
+# Which embedding model: asked once, on a fresh .env. An existing .env is only changed when
+# JOBAGENT_SETUP_EMBEDDING_MODE says so.
+env_embedding_mode() {
+  local EMBEDDING_MODE before
+  if [ "$ENV_FRESH" != 1 ] && [ -z "${JOBAGENT_SETUP_EMBEDDING_MODE:-}" ]; then return 0; fi
+  ask_valid EMBEDDING_MODE "Embedding model: full (BGE-M3, about 4 GB of memory) or light (multilingual-e5-small, under 1.5 GB)" "full" valid_mode "full or light"
+  before="$(env_get JOBAGENT_EMBEDDER_MODEL)"
+  if [ "$EMBEDDING_MODE" = light ]; then
+    env_force JOBAGENT_EMBEDDER_MODEL "$LIGHT_MODEL"
+    env_force JOBAGENT_EMBEDDER_MODEL_REVISION "$LIGHT_REVISION"
+    env_force JOBAGENT_EMBEDDER_QUERY_PREFIX '"query: "'
+    env_force JOBAGENT_EMBEDDER_PASSAGE_PREFIX '"passage: "'
+    env_force JOBAGENT_EMBEDDER_MEM_LIMIT 1536m
+  elif [ "$before" = "$LIGHT_MODEL" ]; then
+    env_force JOBAGENT_EMBEDDER_MODEL "$FULL_MODEL"
+    env_force JOBAGENT_EMBEDDER_MODEL_REVISION "$FULL_REVISION"
+    env_force JOBAGENT_EMBEDDER_QUERY_PREFIX ""
+    env_force JOBAGENT_EMBEDDER_PASSAGE_PREFIX ""
+    env_force JOBAGENT_EMBEDDER_MEM_LIMIT 4g
+  else
+    return 0
+  fi
+  if [ "$ENV_FRESH" != 1 ] && [ "$before" != "$(env_get JOBAGENT_EMBEDDER_MODEL)" ]; then
+    warn "the embedding model changed: if experience is already imported, run 'docker compose exec app jobagent embeddings rebuild --confirm' once the services are up"
+  fi
+}
+
+valid_mode() { case "$1" in full|light) return 0 ;; *) return 1 ;; esac; }
 
 valid_tz() {
   [ -f "/usr/share/zoneinfo/$1" ] || [ ! -d /usr/share/zoneinfo ]

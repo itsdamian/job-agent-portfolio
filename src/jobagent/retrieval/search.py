@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from jobagent.core.rrf import rrf
+from jobagent.retrieval.compat import EmbeddingMismatchError, check_compatible
 from jobagent.retrieval.embedder import Embedder
 from jobagent.retrieval.tokenize import index_tokens
 
@@ -93,6 +94,7 @@ def vector_ids(
     include_private: bool,
 ) -> list[str]:
     where, params = _filters(tags, include_private)
+    dim = int(len(query_vector))
     params["qvec"] = "[" + ",".join(repr(float(v)) for v in query_vector) + "]"
     # pgvector >= 0.8: keep scanning the HNSW graph until LIMIT rows pass the filters,
     # returning them in exact distance order.
@@ -101,7 +103,8 @@ def vector_ids(
         text(
             "SELECT id FROM experience_item "
             f"WHERE {where} AND embedding IS NOT NULL "
-            "ORDER BY embedding <=> CAST(:qvec AS vector), id "
+            # the column has no fixed dimension; the HNSW index is on this exact cast
+            f"ORDER BY embedding::vector({dim}) <=> CAST(:qvec AS vector({dim})), id "
             f"LIMIT {PER_ROUTE}"
         ),
         params,
@@ -126,7 +129,12 @@ def search_experience(
         raise ValueError("query must not be empty")
     if not 1 <= k <= MAX_K:
         raise ValueError(f"k must be between 1 and {MAX_K}")
-    [query_vector] = embedder.embed([query])
+    current = embedder.info()
+    # embed before the check: its table lock must not be held during a slow HTTP call
+    query_vector = embedder.embed_query(query)
+    if len(query_vector) != current.dim or embedder.info() != current:
+        raise EmbeddingMismatchError("the embedder changed during the search; try again")
+    check_compatible(conn, current)
     rankings = {
         "lexical": lexical_ids(conn, query, tags=tags, include_private=include_private),
         "vector": vector_ids(conn, query_vector, tags=tags, include_private=include_private),

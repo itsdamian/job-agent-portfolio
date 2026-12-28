@@ -374,7 +374,10 @@ def test_indexes_from_plan_exist(conn):
         "gin (to_tsvector('simple'::regconfig, search_text))"
         in defs["ix_experience_item_search_text"]
     )
-    assert "hnsw (embedding vector_cosine_ops)" in defs["ix_experience_item_embedding"]
+    assert (
+        "hnsw (((embedding)::vector(1024)) vector_cosine_ops)"
+        in defs["ix_experience_item_embedding"]
+    )
     assert "(dedupe_key)" in defs["ix_job_posting_dedupe_key"]
     assert "UNIQUE" in defs["uq_job_posting_source_job"]
     assert "(source, source_job_id)" in defs["uq_job_posting_source_job"]

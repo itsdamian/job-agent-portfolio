@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from jobagent.retrieval.embedder import (
-    EMBEDDING_DIM,
+    DEFAULT_INFO,
     EmbedderConfigError,
     EmbedderConnectionError,
     EmbedderError,
@@ -27,6 +27,9 @@ from jobagent.retrieval.embedder import (
 from jobagent.settings import Settings
 
 SECRET_TEXT = "private experience text"
+
+
+EMBEDDING_DIM = DEFAULT_INFO.dim
 
 
 def unit(i: int, dim: int = EMBEDDING_DIM) -> list[float]:
@@ -98,7 +101,9 @@ def stub() -> Iterator[Stub]:
 def test_posts_texts_to_embed_endpoint_and_returns_vectors(stub):
     vectors = HttpEmbedder(stub.url).embed(["Kafka", "非同步佇列"])
 
-    assert stub.requests == [{"path": "/embed", "body": {"texts": ["Kafka", "非同步佇列"]}}]
+    assert stub.requests == [
+        {"path": "/embed", "body": {"texts": ["Kafka", "非同步佇列"], "kind": "document"}}
+    ]
     assert vectors == [unit(0), unit(1)]
     assert all(len(v) == EMBEDDING_DIM for v in vectors)
 
@@ -112,7 +117,7 @@ def test_base_url_with_trailing_slash(stub):
 def test_splits_into_batches_and_keeps_order(stub):
     stub.respond = lambda texts: (
         200,
-        {"embeddings": [unit(int(t)) for t in texts]},
+        {"dim": EMBEDDING_DIM, "embeddings": [unit(int(t)) for t in texts]},
     )
     texts = [str(i) for i in range(7)]
 
@@ -208,7 +213,10 @@ def test_connection_refused_raises_connection_error():
 
 
 def test_wrong_dimension_raises_response_error(stub):
-    stub.respond = lambda texts: (200, {"embeddings": [unit(0, dim=768) for _ in texts]})
+    stub.respond = lambda texts: (
+        200,
+        {"dim": EMBEDDING_DIM, "embeddings": [unit(0, dim=768) for _ in texts]},
+    )
 
     with pytest.raises(EmbedderResponseError, match="768 dimensions, expected 1024"):
         HttpEmbedder(stub.url).embed(["a"])
@@ -248,7 +256,7 @@ def test_malformed_response_raises_response_error(stub, body):
     ids=["norm_too_large", "zero"],
 )
 def test_unnormalised_vector_raises_response_error(stub, vector):
-    stub.respond = lambda texts: (200, {"embeddings": [vector]})
+    stub.respond = lambda texts: (200, {"dim": EMBEDDING_DIM, "embeddings": [vector]})
 
     with pytest.raises(EmbedderResponseError, match="not L2-normalised"):
         HttpEmbedder(stub.url).embed(["a"])
@@ -440,3 +448,11 @@ def test_lone_surrogate_rejected_before_request_without_echo(stub, bad):
 def test_fake_rejects_lone_surrogate_too():
     with pytest.raises(ValueError, match="not valid Unicode"):
         FakeEmbedder().embed(["\ud800"])
+
+
+def test_a_query_is_sent_as_a_query_and_documents_as_documents(stub):
+    embedder = HttpEmbedder(stub.url)
+    embedder.embed(["a"])
+    embedder.embed_query("b")
+
+    assert [r["body"]["kind"] for r in stub.requests] == ["document", "query"]

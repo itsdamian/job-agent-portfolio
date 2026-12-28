@@ -18,9 +18,11 @@ from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from jobagent.core.experience import Document, ExperienceItem, LintIssue, lint_documents
+from jobagent.retrieval.compat import check_compatible
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
 from jobagent.retrieval.search import SearchHit, search_experience
 from jobagent.retrieval.tokenize import search_text
+from jobagent.services.embeddings import MAX_INDEXED_DIM, adopt_if_empty
 from jobagent.settings import Settings
 from jobagent.storage.db import first_line, make_engine, scrub_password
 from jobagent.storage.repos import experience as repo
@@ -209,14 +211,26 @@ def import_experience(
     own_engine = engine is None
     engine = engine or make_engine(settings.database_url)
     try:
-        # 1. Read what is stored (short read; no transaction stays open).
-        with engine.connect() as conn:
+        # 1. Read what is stored (short read; no transaction stays open). Refuse early if the
+        # vectors there belong to another model: new ones must not be mixed in.
+        current = embedder.info()
+        if current.dim > MAX_INDEXED_DIM:
+            raise ExperienceImportError(
+                f"{current.model} has {current.dim} dimensions; the vector index supports at most "
+                f"{MAX_INDEXED_DIM}. Nothing was imported."
+            )
+        with engine.begin() as conn:
+            check_compatible(conn, current)
             stored = repo.load_stored(conn)
         plan = _plan(stored, items)
         # 2. Embed outside any transaction: the embedder may take minutes.
         to_embed = [p.item for p in plan.rows if p.needs_vector]
         vectors = embedder.embed([embedding_input(i) for i in to_embed]) if to_embed else []
         vector_by_id = {i.id: v for i, v in zip(to_embed, vectors, strict=True)}
+        if to_embed and embedder.info() != current:
+            raise ExperienceImportError(
+                "the embedder changed during the import; nothing was imported, run it again"
+            )
         # 3. Write everything in one transaction, provided nothing changed meanwhile.
         with engine.begin() as conn:
             # Serialize the re-check and the writes: under READ COMMITTED another import
@@ -230,6 +244,8 @@ def import_experience(
                 raise ExperienceImportError(
                     "experience items changed during the import; nothing was imported, run it again"
                 )
+            adopt_if_empty(conn, current)
+            check_compatible(conn, current)  # a rebuild may have committed meanwhile
             result = _write(conn, plan, vector_by_id, stored, items)
     except (SQLAlchemyError, psycopg.Error) as exc:
         orig = exc.orig if isinstance(exc, DBAPIError) else exc

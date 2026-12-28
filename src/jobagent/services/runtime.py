@@ -12,6 +12,7 @@ from jobagent.llm.base import LLMError, LLMProvider
 from jobagent.llm.prompts import PromptError, PromptLibrary, prompt_library
 from jobagent.llm.recording import CallRecord, RecordingProvider, for_posting
 from jobagent.llm.router import build_provider
+from jobagent.retrieval.compat import EmbeddingMismatchError
 from jobagent.retrieval.embedder import Embedder, EmbedderError, embedder_from_settings
 from jobagent.services.capabilities import KeyHealth, KeyWatchingProvider
 from jobagent.settings import LLMSettings, Settings
@@ -21,6 +22,7 @@ from jobagent.storage.repos import llm_call as llm_call_repo
 __all__ = [
     "Embedder",
     "EmbedderError",
+    "EmbeddingMismatchError",
     "LLMError",
     "LLMProvider",
     "PromptError",
