@@ -58,6 +58,22 @@ jobs:
       - name: scripts/ci.sh frontend
         run: scripts/ci.sh frontend
 
+  e2e:
+    name: Playwright, built front end at 360 and 1280 px
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: scripts/ci.sh e2e
+        run: scripts/ci.sh e2e
+
   compose:
     name: workflow/script lint, compose postgres + app from env vars only
     runs-on: ubuntu-24.04

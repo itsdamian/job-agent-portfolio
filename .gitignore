@@ -18,6 +18,8 @@ build/
 
 # node
 node_modules/
+frontend/test-results/
+frontend/playwright-report/
 
 # os
 .DS_Store

@@ -5,6 +5,7 @@
 #   scripts/ci.sh checks     # uv sync, ruff, import-linter, pytest
 #   scripts/ci.sh compose    # postgres + app from environment variables only
 #   scripts/ci.sh frontend   # npm ci, tsc -b, lint, test, build (needs Node, see frontend/package.json engines)
+#   scripts/ci.sh e2e        # the built front end in a real browser (Playwright, api mocked)
 #   scripts/ci.sh secrets    # gitleaks over the whole git history (needs a full clone, not --depth 1)
 #   scripts/ci.sh lint-ci    # actionlint (workflows) + shellcheck (scripts), in containers
 #
@@ -169,14 +170,24 @@ run_secrets() {
     --config /repo/.gitleaks.toml --redact --no-banner --log-opts="--all"
 }
 
+run_e2e() {
+  step "e2e: npm ci and Chromium"
+  npm --prefix frontend ci
+  # --with-deps installs system packages with sudo: only on the CI runner
+  (cd frontend && npx --no-install playwright install ${GITHUB_ACTIONS:+--with-deps} chromium)
+  step "e2e: layout at 360 and 1280 px, swipe gestures"
+  npm --prefix frontend run e2e
+}
+
 case "${1:-all}" in
   checks) run_checks ;;
   frontend) run_frontend ;;
   compose) run_compose ;;
   lint-ci) run_lint_ci ;;
   secrets) run_secrets ;;
-  all) run_checks; run_frontend; run_lint_ci; run_secrets; run_compose ;;
-  *) echo "usage: $0 [checks|frontend|compose|lint-ci|secrets|all]" >&2; exit 2 ;;
+  e2e) run_e2e ;;
+  all) run_checks; run_frontend; run_e2e; run_lint_ci; run_secrets; run_compose ;;
+  *) echo "usage: $0 [checks|frontend|e2e|compose|lint-ci|secrets|all]" >&2; exit 2 ;;
 esac
 
 step "OK"
