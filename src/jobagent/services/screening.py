@@ -159,6 +159,7 @@ def _screen(
                 hits,
                 model=llm_settings.small_model,
                 relevance_weight=settings.screen_relevance_weight,
+                embedding_model=embedder.info().model,
             )
         _store(engine, row.id, outcome)
         screened += 1

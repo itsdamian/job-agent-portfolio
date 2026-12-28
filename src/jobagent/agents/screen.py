@@ -76,12 +76,13 @@ def screen_posting(
     *,
     model: str,
     relevance_weight: float,
+    embedding_model: str | None = None,
 ) -> ScreenOutcome:
     """Score and explain one posting. Transport errors from the provider propagate; a model
     that refuses, is cut off or answers badly only costs the model's wording."""
     filtered = hard_filter(preference, posting)
     direction = direction_score(preference, posting)
-    relevance, counted = relevance_score(hits)
+    relevance, counted = relevance_score(hits, embedding_model)
     score = final_score(relevance, direction, relevance_weight)
     fallback = template_reason(
         counted,

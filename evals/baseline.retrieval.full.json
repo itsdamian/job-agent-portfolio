@@ -1,0 +1,1128 @@
+{
+ "by_type": {
+  "cross_lingual": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 0.8,
+    "ndcg@10": 0.7188,
+    "recall@10": 0.8333,
+    "recall@5": 0.75
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 0.0,
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@5": 0.0
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 0.8,
+    "ndcg@10": 0.7188,
+    "recall@10": 0.8333,
+    "recall@5": 0.75
+   }
+  },
+  "filter_leak": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   }
+  },
+  "jd_sentence": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.937,
+    "recall@10": 0.9375,
+    "recall@5": 0.8542
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9216,
+    "recall@10": 0.8542,
+    "recall@5": 0.8542
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.8896,
+    "recall@10": 0.8875,
+    "recall@5": 0.7417
+   }
+  },
+  "multi": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9674,
+    "recall@10": 1.0,
+    "recall@5": 0.7937
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9433,
+    "recall@10": 0.9444,
+    "recall@5": 0.7937
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9508,
+    "recall@10": 1.0,
+    "recall@5": 0.7937
+   }
+  },
+  "no_answer": {
+   "fused": {
+    "false_recall": 1.0,
+    "mrr": null,
+    "ndcg@10": null,
+    "recall@10": null,
+    "recall@5": null
+   },
+   "lexical": {
+    "false_recall": 0.5,
+    "mrr": null,
+    "ndcg@10": null,
+    "recall@10": null,
+    "recall@5": null
+   },
+   "vector": {
+    "false_recall": 0.75,
+    "mrr": null,
+    "ndcg@10": null,
+    "recall@10": null,
+    "recall@5": null
+   }
+  },
+  "proper_noun": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@5": 1.0
+   }
+  },
+  "zh_compound": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9421,
+    "recall@10": 0.8333,
+    "recall@5": 0.8333
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.9112,
+    "recall@10": 0.7222,
+    "recall@5": 0.7222
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 0.7333,
+    "ndcg@10": 0.7732,
+    "recall@10": 0.8333,
+    "recall@5": 0.8333
+   }
+  },
+  "zh_semantic": {
+   "fused": {
+    "false_recall": null,
+    "mrr": 0.8333,
+    "ndcg@10": 0.7384,
+    "recall@10": 0.8542,
+    "recall@5": 0.6875
+   },
+   "lexical": {
+    "false_recall": null,
+    "mrr": 0.25,
+    "ndcg@10": 0.2268,
+    "recall@10": 0.1667,
+    "recall@5": 0.1667
+   },
+   "vector": {
+    "false_recall": null,
+    "mrr": 1.0,
+    "ndcg@10": 0.7732,
+    "recall@10": 0.8542,
+    "recall@5": 0.6875
+   }
+  }
+ },
+ "embedder": {
+  "dim": 1024,
+  "model": "BAAI/bge-m3",
+  "revision": "5617a9f61b028005a4858fdac845db406aefb181"
+ },
+ "holdout": {
+  "fused": {
+   "false_recall": 1.0,
+   "mrr": 0.9394,
+   "ndcg@10": 0.9182,
+   "recall@10": 0.9697,
+   "recall@5": 0.8485
+  },
+  "lexical": {
+   "false_recall": 0.5,
+   "mrr": 0.6364,
+   "ndcg@10": 0.6214,
+   "recall@10": 0.5909,
+   "recall@5": 0.5758
+  },
+  "vector": {
+   "false_recall": 0.5,
+   "mrr": 1.0,
+   "ndcg@10": 0.9373,
+   "recall@10": 0.9697,
+   "recall@5": 0.8788
+  }
+ },
+ "items": 41,
+ "leaks": [],
+ "overall": {
+  "fused": {
+   "false_recall": 1.0,
+   "mrr": 0.9362,
+   "ndcg@10": 0.8828,
+   "recall@10": 0.913,
+   "recall@5": 0.8282
+  },
+  "lexical": {
+   "false_recall": 0.5,
+   "mrr": 0.6957,
+   "ndcg@10": 0.659,
+   "recall@10": 0.6123,
+   "recall@5": 0.5927
+  },
+  "vector": {
+   "false_recall": 0.75,
+   "mrr": 0.9304,
+   "ndcg@10": 0.8565,
+   "recall@10": 0.9043,
+   "recall@5": 0.8086
+  }
+ },
+ "paired": {
+  "fused_vs_lexical": {
+   "better": 12,
+   "same": 10,
+   "worse": 1
+  },
+  "fused_vs_vector": {
+   "better": 7,
+   "same": 14,
+   "worse": 2
+  }
+ },
+ "per_query": [
+  {
+   "id": "proper-noun-1",
+   "leaked": [],
+   "relevant_similarity": 0.5247,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5247,
+   "type": "proper_noun"
+  },
+  {
+   "id": "proper-noun-2",
+   "leaked": [],
+   "relevant_similarity": 0.5606,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5606,
+   "type": "proper_noun"
+  },
+  {
+   "id": "proper-noun-3",
+   "leaked": [],
+   "relevant_similarity": 0.6001,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.6001,
+   "type": "proper_noun"
+  },
+  {
+   "id": "proper-noun-4",
+   "leaked": [],
+   "relevant_similarity": 0.5553,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5553,
+   "type": "proper_noun"
+  },
+  {
+   "id": "zh-semantic-1",
+   "leaked": [],
+   "relevant_similarity": 0.6182,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.6437768397138071,
+     "recall@10": 0.75,
+     "recall@5": 0.75
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.6437768397138071,
+     "recall@10": 0.75,
+     "recall@5": 0.75
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.6182,
+   "type": "zh_semantic"
+  },
+  {
+   "id": "zh-semantic-2",
+   "leaked": [],
+   "relevant_similarity": 0.5649,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9657811358291746,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9072836011519267,
+     "recall@10": 0.6666666666666666,
+     "recall@5": 0.6666666666666666
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8129534135604335,
+     "recall@10": 1.0,
+     "recall@5": 0.3333333333333333
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5649,
+   "type": "zh_semantic"
+  },
+  {
+   "id": "zh-semantic-3",
+   "leaked": [],
+   "relevant_similarity": 0.5747,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5747,
+   "type": "zh_semantic"
+  },
+  {
+   "id": "zh-semantic-4",
+   "leaked": [],
+   "relevant_similarity": 0.5626,
+   "scores": {
+    "fused": {
+     "mrr": 0.3333333333333333,
+     "ndcg@10": 0.3442016918091351,
+     "recall@10": 0.6666666666666666,
+     "recall@5": 0.3333333333333333
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.6361599521541359,
+     "recall@10": 0.6666666666666666,
+     "recall@5": 0.6666666666666666
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5626,
+   "type": "zh_semantic"
+  },
+  {
+   "id": "cross-lingual-1",
+   "leaked": [],
+   "relevant_similarity": 0.5121,
+   "scores": {
+    "fused": {
+     "mrr": 0.2,
+     "ndcg@10": 0.07173519834210915,
+     "recall@10": 0.3333333333333333,
+     "recall@5": 0.3333333333333333
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 0.2,
+     "ndcg@10": 0.07173519834210915,
+     "recall@10": 0.3333333333333333,
+     "recall@5": 0.3333333333333333
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5573,
+   "type": "cross_lingual"
+  },
+  {
+   "id": "cross-lingual-2",
+   "leaked": [],
+   "relevant_similarity": 0.5764,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5764,
+   "type": "cross_lingual"
+  },
+  {
+   "id": "cross-lingual-3",
+   "leaked": [],
+   "relevant_similarity": 0.5409,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8036224550134287,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8036224550134287,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5409,
+   "type": "cross_lingual"
+  },
+  {
+   "id": "cross-lingual-4",
+   "leaked": [],
+   "relevant_similarity": 0.5914,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 0.0,
+     "ndcg@10": 0.0,
+     "recall@10": 0.0,
+     "recall@5": 0.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5914,
+   "type": "cross_lingual"
+  },
+  {
+   "id": "zh-compound-1",
+   "leaked": [],
+   "relevant_similarity": 0.5979,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9072836011519267,
+     "recall@10": 0.6666666666666666,
+     "recall@5": 0.6666666666666666
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5979,
+   "type": "zh_compound"
+  },
+  {
+   "id": "zh-compound-2",
+   "leaked": [],
+   "relevant_similarity": 0.5153,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8262346571285599,
+     "recall@10": 0.5,
+     "recall@5": 0.5
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8262346571285599,
+     "recall@10": 0.5,
+     "recall@5": 0.5
+    },
+    "vector": {
+     "mrr": 0.2,
+     "ndcg@10": 0.3196311965446524,
+     "recall@10": 0.5,
+     "recall@5": 0.5
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5522,
+   "type": "zh_compound"
+  },
+  {
+   "id": "zh-compound-3",
+   "leaked": [],
+   "relevant_similarity": 0.5915,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5915,
+   "type": "zh_compound"
+  },
+  {
+   "id": "jd-sentence-1",
+   "leaked": [],
+   "relevant_similarity": 0.5983,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9368830196397312,
+     "recall@10": 0.75,
+     "recall@5": 0.75
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9368830196397312,
+     "recall@10": 0.75,
+     "recall@5": 0.75
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.873663176508375,
+     "recall@10": 0.75,
+     "recall@5": 0.5
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5983,
+   "type": "jd_sentence"
+  },
+  {
+   "id": "jd-sentence-2",
+   "leaked": [],
+   "relevant_similarity": 0.597,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8420809200104147,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8420809200104147,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.7884282553641707,
+     "recall@10": 0.8,
+     "recall@5": 0.8
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.597,
+   "type": "jd_sentence"
+  },
+  {
+   "id": "jd-sentence-3",
+   "leaked": [],
+   "relevant_similarity": 0.595,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.595,
+   "type": "jd_sentence"
+  },
+  {
+   "id": "jd-sentence-4",
+   "leaked": [],
+   "relevant_similarity": 0.5784,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9690945337173088,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9072836011519267,
+     "recall@10": 0.6666666666666666,
+     "recall@5": 0.6666666666666666
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.8962585221980417,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5784,
+   "type": "jd_sentence"
+  },
+  {
+   "id": "multi-1",
+   "leaked": [],
+   "relevant_similarity": 0.5682,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9635961071644307,
+     "recall@10": 1.0,
+     "recall@5": 0.7142857142857143
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9018033734430513,
+     "recall@10": 1.0,
+     "recall@5": 0.7142857142857143
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9690927600667639,
+     "recall@10": 1.0,
+     "recall@5": 0.7142857142857143
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5682,
+   "type": "multi"
+  },
+  {
+   "id": "multi-2",
+   "leaked": [],
+   "relevant_similarity": 0.5131,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9550337350142764,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9086493060890978,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5131,
+   "type": "multi"
+  },
+  {
+   "id": "multi-3",
+   "leaked": [],
+   "relevant_similarity": 0.6646,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9834468532617504,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9282087847042275,
+     "recall@10": 0.8333333333333334,
+     "recall@5": 0.6666666666666666
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 0.9746187449178373,
+     "recall@10": 1.0,
+     "recall@5": 0.6666666666666666
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.6646,
+   "type": "multi"
+  },
+  {
+   "false_recall": {
+    "fused": true,
+    "lexical": true,
+    "vector": true
+   },
+   "id": "no-answer-1",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.4646,
+   "type": "no_answer"
+  },
+  {
+   "false_recall": {
+    "fused": true,
+    "lexical": false,
+    "vector": true
+   },
+   "id": "no-answer-2",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.4629,
+   "type": "no_answer"
+  },
+  {
+   "false_recall": {
+    "fused": true,
+    "lexical": false,
+    "vector": true
+   },
+   "id": "no-answer-3",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5047,
+   "type": "no_answer"
+  },
+  {
+   "false_recall": {
+    "fused": true,
+    "lexical": true,
+    "vector": false
+   },
+   "id": "no-answer-4",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.4421,
+   "type": "no_answer"
+  },
+  {
+   "id": "filter-leak-1",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.4262,
+   "type": "filter_leak"
+  },
+  {
+   "id": "filter-leak-2",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "dev",
+   "top_similarity": 0.5442,
+   "type": "filter_leak"
+  },
+  {
+   "id": "filter-leak-3",
+   "leaked": [],
+   "relevant_similarity": null,
+   "scores": {
+    "fused": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "lexical": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    },
+    "vector": {
+     "mrr": null,
+     "ndcg@10": null,
+     "recall@10": null,
+     "recall@5": null
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.5406,
+   "type": "filter_leak"
+  },
+  {
+   "id": "filter-leak-4",
+   "leaked": [],
+   "relevant_similarity": 0.424,
+   "scores": {
+    "fused": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "lexical": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    },
+    "vector": {
+     "mrr": 1.0,
+     "ndcg@10": 1.0,
+     "recall@10": 1.0,
+     "recall@5": 1.0
+    }
+   },
+   "split": "holdout",
+   "top_similarity": 0.424,
+   "type": "filter_leak"
+  }
+ ],
+ "queries": 30,
+ "similarity": {
+  "best_relevant_item": {
+   "max": 0.6646,
+   "median": 0.5747,
+   "min": 0.424
+  },
+  "top_item_of_no_answer_queries": {
+   "max": 0.5047,
+   "median": 0.4629,
+   "min": 0.4421
+  }
+ }
+}

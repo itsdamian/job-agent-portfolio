@@ -32,6 +32,8 @@ experience_app = typer.Typer(help="Work with the experience YAML files.", no_arg
 app.add_typer(experience_app, name="experience")
 embeddings_app = typer.Typer(help="The model behind the stored vectors.", no_args_is_help=True)
 app.add_typer(embeddings_app, name="embeddings")
+eval_app = typer.Typer(help="Measure quality on the demo data.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
 preference_app = typer.Typer(help="Job-search preferences (job_preference).", no_args_is_help=True)
 app.add_typer(preference_app, name="preference")
 gmail_app = typer.Typer(help="Gmail connection for job-alert emails.", no_args_is_help=True)
@@ -298,6 +300,56 @@ def embeddings_rebuild(
     except (SettingsError, embeddings.RebuildError) as exc:
         raise _fail(str(exc)) from None
     typer.echo(f"Re-embedded {count} item(s) with {embeddings.describe(info)}.")
+
+
+@eval_app.command("retrieval")
+def eval_retrieval(
+    dataset: Annotated[Path, typer.Option(help="Queries with graded labels.")] = Path(
+        "seed/evals/retrieval.yaml"
+    ),
+    seed: Annotated[Path, typer.Option(help="Experience YAML the labels refer to.")] = Path(
+        "seed/demo/experience.yaml"
+    ),
+    report: Annotated[Path | None, typer.Option(help="Write the Markdown report here.")] = None,
+    save: Annotated[Path | None, typer.Option(help="Write the JSON result here.")] = None,
+    baseline: Annotated[
+        Path | None, typer.Option(help="Fail if a main metric fell more than 0.03 below it.")
+    ] = None,
+) -> None:
+    """Score lexical, vector and fused search on a throw-away database."""
+    import json
+
+    from jobagent.eval.runners import retrieval
+    from jobagent.services import evaluation
+
+    try:
+        queries = retrieval.load_dataset(dataset)
+        settings = load_settings()
+        with evaluation.seeded_index(settings, seed) as index:
+            result = retrieval.run(index, queries)
+        failed = (
+            retrieval.regressions(result, json.loads(baseline.read_text(encoding="utf-8")))
+            if baseline
+            else []
+        )
+    except evaluation.EmbedderError as exc:
+        raise _fail(f"embedder: {exc}") from None
+    except (SettingsError, retrieval.DatasetError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from None
+    except Exception as exc:  # database and import errors: one line, no connection string
+        raise _fail(f"evaluation failed ({type(exc).__name__})") from None
+    text = retrieval.to_markdown(result)
+    typer.echo(text)
+    if report:
+        report.write_text(text, encoding="utf-8")
+    if save:
+        save.write_text(retrieval.to_json(result), encoding="utf-8")
+    for leak in result["leaks"]:
+        typer.echo(f"LEAK: {leak['query']} returned {', '.join(leak['ids'])}", err=True)
+    for line in failed:
+        typer.echo(f"REGRESSION: {line}", err=True)
+    if result["leaks"] or failed:
+        raise typer.Exit(code=1)
 
 
 def _preference_errors() -> tuple[type[Exception], ...]:

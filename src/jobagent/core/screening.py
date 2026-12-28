@@ -41,6 +41,17 @@ TOP_HITS = 5
 # to 0.63 (a backend engineer), most between 0.50 and 0.57. FLOOR scores 0, CEIL scores 100.
 SIMILARITY_FLOOR = 0.45
 SIMILARITY_CEIL = 0.62
+# Each model has its own cosine scale: E5 puts everything between 0.8 and 0.9, so the bounds
+# above would give every posting full marks. Its bounds are the same two points mapped by a
+# linear fit (r = 0.95) of the five-best mean on 16 job titles against the demo experience.
+MODEL_SIMILARITY_BOUNDS = {"intfloat/multilingual-e5-small": (0.822, 0.870)}
+
+
+def similarity_bounds(model: str | None) -> tuple[float, float]:
+    """(floor, ceil) for an embedding model; BGE-M3's for one that was never measured."""
+    return MODEL_SIMILARITY_BOUNDS.get(model or "", (SIMILARITY_FLOOR, SIMILARITY_CEIL))
+
+
 MAX_REASON_CHARS = 200
 NEUTRAL = 50  # a direction component the posting does not let us judge
 
@@ -263,20 +274,22 @@ def direction_score(preference: JobPreference, posting: PostingFacts) -> int:
     return int(Decimal(sum(components)) / len(components) + Decimal("0.5"))
 
 
-def relevance_score(hits: Sequence[ScreenHit]) -> tuple[int, list[ScreenHit]]:
+def relevance_score(
+    hits: Sequence[ScreenHit], model: str | None = None
+) -> tuple[int, list[ScreenHit]]:
     """(0-100, the hits that counted): the five best hits that are not mere filler, each worth
-    how close it is (``SIMILARITY_FLOOR`` is 0, ``SIMILARITY_CEIL`` is 1); an empty slot, or a
+    how close it is (the model's floor is 0, its ceiling 1); an empty slot, or a
     hit with no similarity, is worth 0."""
     counted = sorted((h for h in hits if _counts(h)), key=lambda h: (-h.score, h.id))[:TOP_HITS]
-    total = sum(_closeness(h.similarity) for h in counted)
+    floor, ceil = similarity_bounds(model)
+    total = sum(_closeness(h.similarity, floor, ceil) for h in counted)
     return min(100, int(total / TOP_HITS * 100 + 0.5)), counted
 
 
-def _closeness(similarity: float | None) -> float:
+def _closeness(similarity: float | None, floor: float, ceil: float) -> float:
     if similarity is None:
         return 0.0
-    span = SIMILARITY_CEIL - SIMILARITY_FLOOR
-    return min(1.0, max(0.0, (similarity - SIMILARITY_FLOOR) / span))
+    return min(1.0, max(0.0, (similarity - floor) / (ceil - floor)))
 
 
 def _counts(hit: ScreenHit) -> bool:

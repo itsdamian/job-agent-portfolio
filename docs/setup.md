@@ -121,7 +121,8 @@ run it with `JOBAGENT_SETUP_EMBEDDING_MODE=light`. `jobagent config check --feat
 report a model mismatch; `jobagent embeddings status` does.
 
 The observed figures come from one machine (Apple Silicon, Docker Desktop) with a small data set.
-How the two compare in search quality has not been measured yet.
+For how the two compare in search quality, see [retrieval-eval.md](retrieval-eval.md): on a small
+demo set the light model finds nearly the same items but ranks them worse.
 
 Vectors from different models cannot be compared, so a database remembers which model made them.
 After changing the model of a database that already has experience in it, search and import are

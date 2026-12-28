@@ -1,5 +1,5 @@
 # Runs the same steps as a local `scripts/ci.sh` (plan D13, R15).
-# eval.yml (hallucination regression) is added later (Task 49).
+# eval.yml (retrieval quality with the real models) is separate and run by hand.
 name: ci
 
 on:

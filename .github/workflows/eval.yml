@@ -1,0 +1,62 @@
+# Retrieval quality against the committed baselines (spec R5). Run by hand: it downloads the real
+# embedding models, which the per-push CI does not (it checks the filters with a fake embedder).
+name: eval
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval:
+    name: retrieval eval (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: full
+            model: BAAI/bge-m3
+            revision: 5617a9f61b028005a4858fdac845db406aefb181
+            query_prefix: ""
+            passage_prefix: ""
+          - mode: light
+            model: intfloat/multilingual-e5-small
+            revision: 614241f622f53c4eeff9890bdc4f31cfecc418b3
+            query_prefix: "query: "
+            passage_prefix: "passage: "
+    env:
+      # A throw-away database on the runner; not a secret.
+      POSTGRES_PASSWORD: eval-only-password
+      JOBAGENT_EMBEDDER_MODEL: ${{ matrix.model }}
+      JOBAGENT_EMBEDDER_MODEL_REVISION: ${{ matrix.revision }}
+      JOBAGENT_EMBEDDER_QUERY_PREFIX: ${{ matrix.query_prefix }}
+      JOBAGENT_EMBEDDER_PASSAGE_PREFIX: ${{ matrix.passage_prefix }}
+      JOBAGENT_DATABASE_URL: postgresql+psycopg://jobagent:eval-only-password@127.0.0.1:5432/jobagent
+      JOBAGENT_EMBEDDER_URL: http://127.0.0.1:8001
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.12.23"
+          enable-cache: true
+      - name: start postgres and the embedder
+        run: docker compose up -d --build postgres embedder
+      - name: wait for the model
+        run: |
+          curl -sf --retry 180 --retry-delay 5 --retry-all-errors --retry-max-time 1200 -m 5 \
+            http://127.0.0.1:8001/healthz
+      - name: evaluate against the baseline
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          uv run --frozen jobagent eval retrieval \
+            --baseline "evals/baseline.retrieval.$MODE.json" --report report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: embedder log
+        if: failure()
+        run: docker compose logs --tail 50 embedder

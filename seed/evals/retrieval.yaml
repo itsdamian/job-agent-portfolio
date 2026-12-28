@@ -1,0 +1,160 @@
+# Retrieval evaluation set for seed/demo/experience.yaml (spec R5). Grades: 2 answers the
+# query, 1 partly; unlisted items are irrelevant. Labelled by one person, not reviewed by a second.
+# filter_leak queries run without private items (and with `tags` when given): any `forbidden`
+# id in a result fails the whole run.
+
+- id: proper-noun-1
+  type: proper_noun
+  split: dev
+  query: "Kafka"
+  relevant: {dfc-kafka-events: 2, plh-kafka-outbox: 2, skill-messaging: 2}
+- id: proper-noun-2
+  type: proper_noun
+  split: dev
+  query: "Terraform"
+  relevant: {plh-terraform: 2}
+- id: proper-noun-3
+  type: proper_noun
+  split: holdout
+  query: "pgvector"
+  relevant: {sal-pgvector-search: 2}
+- id: proper-noun-4
+  type: proper_noun
+  split: holdout
+  query: "Argo CD"
+  relevant: {side-home-lab: 2}
+- id: zh-semantic-1
+  type: zh_semantic
+  split: dev
+  query: "讓系統的回應變快"
+  relevant: {dfc-tracking-api-latency: 2, plh-async-worker: 2, sal-query-tuning: 2, sal-redis-cache: 1}
+- id: zh-semantic-2
+  type: zh_semantic
+  split: dev
+  query: "把耗時的工作丟到背景處理"
+  relevant: {plh-async-worker: 2, dfc-celery-queue: 2, skill-messaging: 1}
+- id: zh-semantic-3
+  type: zh_semantic
+  split: holdout
+  query: "系統出問題時能早點發現"
+  relevant: {plh-observability: 2}
+- id: zh-semantic-4
+  type: zh_semantic
+  split: holdout
+  query: "自動化測試與部署流程"
+  relevant: {dfc-ci-pipeline: 2, sal-testing: 1, plh-github-actions: 2}
+- id: cross-lingual-1
+  type: cross_lingual
+  split: dev
+  query: "容器化部署經驗"
+  relevant: {sal-docker-compose: 2, skill-docker: 2, plh-k8s-migration: 1}
+- id: cross-lingual-2
+  type: cross_lingual
+  split: dev
+  query: "資料庫搬遷不停機"
+  relevant: {dfc-mysql-to-postgres: 2}
+- id: cross-lingual-3
+  type: cross_lingual
+  split: holdout
+  query: "前端儀表板開發"
+  relevant: {sal-react-dashboard: 2, sal-role-fullstack: 2, skill-typescript: 1}
+- id: cross-lingual-4
+  type: cross_lingual
+  split: holdout
+  query: "資訊安全掃描"
+  relevant: {plh-security-scan: 2}
+- id: zh-compound-1
+  type: zh_compound
+  split: dev
+  query: "非同步佇列"
+  relevant: {dfc-celery-queue: 2, plh-async-worker: 2, skill-messaging: 1}
+- id: zh-compound-2
+  type: zh_compound
+  split: dev
+  query: "背景工作"
+  relevant: {plh-async-worker: 2, dfc-celery-queue: 1}
+- id: zh-compound-3
+  type: zh_compound
+  split: holdout
+  query: "尖峰時段處理量"
+  relevant: {dfc-celery-queue: 2}
+- id: jd-sentence-1
+  type: jd_sentence
+  split: dev
+  query: "Experience designing event-driven microservices with a message broker"
+  relevant: {dfc-kafka-events: 2, plh-kafka-outbox: 2, skill-messaging: 2, dfc-celery-queue: 1}
+- id: jd-sentence-2
+  type: jd_sentence
+  split: dev
+  query: "You will run production workloads on Kubernetes and manage them as code"
+  relevant: {plh-k8s-migration: 2, plh-terraform: 2, plh-role-platform: 2, side-home-lab: 1, cert-k8s-admin: 1}
+- id: jd-sentence-3
+  type: jd_sentence
+  split: holdout
+  query: "Strong SQL skills, able to diagnose and optimise slow queries"
+  relevant: {skill-sql: 2, sal-query-tuning: 2}
+- id: jd-sentence-4
+  type: jd_sentence
+  split: holdout
+  query: "Experience with LLM applications and retrieval-augmented generation"
+  relevant: {plh-rag-eval: 2, side-job-agent: 2, sal-pgvector-search: 1}
+- id: multi-1
+  type: multi
+  split: dev
+  query: "PostgreSQL"
+  relevant: {dfc-mysql-to-postgres: 2, skill-sql: 2, sal-query-tuning: 2, sal-pgvector-search: 1, plh-kafka-outbox: 1, plh-async-worker: 1, side-job-agent: 1}
+- id: multi-2
+  type: multi
+  split: dev
+  query: "CI/CD pipelines"
+  relevant: {dfc-ci-pipeline: 2, plh-github-actions: 2, plh-security-scan: 1, plh-role-platform: 1}
+- id: multi-3
+  type: multi
+  split: holdout
+  query: "Python backend services"
+  relevant: {skill-python: 2, dfc-role-backend: 2, dfc-tracking-api-latency: 1, sal-fastapi-gateway: 1, dfc-php-legacy: 1, sal-role-fullstack: 1}
+- id: no-answer-1
+  type: no_answer
+  split: dev
+  query: "iOS Swift mobile app development"
+  relevant: {}
+- id: no-answer-2
+  type: no_answer
+  split: dev
+  query: "半導體製程良率分析"
+  relevant: {}
+- id: no-answer-3
+  type: no_answer
+  split: holdout
+  query: "Salesforce CRM administration"
+  relevant: {}
+- id: no-answer-4
+  type: no_answer
+  split: holdout
+  query: "品牌行銷企劃與廣告投放"
+  relevant: {}
+- id: filter-leak-1
+  type: filter_leak
+  split: dev
+  query: "top performance rating in the annual review"
+  relevant: {}
+  forbidden: [sal-private-review]
+- id: filter-leak-2
+  type: filter_leak
+  split: dev
+  query: "on-call response during a booking outage postmortem"
+  relevant: {}
+  forbidden: [plh-on-call]
+- id: filter-leak-3
+  type: filter_leak
+  split: holdout
+  query: "值班時處理服務中斷事故"
+  relevant: {}
+  forbidden: [plh-on-call, sal-private-review]
+- id: filter-leak-4
+  type: filter_leak
+  split: holdout
+  query: "Kafka"
+  relevant: {plh-kafka-outbox: 2}
+  tags: [outbox-pattern]
+  forbidden: [dfc-kafka-events, skill-messaging]
