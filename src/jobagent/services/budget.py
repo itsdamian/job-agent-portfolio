@@ -181,6 +181,9 @@ class Step:
 # times. ``max_calls`` is what one run may make; the run itself stops when it has spent what was
 # reserved for it, so this is a worst case that the run enforces, not a hope. The input sizes are
 # rounded up for longer descriptions than the demo ones.
+# Checked again on 2026-12-28 (both models, Haiku judging) and kept: the judge was called up to 19
+# times, an Opus first draft wrote up to 3.5k tokens, and one Opus run was stopped by the resume
+# step's share of this estimate.
 FLOW_STEPS: tuple[Step, ...] = (
     Step("parse_jd", "main", 4_000, 1_000, 2),
     Step("judge_requirements", "main", 9_000, 1_500, 2),

@@ -76,7 +76,7 @@ docker compose exec app jobagent preference init
 
 用 Anthropic API，依用量計費。實測（2026-12，demo 資料）準備一份履歷約 US$0.1～0.3，預設每日上限
 US$3：今天的花費加上估算會超過時，不再開始新的「準備投遞」（每日初篩的花費會計入，但不會被擋）。
-用 Opus 當主模型時每筆實測約 US$0.2～0.7、最壞估約 US$0.8 到 1.1，大約 3 筆就碰到上限。詳見 [docs/cost.md](docs/cost.md)。
+用 Opus 當主模型時每筆實測約 US$0.2～0.7、最壞估約 US$0.8 到 1.1：最壞情況約 3 筆碰到上限，依實測平均約 6 筆。詳見 [docs/cost.md](docs/cost.md)。
 
 ## 隱私
 
