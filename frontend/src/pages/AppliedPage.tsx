@@ -67,7 +67,7 @@ export function AppliedPage() {
                   <div className="dk-muted">
                     {e.title}　{day(e.applied_on)} 投遞
                   </div>
-                  <dl className="dk-facts">
+                  <dl className="dk-applied-facts">
                     <div>
                       <dt>初篩分數</dt>
                       <dd>{e.score?.screening_score ?? '無'}</dd>

@@ -79,3 +79,17 @@ test('the navigation tabs sit in one row on a phone', async ({ page }) => {
   expect(tops.length).toBeGreaterThan(1)
   expect(new Set(tops).size).toBe(1)
 })
+
+// Two style rules once shared a class, which squeezed the card's values to a few characters wide.
+test('a salary reads on the card without being chopped up', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/#/deck')
+  // the second card carries an ordinary salary; the first one is the stress case
+  await page.getByRole('button', { name: /加入候選/ }).click()
+  const value = page.locator('.dk-pass .dk-facts dd', { hasText: 'per month' })
+  await expect(value).toHaveText('NT$90,000 - 120,000 per month')
+  const lines = await value.evaluate(
+    (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+  )
+  expect(lines).toBeLessThan(2.5)
+})

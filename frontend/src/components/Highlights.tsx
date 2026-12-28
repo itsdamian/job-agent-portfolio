@@ -56,7 +56,7 @@ export function Highlights({ job }: { job: Job }) {
             <dt>地點</dt>
             <dd>{job.location ?? '未提供'}</dd>
           </div>
-          <div>
+          <div className="dk-fact-wide">
             <dt>薪資</dt>
             <dd>{job.salary_text ?? '未提供'}</dd>
           </div>

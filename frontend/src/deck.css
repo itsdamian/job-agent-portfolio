@@ -568,6 +568,10 @@
   font-size: 0.92rem;
   margin: 0;
 }
+/* a salary range is the longest fact: it gets a row to itself */
+.dk-facts .dk-fact-wide {
+  grid-column: 1 / -1;
+}
 .dk-facts dt {
   color: var(--dk-ink-3);
   font-size: 0.8rem;
@@ -813,21 +817,21 @@
 }
 
 /* ---- application history ---- */
-.dk-facts {
+.dk-applied-facts {
   margin: 8px 0 0;
   display: grid;
   gap: 4px;
 }
-.dk-facts div {
+.dk-applied-facts div {
   display: grid;
   grid-template-columns: 7em 1fr;
   gap: 0 12px;
 }
-.dk-facts dt {
+.dk-applied-facts dt {
   min-width: 6em;
   color: var(--dk-muted, #51606b);
 }
-.dk-facts dd {
+.dk-applied-facts dd {
   margin: 0;
 }
 .dk-inline-form {
