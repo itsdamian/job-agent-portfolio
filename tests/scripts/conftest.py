@@ -175,6 +175,10 @@ class Project:
             if pending and pending[0][0].encode() in shown:
                 _, answer = pending.pop(0)
                 shown += b""  # keep what was seen; the wait text stays in the buffer
+                if answer == "\x03":
+                    # the prompt is printed just before `read` starts: a signal in between can
+                    # leave bash waiting; nobody presses Ctrl-C that fast
+                    time.sleep(0.3)
                 os.write(fd, answer.encode())
                 # forget the matched text so the next wait looks at what comes after it
                 shown = shown.replace(

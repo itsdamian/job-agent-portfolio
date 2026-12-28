@@ -145,6 +145,12 @@ export function PrepareDrawer({
             return setError('無法讀取準備進度。')
           }
         }
+        if (e.code === 'embedding_mismatch') {
+          // retrying cannot help: the person has to re-embed on the host first
+          return setError(
+            '搜尋模型換過了，經歷需要重新計算後才能繼續。請在主機上執行：docker compose exec app jobagent embeddings rebuild --confirm',
+          )
+        }
         if (e.code === 'no_jd') return setError('請先貼上完整的職缺內容。')
         if (e.code === 'feature_unavailable') return setError(`目前無法使用：${e.message}`)
         if (e.code === 'not_shortlisted') return setError('這個職缺還沒有加入候選。')

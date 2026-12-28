@@ -295,6 +295,26 @@ describe('the prepare drawer', () => {
     expect(within(dialog).queryByRole('button', { name: '確認並開始' })).not.toBeInTheDocument()
   })
 
+  it('says to rebuild the vectors when the search model changed, not "try again"', async () => {
+    serveFlow()
+    server.use(
+      http.post('/api/jobs/:id/prepare', () =>
+        HttpResponse.json(
+          { error: { code: 'embedding_mismatch', message: 'stored vectors were made by x' } },
+          { status: 503 },
+        ),
+      ),
+    )
+    const user = await open()
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('完整職缺內容'), 'jd text')
+    await user.click(within(dialog).getByRole('button', { name: /^開始準備投遞/ }))
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent('jobagent embeddings rebuild --confirm')
+    expect(alert).not.toHaveTextContent('請稍後再試')
+  })
+
   it('shows the failed step and retries from it', async () => {
     const posts = serveFlow({ fail: true })
     const user = await open()
