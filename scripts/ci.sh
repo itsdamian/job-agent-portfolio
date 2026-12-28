@@ -32,6 +32,8 @@ run_checks() {
   uv run ruff format --check .
   step "import-linter"
   uv run lint-imports
+  step "README lists the environment variables the program reads"
+  uv run python scripts/check_env_table.py
   step "pytest (CI=$CI)"
   uv run pytest
 }
