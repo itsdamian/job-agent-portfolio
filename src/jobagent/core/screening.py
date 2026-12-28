@@ -43,7 +43,8 @@ SIMILARITY_FLOOR = 0.45
 SIMILARITY_CEIL = 0.62
 # Each model has its own cosine scale: E5 puts everything between 0.8 and 0.9, so the bounds
 # above would give every posting full marks. Its bounds are the same two points mapped by a
-# linear fit (r = 0.95) of the five-best mean on 16 job titles against the demo experience.
+# rough linear fit of the five-best mean on a handful of job titles against the demo experience;
+# other titles give a much looser fit, so read light-mode scores as coarser.
 MODEL_SIMILARITY_BOUNDS = {"intfloat/multilingual-e5-small": (0.822, 0.870)}
 
 

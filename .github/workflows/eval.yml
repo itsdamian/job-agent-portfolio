@@ -54,9 +54,12 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
         run: |
+          rc=0
           uv run --frozen jobagent eval retrieval \
-            --baseline "evals/baseline.retrieval.$MODE.json" --report report.md
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
+            --baseline "evals/baseline.retrieval.$MODE.json" --report report.md || rc=$?
+          # also when the run fails: that is when the numbers matter
+          if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$rc"
       - name: embedder log
         if: failure()
         run: docker compose logs --tail 50 embedder

@@ -6,7 +6,7 @@ in `evals/`.
 
 ## Read this first
 
-- **Small data:** 41 invented demo items and 30 queries, 22 of which have an answer. A difference
+- **Small data:** 41 invented demo items and 30 queries, 23 of which have an answer. A difference
   of a few hundredths is not evidence.
 - **One labeller:** the grades in `seed/evals/retrieval.yaml` were written by one person (with an
   AI assistant) and not reviewed by a second.
@@ -27,6 +27,10 @@ in `evals/`.
   worse, most of all Chinese queries over English experience.
 - No private or filtered-out item was returned (a single one fails the run).
 
+The job-screening score in light mode is a rougher signal than in full mode: E5 packs similarity
+into a narrow band, and its bounds were estimated from a handful of job titles. Screenings made
+in light mode before this change scored every relevance as full and are not recomputed.
+
 ## Choosing the light model
 
 | fused, all queries | recall@10 | MRR | nDCG@10 | longest input |
@@ -34,7 +38,7 @@ in `evals/`.
 | `intfloat/multilingual-e5-small` (chosen) | 0.906 | 0.807 | 0.801 | 512 tokens |
 | `paraphrase-multilingual-MiniLM-L12-v2` | 0.899 | 0.841 | 0.843 | 128 tokens |
 
-MiniLM ranks a little better on this set. E5 stays because the gap is within what 22 queries can
+MiniLM ranks a little better on this set. E5 stays because the gap is within what 23 queries can
 tell apart, and MiniLM would cut off longer experience items, which the short demo items cannot
 show. MiniLM was measured once; it has no baseline here.
 
